@@ -35,40 +35,52 @@ func TestGetUserLogsDeduplicatesErrorLogsByRequestID(t *testing.T) {
 	require.Contains(t, contents, "consume")
 }
 
-func TestGetAllLogsUsesRequestFinalOutcomeOutsideDisplayFilters(t *testing.T) {
+func TestRetryLogVisibilityWithRequestAndModelFilters(t *testing.T) {
 	truncateTables(t)
 
 	require.NoError(t, LOG_DB.Create(&[]Log{
 		{Id: 11, UserId: 1001, Type: LogTypeError, CreatedAt: 100, RequestId: "req_filtered", ModelName: "gpt-a", Content: "first filtered error"},
 		{Id: 12, UserId: 1001, Type: LogTypeError, CreatedAt: 101, RequestId: "req_filtered", ModelName: "gpt-a", Content: "last filtered error"},
-		{Id: 13, UserId: 1001, Type: LogTypeError, CreatedAt: 102, RequestId: "req_filtered", ModelName: "gpt-b", Content: "newer outside model filter"},
+		{Id: 13, UserId: 1001, Type: LogTypeConsume, CreatedAt: 102, RequestId: "req_filtered", ModelName: "gpt-b", Content: "success outside model filter"},
 	}).Error)
 
-	logs, total, err := GetAllLogs(LogTypeError, 0, 0, "gpt-a", "", "", 0, 20, 0, "", "", "")
+	logs, total, err := GetAllLogs(LogTypeError, 0, 0, "gpt-a", "", "", 0, 20, 0, "", "req_filtered", "")
+	require.NoError(t, err)
+	require.Equal(t, int64(2), total)
+	require.Equal(t, []string{"last filtered error", "first filtered error"}, logContents(logs))
 
+	logs, total, err = GetUserLogs(1001, LogTypeError, 0, 0, "gpt-a", "", 0, 20, "", "req_filtered", "", "", nil)
 	require.NoError(t, err)
 	require.Zero(t, total)
 	require.Empty(t, logs)
 }
 
-func TestGetAllLogsKeepsOnlyLastErrorWhenRetryUltimatelyFails(t *testing.T) {
+func TestRetryLogVisibilityWhenRetryUltimatelyFails(t *testing.T) {
 	truncateTables(t)
 
 	require.NoError(t, LOG_DB.Create(&[]Log{
-		{Id: 21, UserId: 1001, Type: LogTypeError, CreatedAt: 100, RequestId: "req_failed", Content: "first error"},
-		{Id: 22, UserId: 1001, Type: LogTypeError, CreatedAt: 101, RequestId: "req_failed", Content: "last error"},
-		{Id: 23, UserId: 2002, Type: LogTypeConsume, CreatedAt: 102, RequestId: "req_failed", Content: "other user success"},
+		{Id: 21, UserId: 1001, TokenId: 10, Type: LogTypeError, CreatedAt: 100, RequestId: "req_failed", Content: "first error"},
+		{Id: 22, UserId: 1001, TokenId: 10, Type: LogTypeError, CreatedAt: 101, RequestId: "req_failed", Content: "last error"},
+		{Id: 23, UserId: 2002, TokenId: 20, Type: LogTypeConsume, CreatedAt: 102, RequestId: "req_failed", Content: "other user success"},
 	}).Error)
 
 	logs, total, err := GetAllLogs(LogTypeUnknown, 0, 0, "", "", "", 0, 20, 0, "", "", "")
 
 	require.NoError(t, err)
-	require.Equal(t, int64(2), total)
-	require.Len(t, logs, 2)
-	require.Contains(t, logContents(logs), "last error")
+	require.Equal(t, int64(3), total)
+	require.Equal(t, []string{"other user success", "last error", "first error"}, logContents(logs))
+
+	logs, total, err = GetUserLogs(1001, LogTypeError, 0, 0, "", "", 0, 20, "", "req_failed", "", "", nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Equal(t, []string{"last error"}, logContents(logs))
+
+	logs, err = GetLogByTokenId(10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"last error"}, logContents(logs))
 }
 
-func TestGetAllLogsCursorCollapsesRetriesAndReturnsStableNextCursor(t *testing.T) {
+func TestGetAllLogsCursorIncludesRetriesAndReturnsStableNextCursor(t *testing.T) {
 	truncateTables(t)
 
 	require.NoError(t, LOG_DB.Create(&[]Log{
@@ -91,9 +103,17 @@ func TestGetAllLogsCursorCollapsesRetriesAndReturnsStableNextCursor(t *testing.T
 		LogTypeUnknown, 0, 0, "", "", "", nextCursor, 2, 0, "", "", "",
 	)
 	require.NoError(t, err)
-	require.False(t, hasMore)
+	require.True(t, hasMore)
 	require.Equal(t, 32, nextCursor)
-	require.Equal(t, []string{"retry success"}, logContents(secondPage))
+	require.Equal(t, []string{"first failed error", "retry success"}, logContents(secondPage))
+
+	lastPage, nextCursor, hasMore, err := GetAllLogsByCursor(
+		LogTypeUnknown, 0, 0, "", "", "", nextCursor, 2, 0, "", "", "",
+	)
+	require.NoError(t, err)
+	require.False(t, hasMore)
+	require.Equal(t, 31, nextCursor)
+	require.Equal(t, []string{"recovered error"}, logContents(lastPage))
 }
 
 func TestGetUserLogsCursorAppliesOwnerScopeBeforePaging(t *testing.T) {

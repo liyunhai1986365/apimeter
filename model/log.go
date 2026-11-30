@@ -150,7 +150,8 @@ func formatUserLogs(logs []*Log, startIdx int) {
 }
 
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
-	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order("id desc").Limit(common.MaxRecentItems).Find(&logs).Error
+	tx := LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId)
+	err = excludeSupersededRetryErrors(tx).Order("id desc").Limit(common.MaxRecentItems).Find(&logs).Error
 	formatUserLogs(logs, 0)
 	return logs, err
 }
@@ -564,7 +565,7 @@ func buildAllLogsQuery(logType int, startTimestamp int64, endTimestamp int64, mo
 	if group != "" {
 		tx = tx.Where(prefix+logGroupCol+" = ?", group)
 	}
-	return excludeSupersededRetryErrors(tx), nil
+	return tx, nil
 }
 
 func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, upstreamRequestId string, workspaceName ...string) (logs []*Log, total int64, err error) {
