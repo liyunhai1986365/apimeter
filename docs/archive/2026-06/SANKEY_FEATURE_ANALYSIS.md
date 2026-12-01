@@ -194,7 +194,7 @@ git checkout codex/push-latest-20260611
    - 添加 Sankey 图评估结果
    - 更新决策记录
 
-2. **RC14_FEATURES_TEST_GUIDE.md**
+2. **[RC14_FEATURES_TEST_GUIDE.md](./RC14_FEATURES_TEST_GUIDE.md)**
    - 添加测试结果
    - 更新功能状态
 

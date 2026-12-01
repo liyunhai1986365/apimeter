@@ -62,6 +62,7 @@ export interface AuthUser {
 }
 
 interface AuthState {
+  viewerRevision: number
   auth: {
     user: AuthUser | null
     setUser: (user: AuthUser | null) => void
@@ -69,26 +70,41 @@ interface AuthState {
   }
 }
 
-export const useAuthStore = create<AuthState>()((set) => {
-  // Restore user info from localStorage
-  const initUser = (() => {
-    try {
-      if (typeof window !== 'undefined') {
-        const saved = window.localStorage.getItem('user')
-        return saved ? JSON.parse(saved) : null
-      }
-    } catch {
-      // Clear dirty data when parsing fails
-      if (typeof window !== 'undefined') {
-        window.localStorage.removeItem('user')
-      }
-    }
+function readStoredUser(): AuthUser | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const saved = window.localStorage.getItem('user')
+    return saved ? JSON.parse(saved) : null
+  } catch {
+    window.localStorage.removeItem('user')
     return null
-  })()
+  }
+}
 
+function viewerChanged(previous: AuthUser | null, next: AuthUser | null) {
+  return (
+    previous?.id !== next?.id ||
+    previous?.role !== next?.role ||
+    previous?.group !== next?.group
+  )
+}
+
+// Cookies and the persisted login are shared across tabs, while query caches are local.
+export function reloadOnViewerStorageChange(event: StorageEvent) {
+  if (
+    event.storageArea !== window.localStorage ||
+    (event.key !== 'user' && event.key !== null)
+  )
+    return
+  if (viewerChanged(useAuthStore.getState().auth.user, readStoredUser()))
+    window.location.reload()
+}
+
+export const useAuthStore = create<AuthState>()((set) => {
   return {
+    viewerRevision: 0,
     auth: {
-      user: initUser,
+      user: readStoredUser(),
       setUser: (user) => {
         // Persist user to localStorage
         if (typeof window !== 'undefined') {
@@ -99,7 +115,14 @@ export const useAuthStore = create<AuthState>()((set) => {
           }
         }
         syncCustomerServiceUser(user)
-        set((state) => ({ ...state, auth: { ...state.auth, user } }))
+        set((state) => {
+          const previous = state.auth.user
+          const changed = viewerChanged(previous, user)
+          return {
+            viewerRevision: state.viewerRevision + Number(changed),
+            auth: { ...state.auth, user },
+          }
+        })
       },
       reset: () => {
         if (typeof window !== 'undefined') {
@@ -107,7 +130,8 @@ export const useAuthStore = create<AuthState>()((set) => {
         }
         syncCustomerServiceUser(null)
         set((state) => ({
-          ...state,
+          viewerRevision:
+            state.viewerRevision + Number(state.auth.user !== null),
           auth: { ...state.auth, user: null },
         }))
       },

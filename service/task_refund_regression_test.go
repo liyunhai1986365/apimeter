@@ -23,7 +23,8 @@ func TestTimeoutRefundRetriesOnNextPoll(t *testing.T) {
 	seedChannel(t, 3)
 	task := makeTask(1, 3, 30000, 2, BillingSourceWallet, 0)
 	task.SubmitTime = time.Now().Add(-time.Hour).Unix()
-	task.Progress = "30%"
+	// Providers can report full progress before returning a terminal status.
+	task.Progress = "100%"
 	// The local image job has no upstream polling endpoint; only the timeout
 	// sweeper can complete it after the simulated accounting failure.
 	task.PrivateData.AsyncImage = true

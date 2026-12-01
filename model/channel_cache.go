@@ -28,6 +28,32 @@ var ErrNoChannelMatchedFilter = errors.New("no channel matched filter")
 
 type ChannelFilter func(*Channel) bool
 
+// Each preferred priority occupies one retry level before the fallback priorities.
+type channelTiers struct {
+	preferred  []int
+	fallback   []int
+	priorities map[int64]struct{}
+}
+
+func (tiers *channelTiers) add(id int, priority int64, preferred bool) {
+	if !preferred {
+		tiers.fallback = append(tiers.fallback, id)
+		return
+	}
+	tiers.preferred = append(tiers.preferred, id)
+	if tiers.priorities == nil {
+		tiers.priorities = make(map[int64]struct{})
+	}
+	tiers.priorities[priority] = struct{}{}
+}
+
+func (tiers *channelTiers) forRetry(retry int) ([]int, int) {
+	if len(tiers.preferred) > 0 && (retry < len(tiers.priorities) || len(tiers.fallback) == 0) {
+		return tiers.preferred, retry
+	}
+	return tiers.fallback, retry - len(tiers.priorities)
+}
+
 func InitChannelCache() {
 	if !common.MemoryCacheEnabled {
 		InvalidatePricingCache()
@@ -139,6 +165,10 @@ func GetRandomSatisfiedChannel(group string, model string, retry int) (*Channel,
 }
 
 func GetRandomSatisfiedChannelWithFilter(group string, model string, retry int, filter ChannelFilter) (*Channel, error) {
+	return GetRandomSatisfiedChannelWithPreference(group, model, retry, filter, nil)
+}
+
+func GetRandomSatisfiedChannelWithPreference(group string, model string, retry int, filter, prefer ChannelFilter) (*Channel, error) {
 	// if memory cache is disabled, get channel directly from database
 	// Personal groups require an authenticated owner; callers use
 	// GetUserOwnedProviderChannelForGroup before entering shared routing.
@@ -146,10 +176,7 @@ func GetRandomSatisfiedChannelWithFilter(group string, model string, retry int, 
 		return nil, nil
 	}
 	if !common.MemoryCacheEnabled {
-		if filter == nil {
-			return GetChannel(group, model, retry)
-		}
-		return GetChannelWithFilter(group, model, retry, filter)
+		return getChannelWithPreference(group, model, retry, filter, prefer)
 	}
 
 	channelSyncLock.RLock()
@@ -168,7 +195,7 @@ func GetRandomSatisfiedChannelWithFilter(group string, model string, retry int, 
 		return nil, nil
 	}
 
-	channels, err := filterChannelIDs(channels, filter)
+	channels, retry, err := filterChannelIDs(channels, retry, filter, prefer)
 	if err != nil {
 		return nil, err
 	}
@@ -251,21 +278,22 @@ func GetRandomSatisfiedChannelWithFilter(group string, model string, retry int, 
 	return nil, errors.New("channel not found")
 }
 
-func filterChannelIDs(channelIDs []int, filter ChannelFilter) ([]int, error) {
-	if filter == nil {
-		return channelIDs, nil
+func filterChannelIDs(channelIDs []int, retry int, filter, prefer ChannelFilter) ([]int, int, error) {
+	if filter == nil && prefer == nil {
+		return channelIDs, retry, nil
 	}
-	filtered := make([]int, 0, len(channelIDs))
+	var tiers channelTiers
 	for _, channelID := range channelIDs {
 		channel, ok := channelsIDM[channelID]
 		if !ok {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelID)
+			return nil, 0, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelID)
 		}
-		if filter(channel) {
-			filtered = append(filtered, channelID)
+		if filter == nil || filter(channel) {
+			tiers.add(channelID, channel.GetPriority(), prefer != nil && prefer(channel))
 		}
 	}
-	return filtered, nil
+	ids, retry := tiers.forRetry(retry)
+	return ids, retry, nil
 }
 
 func CacheGetChannel(id int) (*Channel, error) {

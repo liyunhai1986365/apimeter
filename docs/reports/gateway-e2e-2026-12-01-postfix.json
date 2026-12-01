@@ -1,0 +1,4199 @@
+{
+  "checkout": "352cfc650 plus current working tree",
+  "binary_sha256": "e71116db0dae3d0d763832100850cbe400267988aef9c666d4ca9a9a45503918",
+  "catalog": [
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1017",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "kimi-k3"
+  ],
+  "real_requests": [
+    {
+      "profile": "ratio",
+      "model": "deepseek-v4.1-flash",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139201309515208268d9d6UrBuc8PN",
+      "prompt": 35,
+      "completion": 22,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 95,
+      "actual": {
+        "mysql_user_debit": 95,
+        "mysql_user_used_delta": 95,
+        "mysql_token_debit": 95,
+        "mysql_token_used_delta": 95,
+        "ledger_net": 95
+      },
+      "redis_ok": true,
+      "refill": 200,
+      "consume_log_count": 1,
+      "log": {
+        "id": 22,
+        "request_id": "202612010139201309515208268d9d6UrBuc8PN",
+        "quota": 95,
+        "model": "deepseek-v4.1-flash",
+        "prompt": 35,
+        "completion": 22,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "ratio",
+        "model_ratio": 1.7,
+        "completion_ratio": 2.3,
+        "model_price": -1
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "ratio",
+      "model": "deepseek-v4.1-flash",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139244401687838268d9d69K7lZQFf",
+      "done": true,
+      "prompt": 35,
+      "completion": 23,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 97,
+      "actual": {
+        "mysql_user_debit": 97,
+        "mysql_user_used_delta": 97,
+        "mysql_token_debit": 97,
+        "mysql_token_used_delta": 97,
+        "ledger_net": 97
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 23,
+        "request_id": "202612010139244401687838268d9d69K7lZQFf",
+        "quota": 97,
+        "model": "deepseek-v4.1-flash",
+        "prompt": 35,
+        "completion": 23,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "ratio",
+        "model_ratio": 1.7,
+        "completion_ratio": 2.3,
+        "model_price": -1
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "ratio",
+      "model": "deepseek-v4.1-flash-1017",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139258220651208268d9d6UNyWQ8IR",
+      "prompt": 35,
+      "completion": 9,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 62,
+      "actual": {
+        "mysql_user_debit": 62,
+        "mysql_user_used_delta": 62,
+        "mysql_token_debit": 62,
+        "mysql_token_used_delta": 62,
+        "ledger_net": 62
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 24,
+        "request_id": "202612010139258220651208268d9d6UNyWQ8IR",
+        "quota": 62,
+        "model": "deepseek-v4.1-flash-1017",
+        "prompt": 35,
+        "completion": 9,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "ratio",
+        "model_ratio": 1.7,
+        "completion_ratio": 2.3,
+        "model_price": -1
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "ratio",
+      "model": "deepseek-v4.1-flash-1017",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139271354709068268d9d6z8QFKKVr",
+      "done": true,
+      "prompt": 35,
+      "completion": 17,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 82,
+      "actual": {
+        "mysql_user_debit": 82,
+        "mysql_user_used_delta": 82,
+        "mysql_token_debit": 82,
+        "mysql_token_used_delta": 82,
+        "ledger_net": 82
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 25,
+        "request_id": "202612010139271354709068268d9d6z8QFKKVr",
+        "quota": 82,
+        "model": "deepseek-v4.1-flash-1017",
+        "prompt": 35,
+        "completion": 17,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "ratio",
+        "model_ratio": 1.7,
+        "completion_ratio": 2.3,
+        "model_price": -1
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "ratio",
+      "model": "glm-5.3",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139286474230138268d9d69mtndE9z",
+      "prompt": 17,
+      "completion": 137,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 367,
+      "actual": {
+        "mysql_user_debit": 367,
+        "mysql_user_used_delta": 367,
+        "mysql_token_debit": 367,
+        "mysql_token_used_delta": 367,
+        "ledger_net": 367
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 26,
+        "request_id": "202612010139286474230138268d9d69mtndE9z",
+        "quota": 367,
+        "model": "glm-5.3",
+        "prompt": 17,
+        "completion": 137,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "ratio",
+        "model_ratio": 1.7,
+        "completion_ratio": 2.3,
+        "model_price": -1
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "ratio",
+      "model": "glm-5.3",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139312051925788268d9d6Y0NmpXiv",
+      "done": true,
+      "prompt": 17,
+      "completion": 36,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 110,
+      "actual": {
+        "mysql_user_debit": 110,
+        "mysql_user_used_delta": 110,
+        "mysql_token_debit": 110,
+        "mysql_token_used_delta": 110,
+        "ledger_net": 110
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 27,
+        "request_id": "202612010139312051925788268d9d6Y0NmpXiv",
+        "quota": 110,
+        "model": "glm-5.3",
+        "prompt": 17,
+        "completion": 36,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "ratio",
+        "model_ratio": 1.7,
+        "completion_ratio": 2.3,
+        "model_price": -1
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "ratio",
+      "model": "glm-5.3-flash",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139331950227818268d9d6CxpArgSw",
+      "prompt": 17,
+      "completion": 77,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 214,
+      "actual": {
+        "mysql_user_debit": 214,
+        "mysql_user_used_delta": 214,
+        "mysql_token_debit": 214,
+        "mysql_token_used_delta": 214,
+        "ledger_net": 214
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 28,
+        "request_id": "202612010139331950227818268d9d6CxpArgSw",
+        "quota": 214,
+        "model": "glm-5.3-flash",
+        "prompt": 17,
+        "completion": 77,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "ratio",
+        "model_ratio": 1.7,
+        "completion_ratio": 2.3,
+        "model_price": -1
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "ratio",
+      "model": "glm-5.3-flash",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139372851608008268d9d6oxcmPB7h",
+      "done": true,
+      "prompt": 17,
+      "completion": 28,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 90,
+      "actual": {
+        "mysql_user_debit": 90,
+        "mysql_user_used_delta": 90,
+        "mysql_token_debit": 90,
+        "mysql_token_used_delta": 90,
+        "ledger_net": 90
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 29,
+        "request_id": "202612010139372851608008268d9d6oxcmPB7h",
+        "quota": 90,
+        "model": "glm-5.3-flash",
+        "prompt": 17,
+        "completion": 28,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "ratio",
+        "model_ratio": 1.7,
+        "completion_ratio": 2.3,
+        "model_price": -1
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "ratio",
+      "model": "kimi-k3",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139402668056398268d9d657WzJPTv",
+      "prompt": 90,
+      "completion": 42,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 206,
+      "actual": {
+        "mysql_user_debit": 206,
+        "mysql_user_used_delta": 206,
+        "mysql_token_debit": 206,
+        "mysql_token_used_delta": 206,
+        "ledger_net": 206
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 30,
+        "request_id": "202612010139402668056398268d9d657WzJPTv",
+        "quota": 206,
+        "model": "kimi-k3",
+        "prompt": 90,
+        "completion": 42,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "ratio",
+        "model_ratio": 1.7,
+        "completion_ratio": 2.3,
+        "model_price": -1
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "ratio",
+      "model": "kimi-k3",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139428356906908268d9d64sXu91Mb",
+      "done": true,
+      "prompt": 90,
+      "completion": 49,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 224,
+      "actual": {
+        "mysql_user_debit": 224,
+        "mysql_user_used_delta": 224,
+        "mysql_token_debit": 224,
+        "mysql_token_used_delta": 224,
+        "ledger_net": 224
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 31,
+        "request_id": "202612010139428356906908268d9d64sXu91Mb",
+        "quota": 224,
+        "model": "kimi-k3",
+        "prompt": 90,
+        "completion": 49,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "ratio",
+        "model_ratio": 1.7,
+        "completion_ratio": 2.3,
+        "model_price": -1
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "fixed",
+      "model": "deepseek-v4.1-flash",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139459270048738268d9d6PIxKidUK",
+      "prompt": 35,
+      "completion": 17,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 553,
+      "actual": {
+        "mysql_user_debit": 553,
+        "mysql_user_used_delta": 553,
+        "mysql_token_debit": 553,
+        "mysql_token_used_delta": 553,
+        "ledger_net": 553
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 41,
+        "request_id": "202612010139459270048738268d9d6PIxKidUK",
+        "quota": 553,
+        "model": "deepseek-v4.1-flash",
+        "prompt": 35,
+        "completion": 17,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0.0017
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "fixed",
+      "model": "deepseek-v4.1-flash",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139472117527028268d9d6M6AAc9kS",
+      "done": true,
+      "prompt": 35,
+      "completion": 16,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 553,
+      "actual": {
+        "mysql_user_debit": 553,
+        "mysql_user_used_delta": 553,
+        "mysql_token_debit": 553,
+        "mysql_token_used_delta": 553,
+        "ledger_net": 553
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 42,
+        "request_id": "202612010139472117527028268d9d6M6AAc9kS",
+        "quota": 553,
+        "model": "deepseek-v4.1-flash",
+        "prompt": 35,
+        "completion": 16,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0.0017
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "fixed",
+      "model": "deepseek-v4.1-flash-1017",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139485081837338268d9d63vun6ezK",
+      "prompt": 35,
+      "completion": 15,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 553,
+      "actual": {
+        "mysql_user_debit": 553,
+        "mysql_user_used_delta": 553,
+        "mysql_token_debit": 553,
+        "mysql_token_used_delta": 553,
+        "ledger_net": 553
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 43,
+        "request_id": "202612010139485081837338268d9d63vun6ezK",
+        "quota": 553,
+        "model": "deepseek-v4.1-flash-1017",
+        "prompt": 35,
+        "completion": 15,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0.0017
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "fixed",
+      "model": "deepseek-v4.1-flash-1017",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139499674003198268d9d6zIwYmiO5",
+      "done": true,
+      "prompt": 35,
+      "completion": 2,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 553,
+      "actual": {
+        "mysql_user_debit": 553,
+        "mysql_user_used_delta": 553,
+        "mysql_token_debit": 553,
+        "mysql_token_used_delta": 553,
+        "ledger_net": 553
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 44,
+        "request_id": "202612010139499674003198268d9d6zIwYmiO5",
+        "quota": 553,
+        "model": "deepseek-v4.1-flash-1017",
+        "prompt": 35,
+        "completion": 2,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0.0017
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "fixed",
+      "model": "glm-5.3",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139512742157148268d9d6t1PzVa9J",
+      "prompt": 17,
+      "completion": 106,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 553,
+      "actual": {
+        "mysql_user_debit": 553,
+        "mysql_user_used_delta": 553,
+        "mysql_token_debit": 553,
+        "mysql_token_used_delta": 553,
+        "ledger_net": 553
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 45,
+        "request_id": "202612010139512742157148268d9d6t1PzVa9J",
+        "quota": 553,
+        "model": "glm-5.3",
+        "prompt": 17,
+        "completion": 106,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0.0017
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "fixed",
+      "model": "glm-5.3",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139526815821788268d9d6K3Av7c7g",
+      "done": true,
+      "prompt": 17,
+      "completion": 104,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 553,
+      "actual": {
+        "mysql_user_debit": 553,
+        "mysql_user_used_delta": 553,
+        "mysql_token_debit": 553,
+        "mysql_token_used_delta": 553,
+        "ledger_net": 553
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 46,
+        "request_id": "202612010139526815821788268d9d6K3Av7c7g",
+        "quota": 553,
+        "model": "glm-5.3",
+        "prompt": 17,
+        "completion": 104,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0.0017
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "fixed",
+      "model": "glm-5.3-flash",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139543924115718268d9d6zFhtQkhy",
+      "prompt": 17,
+      "completion": 42,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 553,
+      "actual": {
+        "mysql_user_debit": 553,
+        "mysql_user_used_delta": 553,
+        "mysql_token_debit": 553,
+        "mysql_token_used_delta": 553,
+        "ledger_net": 553
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 47,
+        "request_id": "202612010139543924115718268d9d6zFhtQkhy",
+        "quota": 553,
+        "model": "glm-5.3-flash",
+        "prompt": 17,
+        "completion": 42,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0.0017
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "fixed",
+      "model": "glm-5.3-flash",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010139572475390028268d9d6Gsk4ykQd",
+      "done": true,
+      "prompt": 17,
+      "completion": 73,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 553,
+      "actual": {
+        "mysql_user_debit": 553,
+        "mysql_user_used_delta": 553,
+        "mysql_token_debit": 553,
+        "mysql_token_used_delta": 553,
+        "ledger_net": 553
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 48,
+        "request_id": "202612010139572475390028268d9d6Gsk4ykQd",
+        "quota": 553,
+        "model": "glm-5.3-flash",
+        "prompt": 17,
+        "completion": 73,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0.0017
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "fixed",
+      "model": "kimi-k3",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140062385466088268d9d62ulMyeDa",
+      "prompt": 90,
+      "completion": 102,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 553,
+      "actual": {
+        "mysql_user_debit": 553,
+        "mysql_user_used_delta": 553,
+        "mysql_token_debit": 553,
+        "mysql_token_used_delta": 553,
+        "ledger_net": 553
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 49,
+        "request_id": "202612010140062385466088268d9d62ulMyeDa",
+        "quota": 553,
+        "model": "kimi-k3",
+        "prompt": 90,
+        "completion": 102,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0.0017
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "fixed",
+      "model": "kimi-k3",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140093128939418268d9d6qTppwfJ1",
+      "done": true,
+      "prompt": 90,
+      "completion": 53,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 553,
+      "actual": {
+        "mysql_user_debit": 553,
+        "mysql_user_used_delta": 553,
+        "mysql_token_debit": 553,
+        "mysql_token_used_delta": 553,
+        "ledger_net": 553
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 50,
+        "request_id": "202612010140093128939418268d9d6qTppwfJ1",
+        "quota": 553,
+        "model": "kimi-k3",
+        "prompt": 90,
+        "completion": 53,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0.0017
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "expression",
+      "model": "deepseek-v4.1-flash",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140116107983318268d9d6QG2aqgrb",
+      "prompt": 35,
+      "completion": 11,
+      "finish": "stop",
+      "content_ok": true,
+      "tier": "short",
+      "preview": {
+        "quota": 90,
+        "tier": "short"
+      },
+      "preview_ok": true,
+      "expected": 59,
+      "actual": {
+        "mysql_user_debit": 59,
+        "mysql_user_used_delta": 59,
+        "mysql_token_debit": 59,
+        "mysql_token_used_delta": 59,
+        "ledger_net": 59
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 60,
+        "request_id": "202612010140116107983318268d9d6QG2aqgrb",
+        "quota": 59,
+        "model": "deepseek-v4.1-flash",
+        "prompt": 35,
+        "completion": 11,
+        "group": 0.65,
+        "tier": "short",
+        "billing_mode": "tiered_expr",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "expression",
+      "model": "deepseek-v4.1-flash",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140128479168178268d9d6La8UZl1v",
+      "done": true,
+      "prompt": 224,
+      "completion": 15,
+      "finish": "stop",
+      "content_ok": true,
+      "tier": "long",
+      "preview": {
+        "quota": 553,
+        "tier": "long"
+      },
+      "preview_ok": true,
+      "expected": 359,
+      "actual": {
+        "mysql_user_debit": 359,
+        "mysql_user_used_delta": 359,
+        "mysql_token_debit": 359,
+        "mysql_token_used_delta": 359,
+        "ledger_net": 359
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 62,
+        "request_id": "202612010140128479168178268d9d6La8UZl1v",
+        "quota": 359,
+        "model": "deepseek-v4.1-flash",
+        "prompt": 224,
+        "completion": 15,
+        "group": 0.65,
+        "tier": "long",
+        "billing_mode": "tiered_expr",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "expression",
+      "model": "deepseek-v4.1-flash-1017",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140145162341478268d9d6F8DiZVIZ",
+      "prompt": 35,
+      "completion": 11,
+      "finish": "stop",
+      "content_ok": true,
+      "tier": "short",
+      "preview": {
+        "quota": 90,
+        "tier": "short"
+      },
+      "preview_ok": true,
+      "expected": 59,
+      "actual": {
+        "mysql_user_debit": 59,
+        "mysql_user_used_delta": 59,
+        "mysql_token_debit": 59,
+        "mysql_token_used_delta": 59,
+        "ledger_net": 59
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 64,
+        "request_id": "202612010140145162341478268d9d6F8DiZVIZ",
+        "quota": 59,
+        "model": "deepseek-v4.1-flash-1017",
+        "prompt": 35,
+        "completion": 11,
+        "group": 0.65,
+        "tier": "short",
+        "billing_mode": "tiered_expr",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "expression",
+      "model": "deepseek-v4.1-flash-1017",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140158178829958268d9d6qNLYHfi8",
+      "done": true,
+      "prompt": 224,
+      "completion": 11,
+      "finish": "stop",
+      "content_ok": true,
+      "tier": "long",
+      "preview": {
+        "quota": 525,
+        "tier": "long"
+      },
+      "preview_ok": true,
+      "expected": 341,
+      "actual": {
+        "mysql_user_debit": 341,
+        "mysql_user_used_delta": 341,
+        "mysql_token_debit": 341,
+        "mysql_token_used_delta": 341,
+        "ledger_net": 341
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 66,
+        "request_id": "202612010140158178829958268d9d6qNLYHfi8",
+        "quota": 341,
+        "model": "deepseek-v4.1-flash-1017",
+        "prompt": 224,
+        "completion": 11,
+        "group": 0.65,
+        "tier": "long",
+        "billing_mode": "tiered_expr",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "expression",
+      "model": "glm-5.3",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140171879491988268d9d65uiKZAF7",
+      "prompt": 17,
+      "completion": 75,
+      "finish": "stop",
+      "content_ok": true,
+      "tier": "short",
+      "preview": {
+        "quota": 392,
+        "tier": "short"
+      },
+      "preview_ok": true,
+      "expected": 255,
+      "actual": {
+        "mysql_user_debit": 255,
+        "mysql_user_used_delta": 255,
+        "mysql_token_debit": 255,
+        "mysql_token_used_delta": 255,
+        "ledger_net": 255
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 68,
+        "request_id": "202612010140171879491988268d9d65uiKZAF7",
+        "quota": 255,
+        "model": "glm-5.3",
+        "prompt": 17,
+        "completion": 75,
+        "group": 0.65,
+        "tier": "short",
+        "billing_mode": "tiered_expr",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "expression",
+      "model": "glm-5.3",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140343861685718268d9d662po4CIa",
+      "done": true,
+      "prompt": 206,
+      "completion": 17,
+      "finish": "stop",
+      "content_ok": true,
+      "tier": "long",
+      "preview": {
+        "quota": 531,
+        "tier": "long"
+      },
+      "preview_ok": true,
+      "expected": 345,
+      "actual": {
+        "mysql_user_debit": 345,
+        "mysql_user_used_delta": 345,
+        "mysql_token_debit": 345,
+        "mysql_token_used_delta": 345,
+        "ledger_net": 345
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 70,
+        "request_id": "202612010140343861685718268d9d662po4CIa",
+        "quota": 345,
+        "model": "glm-5.3",
+        "prompt": 206,
+        "completion": 17,
+        "group": 0.65,
+        "tier": "long",
+        "billing_mode": "tiered_expr",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "expression",
+      "model": "glm-5.3-flash",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140355138422178268d9d6NlxsyHeO",
+      "prompt": 17,
+      "completion": 58,
+      "finish": "stop",
+      "content_ok": true,
+      "tier": "short",
+      "preview": {
+        "quota": 307,
+        "tier": "short"
+      },
+      "preview_ok": true,
+      "expected": 200,
+      "actual": {
+        "mysql_user_debit": 200,
+        "mysql_user_used_delta": 200,
+        "mysql_token_debit": 200,
+        "mysql_token_used_delta": 200,
+        "ledger_net": 200
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 72,
+        "request_id": "202612010140355138422178268d9d6NlxsyHeO",
+        "quota": 200,
+        "model": "glm-5.3-flash",
+        "prompt": 17,
+        "completion": 58,
+        "group": 0.65,
+        "tier": "short",
+        "billing_mode": "tiered_expr",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "expression",
+      "model": "glm-5.3-flash",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140386207864608268d9d6rwrDoA24",
+      "done": true,
+      "prompt": 206,
+      "completion": 48,
+      "finish": "stop",
+      "content_ok": true,
+      "tier": "long",
+      "preview": {
+        "quota": 748,
+        "tier": "long"
+      },
+      "preview_ok": true,
+      "expected": 486,
+      "actual": {
+        "mysql_user_debit": 486,
+        "mysql_user_used_delta": 486,
+        "mysql_token_debit": 486,
+        "mysql_token_used_delta": 486,
+        "ledger_net": 486
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 74,
+        "request_id": "202612010140386207864608268d9d6rwrDoA24",
+        "quota": 486,
+        "model": "glm-5.3-flash",
+        "prompt": 206,
+        "completion": 48,
+        "group": 0.65,
+        "tier": "long",
+        "billing_mode": "tiered_expr",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "expression",
+      "model": "kimi-k3",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140410694942238268d9d6WTUvitoK",
+      "prompt": 90,
+      "completion": 37,
+      "finish": "stop",
+      "content_ok": true,
+      "tier": "short",
+      "preview": {
+        "quota": 275,
+        "tier": "short"
+      },
+      "preview_ok": true,
+      "expected": 179,
+      "actual": {
+        "mysql_user_debit": 179,
+        "mysql_user_used_delta": 179,
+        "mysql_token_debit": 179,
+        "mysql_token_used_delta": 179,
+        "ledger_net": 179
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 76,
+        "request_id": "202612010140410694942238268d9d6WTUvitoK",
+        "quota": 179,
+        "model": "kimi-k3",
+        "prompt": 90,
+        "completion": 37,
+        "group": 0.65,
+        "tier": "short",
+        "billing_mode": "tiered_expr",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "expression",
+      "model": "kimi-k3",
+      "stream": true,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140433542394548268d9d6Lbeom8pt",
+      "done": true,
+      "prompt": 279,
+      "completion": 43,
+      "finish": "stop",
+      "content_ok": true,
+      "tier": "long",
+      "preview": {
+        "quota": 859,
+        "tier": "long"
+      },
+      "preview_ok": true,
+      "expected": 558,
+      "actual": {
+        "mysql_user_debit": 558,
+        "mysql_user_used_delta": 558,
+        "mysql_token_debit": 558,
+        "mysql_token_used_delta": 558,
+        "ledger_net": 558
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 78,
+        "request_id": "202612010140433542394548268d9d6Lbeom8pt",
+        "quota": 558,
+        "model": "kimi-k3",
+        "prompt": 279,
+        "completion": 43,
+        "group": 0.65,
+        "tier": "long",
+        "billing_mode": "tiered_expr",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    },
+    {
+      "profile": "free",
+      "model": "deepseek-v4.1-flash",
+      "stream": false,
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140458074793708268d9d6SmJZ3cVV",
+      "prompt": 35,
+      "completion": 15,
+      "finish": "stop",
+      "content_ok": true,
+      "expected": 0,
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_ok": true,
+      "refill": null,
+      "consume_log_count": 1,
+      "log": {
+        "id": 89,
+        "request_id": "202612010140458074793708268d9d6SmJZ3cVV",
+        "quota": 0,
+        "model": "deepseek-v4.1-flash",
+        "prompt": 35,
+        "completion": 15,
+        "group": 0.65,
+        "tier": null,
+        "billing_mode": "per-request",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "model_price": 0
+      },
+      "log_ok": true
+    }
+  ],
+  "real_errors": [
+    {
+      "case": "missing-price",
+      "passed": true,
+      "status": 400,
+      "request_id": "202612010140473953964718268d9d6Koxvddiw",
+      "error_code": "model_price_error",
+      "returned_success": null,
+      "persisted_unchanged": true,
+      "consume_logs": 0,
+      "error_logs": 1,
+      "error_log_ids": [
+        99
+      ],
+      "wallet_unchanged": true
+    },
+    {
+      "case": "missing-expression",
+      "passed": true,
+      "status": 400,
+      "request_id": "202612010140474815660108268d9d6wZm5t6ar",
+      "error_code": "model_price_error",
+      "returned_success": null,
+      "persisted_unchanged": true,
+      "consume_logs": 0,
+      "error_logs": 1,
+      "error_log_ids": [
+        109
+      ],
+      "wallet_unchanged": true
+    },
+    {
+      "case": "upstream-model",
+      "passed": true,
+      "status": 503,
+      "request_id": "202612010140475660808928268d9d65vWdwTvv",
+      "error_code": "model_not_found",
+      "returned_success": null,
+      "persisted_unchanged": true,
+      "consume_logs": 0,
+      "error_logs": 1,
+      "error_log_ids": [
+        119
+      ],
+      "wallet_unchanged": true
+    },
+    {
+      "case": "invalid-preview",
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140479032447768268d9d6oCZyv2qt",
+      "error_code": null,
+      "returned_success": false,
+      "persisted_unchanged": true,
+      "consume_logs": 0,
+      "error_logs": 0,
+      "error_log_ids": [],
+      "wallet_unchanged": true
+    },
+    {
+      "case": "invalid-save",
+      "passed": true,
+      "status": 200,
+      "request_id": "202612010140480033578878268d9d6U8tY7WZI",
+      "error_code": null,
+      "returned_success": false,
+      "persisted_unchanged": true,
+      "consume_logs": 0,
+      "error_logs": 0,
+      "error_log_ids": [],
+      "wallet_unchanged": true
+    }
+  ],
+  "second_group": [
+    {
+      "case": "missing",
+      "http": 400,
+      "request_id": "202612010143145322247808268d9d6XTBVHMZk",
+      "p": 0,
+      "c": 0,
+      "expected": 0,
+      "actual": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "admin_user_types": [
+        [
+          5
+        ],
+        [
+          5
+        ]
+      ],
+      "groups": [
+        "second"
+      ],
+      "passed": true
+    },
+    {
+      "case": "repair",
+      "http": 200,
+      "request_id": "202612010143145731130098268d9d6dndShPFC",
+      "p": 34,
+      "c": 14,
+      "expected": 152,
+      "actual": [
+        152,
+        152,
+        152,
+        152
+      ],
+      "admin_user_types": [
+        [
+          2
+        ],
+        [
+          2
+        ]
+      ],
+      "groups": [
+        "second"
+      ],
+      "passed": true
+    },
+    {
+      "case": "header",
+      "http": 200,
+      "request_id": "202612010143186765361538268d9d6hxEe1YWi",
+      "p": 34,
+      "c": 15,
+      "expected": 316,
+      "actual": [
+        316,
+        316,
+        316,
+        316
+      ],
+      "admin_user_types": [
+        [
+          2
+        ],
+        [
+          2
+        ]
+      ],
+      "groups": [
+        "second"
+      ],
+      "passed": true
+    },
+    {
+      "case": "claude-denied",
+      "http": 503,
+      "request_id": "202612010143198056162968268d9d6afOfLUbz",
+      "p": 0,
+      "c": 0,
+      "expected": 0,
+      "actual": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "admin_user_types": [
+        [
+          5
+        ],
+        [
+          5
+        ]
+      ],
+      "groups": [
+        "second"
+      ],
+      "passed": true
+    },
+    {
+      "case": "claude",
+      "http": 200,
+      "request_id": "202612010143204514834628268d9d6oOlXny8c",
+      "p": 34,
+      "c": 15,
+      "expected": 158,
+      "actual": [
+        158,
+        158,
+        158,
+        158
+      ],
+      "admin_user_types": [
+        [
+          2
+        ],
+        [
+          2
+        ]
+      ],
+      "groups": [
+        "second"
+      ],
+      "passed": true
+    },
+    {
+      "case": "gemini",
+      "http": 200,
+      "request_id": "202612010143221771604948268d9d6ZWL1ugKZ",
+      "p": 34,
+      "c": 18,
+      "expected": 176,
+      "actual": [
+        176,
+        176,
+        176,
+        176
+      ],
+      "admin_user_types": [
+        [
+          2
+        ],
+        [
+          2
+        ]
+      ],
+      "groups": [
+        "second"
+      ],
+      "passed": true
+    }
+  ],
+  "protocol_routing": [
+    {
+      "path": "/v1/chat/completions",
+      "model": "qa-shared",
+      "down": "",
+      "expected_hits": "C",
+      "hits": [
+        "C"
+      ],
+      "expected_status": 200,
+      "http": 200,
+      "admin_types": [
+        2
+      ],
+      "user_types": [
+        2
+      ],
+      "expected": 140,
+      "actual": [
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "request_id": "202612010144491261392328268d9d6SG27FK2X",
+      "passed": true
+    },
+    {
+      "path": "/v1/messages?beta=true",
+      "model": "qa-shared",
+      "down": "",
+      "expected_hits": "M",
+      "hits": [
+        "M"
+      ],
+      "expected_status": 200,
+      "http": 200,
+      "admin_types": [
+        2
+      ],
+      "user_types": [
+        2
+      ],
+      "expected": 140,
+      "actual": [
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "request_id": "202612010144491665344108268d9d62NYtjexM",
+      "passed": true
+    },
+    {
+      "path": "/v1/chat/completions",
+      "model": "qa-legacy",
+      "down": "",
+      "expected_hits": "L",
+      "hits": [
+        "L"
+      ],
+      "expected_status": 200,
+      "http": 200,
+      "admin_types": [
+        2
+      ],
+      "user_types": [
+        2
+      ],
+      "expected": 140,
+      "actual": [
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "request_id": "202612010144491994682928268d9d6wNNouh6v",
+      "passed": true
+    },
+    {
+      "path": "/v1/messages?beta=true",
+      "model": "qa-legacy",
+      "down": "",
+      "expected_hits": "L",
+      "hits": [
+        "L"
+      ],
+      "expected_status": 200,
+      "http": 200,
+      "admin_types": [
+        2
+      ],
+      "user_types": [
+        2
+      ],
+      "expected": 140,
+      "actual": [
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "request_id": "202612010144492325594068268d9d6Es03agAF",
+      "passed": true
+    },
+    {
+      "path": "/v1/messages?beta=true",
+      "model": "qa-dual",
+      "down": "",
+      "expected_hits": "D",
+      "hits": [
+        "D"
+      ],
+      "expected_status": 200,
+      "http": 200,
+      "admin_types": [
+        2
+      ],
+      "user_types": [
+        2
+      ],
+      "expected": 140,
+      "actual": [
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "request_id": "202612010144492662901368268d9d63WfCI3lR",
+      "passed": true
+    },
+    {
+      "path": "/v1/chat/completions",
+      "model": "qa-dual",
+      "down": "",
+      "expected_hits": "D",
+      "hits": [
+        "D"
+      ],
+      "expected_status": 200,
+      "http": 200,
+      "admin_types": [
+        2
+      ],
+      "user_types": [
+        2
+      ],
+      "expected": 140,
+      "actual": [
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "request_id": "202612010144492985500878268d9d6s7XC0412",
+      "passed": true
+    },
+    {
+      "path": "/v1/messages?beta=true",
+      "model": "qa-chat-only",
+      "down": "",
+      "expected_hits": "",
+      "hits": [],
+      "expected_status": 503,
+      "http": 503,
+      "admin_types": [
+        5
+      ],
+      "user_types": [
+        5
+      ],
+      "expected": 0,
+      "actual": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "request_id": "202612010144493328271908268d9d6WVDU6JkE",
+      "passed": true
+    },
+    {
+      "path": "/v1/chat/completions",
+      "model": "qa-shared",
+      "down": "C",
+      "expected_hits": "CL",
+      "hits": [
+        "C",
+        "L"
+      ],
+      "expected_status": 200,
+      "http": 200,
+      "admin_types": [
+        2,
+        5
+      ],
+      "user_types": [
+        2
+      ],
+      "expected": 140,
+      "actual": [
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "request_id": "202612010144493629187528268d9d6Oo2VkDQw",
+      "passed": true
+    },
+    {
+      "path": "/v1/messages?beta=true",
+      "model": "qa-shared",
+      "down": "M",
+      "expected_hits": "ML",
+      "hits": [
+        "M",
+        "L"
+      ],
+      "expected_status": 200,
+      "http": 200,
+      "admin_types": [
+        2,
+        5
+      ],
+      "user_types": [
+        2
+      ],
+      "expected": 140,
+      "actual": [
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "request_id": "202612010144493977888878268d9d619iiAfly",
+      "passed": true
+    },
+    {
+      "path": "/v1/messages?beta=true",
+      "model": "qa-shared",
+      "down": "ML",
+      "expected_hits": "ML",
+      "hits": [
+        "M",
+        "L"
+      ],
+      "expected_status": 503,
+      "http": 503,
+      "admin_types": [
+        5,
+        5
+      ],
+      "user_types": [
+        5
+      ],
+      "expected": 0,
+      "actual": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "request_id": "202612010144494333648768268d9d61XjMTuK7",
+      "passed": true
+    }
+  ],
+  "retry_log_visibility": [
+    {
+      "request_id": "202612010144599780586818268d9d68VHBjzO7",
+      "http": 200,
+      "hits": [
+        1,
+        1
+      ],
+      "admin": [
+        2,
+        5
+      ],
+      "user": [
+        2
+      ],
+      "key": [
+        2
+      ],
+      "admin_errors": 1,
+      "user_errors": 0,
+      "actuals": [
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "expected": 140,
+      "passed": true
+    },
+    {
+      "request_id": "202612010145000364749658268d9d6K8qu8fOu",
+      "http": 503,
+      "hits": [
+        1,
+        1
+      ],
+      "admin": [
+        5,
+        5
+      ],
+      "user": [
+        5
+      ],
+      "key": [
+        5
+      ],
+      "admin_errors": 2,
+      "user_errors": 1,
+      "actuals": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": 0,
+      "passed": true
+    }
+  ],
+  "old_redis": [
+    {
+      "tag": "v29",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-a",
+      "request_id": "202612010145214159237928268d9d69cflUgt1",
+      "status": 200,
+      "deltas": {
+        "token_balance": 120,
+        "token_used": 120,
+        "user_used": 120,
+        "wallet": 120
+      },
+      "passed": true
+    },
+    {
+      "tag": "v29",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "gemini-3.5-flash-lite",
+      "request_id": "202612010145214581044848268d9d6JgJbQPXH",
+      "status": 503,
+      "deltas": {
+        "token_balance": 0,
+        "token_used": 0,
+        "user_used": 0,
+        "wallet": 0
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "gemini-3.5-flash-lite",
+      "request_id": "202612010145224331970808268d9d60WGsxMAE",
+      "status": 200,
+      "deltas": {
+        "token_balance": 960,
+        "token_used": 960,
+        "user_used": 960,
+        "wallet": 960
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-7",
+      "request_id": "202612010145225402138948268d9d62xK7KeSM",
+      "status": 200,
+      "deltas": {
+        "token_balance": 840,
+        "token_used": 840,
+        "user_used": 840,
+        "wallet": 840
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-6",
+      "request_id": "202612010145226585764808268d9d6mLStJEi8",
+      "status": 200,
+      "deltas": {
+        "token_balance": 720,
+        "token_used": 720,
+        "user_used": 720,
+        "wallet": 720
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-5",
+      "request_id": "202612010145227825388358268d9d6RJ04brOp",
+      "status": 200,
+      "deltas": {
+        "token_balance": 600,
+        "token_used": 600,
+        "user_used": 600,
+        "wallet": 600
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-4",
+      "request_id": "202612010145229036497678268d9d6DMOWetn9",
+      "status": 200,
+      "deltas": {
+        "token_balance": 480,
+        "token_used": 480,
+        "user_used": 480,
+        "wallet": 480
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-3",
+      "request_id": "202612010145230165520498268d9d692i26A8y",
+      "status": 200,
+      "deltas": {
+        "token_balance": 360,
+        "token_used": 360,
+        "user_used": 360,
+        "wallet": 360
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-2",
+      "request_id": "202612010145231289192968268d9d6AfbQmuMl",
+      "status": 200,
+      "deltas": {
+        "token_balance": 240,
+        "token_used": 240,
+        "user_used": 240,
+        "wallet": 240
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-a",
+      "request_id": "202612010145232418744678268d9d6zbTBgNt5",
+      "status": 200,
+      "deltas": {
+        "token_balance": 120,
+        "token_used": 120,
+        "user_used": 120,
+        "wallet": 120
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-a",
+      "request_id": "202612010145233697214068268d9d69jsL9M5N",
+      "status": 200,
+      "deltas": {
+        "token_balance": 120,
+        "token_used": 120,
+        "user_used": 120,
+        "wallet": 120
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-2",
+      "request_id": "202612010145235027850968268d9d6TgZC8nAM",
+      "status": 200,
+      "deltas": {
+        "token_balance": 240,
+        "token_used": 240,
+        "user_used": 240,
+        "wallet": 240
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-3",
+      "request_id": "202612010145236238498438268d9d60ey2nJHf",
+      "status": 200,
+      "deltas": {
+        "token_balance": 360,
+        "token_used": 360,
+        "user_used": 360,
+        "wallet": 360
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-4",
+      "request_id": "202612010145237475560738268d9d6L7YdSWSE",
+      "status": 200,
+      "deltas": {
+        "token_balance": 480,
+        "token_used": 480,
+        "user_used": 480,
+        "wallet": 480
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-5",
+      "request_id": "202612010145238613926158268d9d6oYYrLpev",
+      "status": 200,
+      "deltas": {
+        "token_balance": 600,
+        "token_used": 600,
+        "user_used": 600,
+        "wallet": 600
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-6",
+      "request_id": "202612010145239646959068268d9d67u2rCrB6",
+      "status": 200,
+      "deltas": {
+        "token_balance": 720,
+        "token_used": 720,
+        "user_used": 720,
+        "wallet": 720
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-model-7",
+      "request_id": "202612010145240768794698268d9d60glHjH7x",
+      "status": 200,
+      "deltas": {
+        "token_balance": 840,
+        "token_used": 840,
+        "user_used": 840,
+        "wallet": 840
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "gemini-3.5-flash-lite",
+      "request_id": "202612010145242116025728268d9d6jcwy2aAK",
+      "status": 200,
+      "deltas": {
+        "token_balance": 960,
+        "token_used": 960,
+        "user_used": 960,
+        "wallet": 960
+      },
+      "passed": true
+    },
+    {
+      "tag": "patched",
+      "groups": [
+        "ch_GPT特价",
+        "supplier-2",
+        "supplier-3",
+        "supplier-4",
+        "supplier-5",
+        "supplier-6",
+        "supplier-7",
+        "gemini"
+      ],
+      "model": "qa-missing",
+      "request_id": "202612010145243370536628268d9d6WPiugjau",
+      "status": 503,
+      "deltas": {
+        "token_balance": 0,
+        "token_used": 0,
+        "user_used": 0,
+        "wallet": 0
+      },
+      "passed": true
+    }
+  ],
+  "cache_ttl": [
+    {
+      "profile": "split",
+      "stream": false,
+      "request_id": "202612010145107427313688268d9d6Wl0kymVL",
+      "passed": true,
+      "preview": {
+        "quota": 23500,
+        "tier": "write"
+      },
+      "formula": "tier(\"write\",p*2+cc*3+cc12h*8)",
+      "usage": {
+        "prompt_tokens": 10000,
+        "completion_tokens": 20,
+        "total_tokens": 10020,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 7000,
+          "cache_write_tokens_details": {
+            "ttl_30m_tokens": 3000,
+            "ttl_12h_tokens": 4000
+          }
+        }
+      },
+      "params": {
+        "p": 3000,
+        "c": 20,
+        "len": 10000,
+        "cr": 0,
+        "cc": 3000,
+        "cc12h": 4000,
+        "cc1h": 0,
+        "img": 0,
+        "img_o": 0,
+        "ai": 0,
+        "ao": 0
+      },
+      "account": {
+        "name": "split",
+        "expected_quota": 23500,
+        "formula": "tier(\"write\",p*2+cc*3+cc12h*8)",
+        "actual": {
+          "mysql_user_debit": 23500,
+          "mysql_user_used_delta": 23500,
+          "mysql_token_debit": 23500,
+          "mysql_token_used_delta": 23500,
+          "ledger_net": 23500
+        },
+        "redis_matches_mysql": true,
+        "log_count": 1,
+        "expected_log_count": 1,
+        "logs_valid": true,
+        "passed": true,
+        "redis_refill_status": 200
+      }
+    },
+    {
+      "profile": "split",
+      "stream": true,
+      "request_id": "202612010145109482725578268d9d6wlShQUUv",
+      "passed": true,
+      "preview": {
+        "quota": 23500,
+        "tier": "write"
+      },
+      "formula": "tier(\"write\",p*2+cc*3+cc12h*8)",
+      "usage": {
+        "completion_tokens": 20,
+        "prompt_tokens": 10000,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 7000,
+          "cache_write_tokens_details": {
+            "ttl_30m_tokens": 3000,
+            "ttl_12h_tokens": 4000
+          }
+        },
+        "total_tokens": 10020
+      },
+      "params": {
+        "p": 3000,
+        "c": 20,
+        "len": 10000,
+        "cr": 0,
+        "cc": 3000,
+        "cc12h": 4000,
+        "cc1h": 0,
+        "img": 0,
+        "img_o": 0,
+        "ai": 0,
+        "ao": 0
+      },
+      "account": {
+        "name": "split",
+        "expected_quota": 23500,
+        "formula": "tier(\"write\",p*2+cc*3+cc12h*8)",
+        "actual": {
+          "mysql_user_debit": 23500,
+          "mysql_user_used_delta": 23500,
+          "mysql_token_debit": 23500,
+          "mysql_token_used_delta": 23500,
+          "ledger_net": 23500
+        },
+        "redis_matches_mysql": true,
+        "log_count": 1,
+        "expected_log_count": 1,
+        "logs_valid": true,
+        "passed": true
+      }
+    },
+    {
+      "profile": "zero",
+      "stream": false,
+      "request_id": "202612010145110705487928268d9d659BYfijz",
+      "passed": true,
+      "preview": {
+        "quota": 7500,
+        "tier": "write"
+      },
+      "formula": "tier(\"write\",p*2+cc*3+cc12h*0)",
+      "usage": {
+        "prompt_tokens": 10000,
+        "completion_tokens": 20,
+        "total_tokens": 10020,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 7000,
+          "cache_write_tokens_details": {
+            "ttl_30m_tokens": 3000,
+            "ttl_12h_tokens": 4000
+          }
+        }
+      },
+      "params": {
+        "p": 3000,
+        "c": 20,
+        "len": 10000,
+        "cr": 0,
+        "cc": 3000,
+        "cc12h": 4000,
+        "cc1h": 0,
+        "img": 0,
+        "img_o": 0,
+        "ai": 0,
+        "ao": 0
+      },
+      "account": {
+        "name": "zero",
+        "expected_quota": 7500,
+        "formula": "tier(\"write\",p*2+cc*3+cc12h*0)",
+        "actual": {
+          "mysql_user_debit": 7500,
+          "mysql_user_used_delta": 7500,
+          "mysql_token_debit": 7500,
+          "mysql_token_used_delta": 7500,
+          "ledger_net": 7500
+        },
+        "redis_matches_mysql": true,
+        "log_count": 1,
+        "expected_log_count": 1,
+        "logs_valid": true,
+        "passed": true
+      }
+    },
+    {
+      "profile": "zero",
+      "stream": true,
+      "request_id": "202612010145111950957618268d9d6fRTSoCAS",
+      "passed": true,
+      "preview": {
+        "quota": 7500,
+        "tier": "write"
+      },
+      "formula": "tier(\"write\",p*2+cc*3+cc12h*0)",
+      "usage": {
+        "completion_tokens": 20,
+        "prompt_tokens": 10000,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 7000,
+          "cache_write_tokens_details": {
+            "ttl_30m_tokens": 3000,
+            "ttl_12h_tokens": 4000
+          }
+        },
+        "total_tokens": 10020
+      },
+      "params": {
+        "p": 3000,
+        "c": 20,
+        "len": 10000,
+        "cr": 0,
+        "cc": 3000,
+        "cc12h": 4000,
+        "cc1h": 0,
+        "img": 0,
+        "img_o": 0,
+        "ai": 0,
+        "ao": 0
+      },
+      "account": {
+        "name": "zero",
+        "expected_quota": 7500,
+        "formula": "tier(\"write\",p*2+cc*3+cc12h*0)",
+        "actual": {
+          "mysql_user_debit": 7500,
+          "mysql_user_used_delta": 7500,
+          "mysql_token_debit": 7500,
+          "mysql_token_used_delta": 7500,
+          "ledger_net": 7500
+        },
+        "redis_matches_mysql": true,
+        "log_count": 1,
+        "expected_log_count": 1,
+        "logs_valid": true,
+        "passed": true
+      }
+    },
+    {
+      "profile": "fold_to_cc",
+      "stream": false,
+      "request_id": "202612010145113234363118268d9d6yWYvmkU1",
+      "passed": true,
+      "preview": {
+        "quota": 19500,
+        "tier": "write"
+      },
+      "formula": "tier(\"write\",p*2+cc*3)",
+      "usage": {
+        "prompt_tokens": 10000,
+        "completion_tokens": 20,
+        "total_tokens": 10020,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 7000,
+          "cache_write_tokens_details": {
+            "ttl_30m_tokens": 3000,
+            "ttl_12h_tokens": 4000
+          }
+        }
+      },
+      "params": {
+        "p": 3000,
+        "c": 20,
+        "len": 10000,
+        "cr": 0,
+        "cc": 11000,
+        "cc12h": 0,
+        "cc1h": 0,
+        "img": 0,
+        "img_o": 0,
+        "ai": 0,
+        "ao": 0
+      },
+      "account": {
+        "name": "fold_to_cc",
+        "expected_quota": 19500,
+        "formula": "tier(\"write\",p*2+cc*3)",
+        "actual": {
+          "mysql_user_debit": 19500,
+          "mysql_user_used_delta": 19500,
+          "mysql_token_debit": 19500,
+          "mysql_token_used_delta": 19500,
+          "ledger_net": 19500
+        },
+        "redis_matches_mysql": true,
+        "log_count": 1,
+        "expected_log_count": 1,
+        "logs_valid": true,
+        "passed": true
+      }
+    },
+    {
+      "profile": "fold_to_cc",
+      "stream": true,
+      "request_id": "202612010145114301056948268d9d65oOByp9V",
+      "passed": true,
+      "preview": {
+        "quota": 19500,
+        "tier": "write"
+      },
+      "formula": "tier(\"write\",p*2+cc*3)",
+      "usage": {
+        "completion_tokens": 20,
+        "prompt_tokens": 10000,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 7000,
+          "cache_write_tokens_details": {
+            "ttl_30m_tokens": 3000,
+            "ttl_12h_tokens": 4000
+          }
+        },
+        "total_tokens": 10020
+      },
+      "params": {
+        "p": 3000,
+        "c": 20,
+        "len": 10000,
+        "cr": 0,
+        "cc": 11000,
+        "cc12h": 0,
+        "cc1h": 0,
+        "img": 0,
+        "img_o": 0,
+        "ai": 0,
+        "ao": 0
+      },
+      "account": {
+        "name": "fold_to_cc",
+        "expected_quota": 19500,
+        "formula": "tier(\"write\",p*2+cc*3)",
+        "actual": {
+          "mysql_user_debit": 19500,
+          "mysql_user_used_delta": 19500,
+          "mysql_token_debit": 19500,
+          "mysql_token_used_delta": 19500,
+          "ledger_net": 19500
+        },
+        "redis_matches_mysql": true,
+        "log_count": 1,
+        "expected_log_count": 1,
+        "logs_valid": true,
+        "passed": true
+      }
+    },
+    {
+      "profile": "fold_to_p",
+      "stream": false,
+      "request_id": "202612010145115501241008268d9d6kuvlCHJT",
+      "passed": true,
+      "preview": {
+        "quota": 14000,
+        "tier": "write"
+      },
+      "formula": "len == 10000 ? tier(\"write\",p*2) : 0",
+      "usage": {
+        "prompt_tokens": 10000,
+        "completion_tokens": 20,
+        "total_tokens": 10020,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 7000,
+          "cache_write_tokens_details": {
+            "ttl_30m_tokens": 3000,
+            "ttl_12h_tokens": 4000
+          }
+        }
+      },
+      "params": {
+        "p": 14000,
+        "c": 20,
+        "len": 10000,
+        "cr": 0,
+        "cc": 0,
+        "cc12h": 0,
+        "cc1h": 0,
+        "img": 0,
+        "img_o": 0,
+        "ai": 0,
+        "ao": 0
+      },
+      "account": {
+        "name": "fold_to_p",
+        "expected_quota": 14000,
+        "formula": "len == 10000 ? tier(\"write\",p*2) : 0",
+        "actual": {
+          "mysql_user_debit": 14000,
+          "mysql_user_used_delta": 14000,
+          "mysql_token_debit": 14000,
+          "mysql_token_used_delta": 14000,
+          "ledger_net": 14000
+        },
+        "redis_matches_mysql": true,
+        "log_count": 1,
+        "expected_log_count": 1,
+        "logs_valid": true,
+        "passed": true
+      }
+    },
+    {
+      "profile": "fold_to_p",
+      "stream": true,
+      "request_id": "202612010145117297032128268d9d6wJDHx5Qu",
+      "passed": true,
+      "preview": {
+        "quota": 14000,
+        "tier": "write"
+      },
+      "formula": "len == 10000 ? tier(\"write\",p*2) : 0",
+      "usage": {
+        "completion_tokens": 20,
+        "prompt_tokens": 10000,
+        "prompt_tokens_details": {
+          "cache_write_tokens": 7000,
+          "cache_write_tokens_details": {
+            "ttl_30m_tokens": 3000,
+            "ttl_12h_tokens": 4000
+          }
+        },
+        "total_tokens": 10020
+      },
+      "params": {
+        "p": 14000,
+        "c": 20,
+        "len": 10000,
+        "cr": 0,
+        "cc": 0,
+        "cc12h": 0,
+        "cc1h": 0,
+        "img": 0,
+        "img_o": 0,
+        "ai": 0,
+        "ao": 0
+      },
+      "account": {
+        "name": "fold_to_p",
+        "expected_quota": 14000,
+        "formula": "len == 10000 ? tier(\"write\",p*2) : 0",
+        "actual": {
+          "mysql_user_debit": 14000,
+          "mysql_user_used_delta": 14000,
+          "mysql_token_debit": 14000,
+          "mysql_token_used_delta": 14000,
+          "ledger_net": 14000
+        },
+        "redis_matches_mysql": true,
+        "log_count": 1,
+        "expected_log_count": 1,
+        "logs_valid": true,
+        "passed": true
+      }
+    }
+  ],
+  "controlled_accounting": [
+    {
+      "name": "baseline/chat/mock-chat/openai/json",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/mock-chat/openai/stream",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-sonnet-4-5/openai/json",
+      "formula": "round((100 + 20 × 5 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "expected_quota": 230,
+      "actual": {
+        "mysql_user_debit": 230,
+        "mysql_user_used_delta": 230,
+        "mysql_token_debit": 230,
+        "mysql_token_used_delta": 230,
+        "ledger_net": 230
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-sonnet-4-5/openai/stream",
+      "formula": "round((100 + 20 × 5 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "expected_quota": 230,
+      "actual": {
+        "mysql_user_debit": 230,
+        "mysql_user_used_delta": 230,
+        "mysql_token_debit": 230,
+        "mysql_token_used_delta": 230,
+        "ledger_net": 230
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-opus-5-5/openai/json",
+      "formula": "round((100 + 20 × 1 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "expected_quota": 150,
+      "actual": {
+        "mysql_user_debit": 150,
+        "mysql_user_used_delta": 150,
+        "mysql_token_debit": 150,
+        "mysql_token_used_delta": 150,
+        "ledger_net": 150
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-opus-5-5/openai/stream",
+      "formula": "round((100 + 20 × 1 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "expected_quota": 150,
+      "actual": {
+        "mysql_user_debit": 150,
+        "mysql_user_used_delta": 150,
+        "mysql_token_debit": 150,
+        "mysql_token_used_delta": 150,
+        "ledger_net": 150
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/gemini-2.5-flash/openai/json",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/gemini-2.5-flash/openai/stream",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-sonnet-4-5/native/json",
+      "formula": "round((100 + 20 × 5 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "expected_quota": 230,
+      "actual": {
+        "mysql_user_debit": 230,
+        "mysql_user_used_delta": 230,
+        "mysql_token_debit": 230,
+        "mysql_token_used_delta": 230,
+        "ledger_net": 230
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-sonnet-4-5/native/stream",
+      "formula": "round((100 + 20 × 5 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "expected_quota": 230,
+      "actual": {
+        "mysql_user_debit": 230,
+        "mysql_user_used_delta": 230,
+        "mysql_token_debit": 230,
+        "mysql_token_used_delta": 230,
+        "ledger_net": 230
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/gemini-2.5-flash/native/json",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/gemini-2.5-flash/native/stream",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/sync/n=1",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/sync/n=3",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/image-alias/sync/n=1",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/image-alias/sync/n=3",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/edit/n=1",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/async/n=1",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/async/n=1/repeat",
+      "formula": "completed task queried 20 times: 0",
+      "expected_quota": 0,
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/async/n=3",
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "expected_quota": 120,
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/video/success",
+      "formula": "truncate(.001 × 500000 × 1)",
+      "expected_quota": 500,
+      "actual": {
+        "mysql_user_debit": 500,
+        "mysql_user_used_delta": 500,
+        "mysql_token_debit": 500,
+        "mysql_token_used_delta": 500,
+        "ledger_net": 500
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/video/success/repeat",
+      "formula": "completed task queried 20 times: 0",
+      "expected_quota": 0,
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/concurrent/mock-chat",
+      "formula": "100 × (round((100 + 20 × 1) × 1 × 1))",
+      "expected_quota": 12000,
+      "actual": {
+        "mysql_user_debit": 12000,
+        "mysql_user_used_delta": 12000,
+        "mysql_token_debit": 12000,
+        "mysql_token_used_delta": 12000,
+        "ledger_net": 12000
+      },
+      "redis_matches_mysql": true,
+      "log_count": 100,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/concurrent/claude-sonnet-4-5",
+      "formula": "50 × (round((100 + 20 × 5 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1))",
+      "expected_quota": 11500,
+      "actual": {
+        "mysql_user_debit": 11500,
+        "mysql_user_used_delta": 11500,
+        "mysql_token_debit": 11500,
+        "mysql_token_used_delta": 11500,
+        "ledger_net": 11500
+      },
+      "redis_matches_mysql": true,
+      "log_count": 50,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/concurrent/gemini-2.5-flash",
+      "formula": "50 × (round((100 + 20 × 1) × 1 × 1))",
+      "expected_quota": 6000,
+      "actual": {
+        "mysql_user_debit": 6000,
+        "mysql_user_used_delta": 6000,
+        "mysql_token_debit": 6000,
+        "mysql_token_used_delta": 6000,
+        "ledger_net": 6000
+      },
+      "redis_matches_mysql": true,
+      "log_count": 50,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/concurrent/gpt-image-2",
+      "formula": "20 × (round((100 + 20 × 1) × 1 × 1))",
+      "expected_quota": 2400,
+      "actual": {
+        "mysql_user_debit": 2400,
+        "mysql_user_used_delta": 2400,
+        "mysql_token_debit": 2400,
+        "mysql_token_used_delta": 2400,
+        "ledger_net": 2400
+      },
+      "redis_matches_mysql": true,
+      "log_count": 20,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/concurrent/video",
+      "formula": "10 × (truncate(.001 × 500000 × 1))",
+      "expected_quota": 5000,
+      "actual": {
+        "mysql_user_debit": 5000,
+        "mysql_user_used_delta": 5000,
+        "mysql_token_debit": 5000,
+        "mysql_token_used_delta": 5000,
+        "ledger_net": 5000
+      },
+      "redis_matches_mysql": true,
+      "log_count": 10,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/mock-chat/openai/json",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/mock-chat/openai/stream",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-sonnet-4-5/openai/json",
+      "formula": "round((100 + 20 × 5 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "expected_quota": 227,
+      "actual": {
+        "mysql_user_debit": 227,
+        "mysql_user_used_delta": 227,
+        "mysql_token_debit": 227,
+        "mysql_token_used_delta": 227,
+        "ledger_net": 227
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-sonnet-4-5/openai/stream",
+      "formula": "round((100 + 20 × 5 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "expected_quota": 227,
+      "actual": {
+        "mysql_user_debit": 227,
+        "mysql_user_used_delta": 227,
+        "mysql_token_debit": 227,
+        "mysql_token_used_delta": 227,
+        "ledger_net": 227
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-opus-5-5/openai/json",
+      "formula": "round((100 + 20 × 2.3 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "expected_quota": 167,
+      "actual": {
+        "mysql_user_debit": 167,
+        "mysql_user_used_delta": 167,
+        "mysql_token_debit": 167,
+        "mysql_token_used_delta": 167,
+        "ledger_net": 167
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-opus-5-5/openai/stream",
+      "formula": "round((100 + 20 × 2.3 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "expected_quota": 167,
+      "actual": {
+        "mysql_user_debit": 167,
+        "mysql_user_used_delta": 167,
+        "mysql_token_debit": 167,
+        "mysql_token_used_delta": 167,
+        "ledger_net": 167
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/gemini-2.5-flash/openai/json",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/gemini-2.5-flash/openai/stream",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-sonnet-4-5/native/json",
+      "formula": "round((100 + 20 × 5 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "expected_quota": 227,
+      "actual": {
+        "mysql_user_debit": 227,
+        "mysql_user_used_delta": 227,
+        "mysql_token_debit": 227,
+        "mysql_token_used_delta": 227,
+        "ledger_net": 227
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-sonnet-4-5/native/stream",
+      "formula": "round((100 + 20 × 5 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "expected_quota": 227,
+      "actual": {
+        "mysql_user_debit": 227,
+        "mysql_user_used_delta": 227,
+        "mysql_token_debit": 227,
+        "mysql_token_used_delta": 227,
+        "ledger_net": 227
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/gemini-2.5-flash/native/json",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/gemini-2.5-flash/native/stream",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/gpt-image-2/sync/n=1",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/gpt-image-2/sync/n=3",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/image-alias/sync/n=1",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/image-alias/sync/n=3",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/gpt-image-2/edit/n=1",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/gpt-image-2/async/n=1",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/gpt-image-2/async/n=3",
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "expected_quota": 161,
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/video/success",
+      "formula": "truncate(.0017 × 500000 × 0.65)",
+      "expected_quota": 552,
+      "actual": {
+        "mysql_user_debit": 552,
+        "mysql_user_used_delta": 552,
+        "mysql_token_debit": 552,
+        "mysql_token_used_delta": 552,
+        "ledger_net": 552
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/video/success/repeat",
+      "formula": "completed task queried 20 times: 0",
+      "expected_quota": 0,
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/gpt-image-2/sync/n=1",
+      "formula": "round(.0027 × 500000 × 0.65 × 1)",
+      "expected_quota": 878,
+      "actual": {
+        "mysql_user_debit": 878,
+        "mysql_user_used_delta": 878,
+        "mysql_token_debit": 878,
+        "mysql_token_used_delta": 878,
+        "ledger_net": 878
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/gpt-image-2/sync/n=3",
+      "formula": "round(.0027 × 500000 × 0.65 × 3)",
+      "expected_quota": 2633,
+      "actual": {
+        "mysql_user_debit": 2633,
+        "mysql_user_used_delta": 2633,
+        "mysql_token_debit": 2633,
+        "mysql_token_used_delta": 2633,
+        "ledger_net": 2633
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/image-alias/sync/n=1",
+      "formula": "round(.0027 × 500000 × 0.65 × 1)",
+      "expected_quota": 878,
+      "actual": {
+        "mysql_user_debit": 878,
+        "mysql_user_used_delta": 878,
+        "mysql_token_debit": 878,
+        "mysql_token_used_delta": 878,
+        "ledger_net": 878
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/image-alias/sync/n=3",
+      "formula": "round(.0027 × 500000 × 0.65 × 3)",
+      "expected_quota": 2633,
+      "actual": {
+        "mysql_user_debit": 2633,
+        "mysql_user_used_delta": 2633,
+        "mysql_token_debit": 2633,
+        "mysql_token_used_delta": 2633,
+        "ledger_net": 2633
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/gpt-image-2/edit/n=1",
+      "formula": "round(.0027 × 500000 × 0.65 × 1)",
+      "expected_quota": 878,
+      "actual": {
+        "mysql_user_debit": 878,
+        "mysql_user_used_delta": 878,
+        "mysql_token_debit": 878,
+        "mysql_token_used_delta": 878,
+        "ledger_net": 878
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/gpt-image-2/async/n=1",
+      "formula": "round(.0027 × 500000 × 0.65 × 1)",
+      "expected_quota": 878,
+      "actual": {
+        "mysql_user_debit": 878,
+        "mysql_user_used_delta": 878,
+        "mysql_token_debit": 878,
+        "mysql_token_used_delta": 878,
+        "ledger_net": 878
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/gpt-image-2/async/n=3",
+      "formula": "round(.0027 × 500000 × 0.65 × 3)",
+      "expected_quota": 2633,
+      "actual": {
+        "mysql_user_debit": 2633,
+        "mysql_user_used_delta": 2633,
+        "mysql_token_debit": 2633,
+        "mysql_token_used_delta": 2633,
+        "ledger_net": 2633
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/video/success",
+      "formula": "truncate(.0017 × 500000 × 0.65)",
+      "expected_quota": 552,
+      "actual": {
+        "mysql_user_debit": 552,
+        "mysql_user_used_delta": 552,
+        "mysql_token_debit": 552,
+        "mysql_token_used_delta": 552,
+        "ledger_net": 552
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/video/success/repeat",
+      "formula": "completed task queried 20 times: 0",
+      "expected_quota": 0,
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/json",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-sonnet-4-5/openai/json",
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 139,
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-sonnet-4-5/openai/stream",
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 139,
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-opus-5-5/openai/json",
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 139,
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-opus-5-5/openai/stream",
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 139,
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/gemini-2.5-flash/openai/json",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/gemini-2.5-flash/openai/stream",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-sonnet-4-5/native/json",
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 139,
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-sonnet-4-5/native/stream",
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 139,
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/gemini-2.5-flash/native/json",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/gemini-2.5-flash/native/stream",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/gpt-image-2/sync/n=1",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/gpt-image-2/sync/n=3",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/image-alias/sync/n=1",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/image-alias/sync/n=3",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/gpt-image-2/edit/n=1",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/gpt-image-2/async/n=1",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/gpt-image-2/async/n=3",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/video/success",
+      "formula": "round((0 × 2 + 100 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 260,
+      "actual": {
+        "mysql_user_debit": 260,
+        "mysql_user_used_delta": 260,
+        "mysql_token_debit": 260,
+        "mysql_token_used_delta": 260,
+        "ledger_net": 260
+      },
+      "redis_matches_mysql": true,
+      "log_count": 2,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/video/success/repeat",
+      "formula": "completed task queried 20 times: 0",
+      "expected_quota": 0,
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream/usage_before_stop",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream/split_usage",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream/update_prompt_and_total",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream/update_completion",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream/update_completion_and_total",
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "expected_quota": 117,
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "integer_boundary_350x07/video/success",
+      "formula": "truncate(.0007 × 500000 × 0.7)",
+      "expected_quota": 245,
+      "actual": {
+        "mysql_user_debit": 245,
+        "mysql_user_used_delta": 245,
+        "mysql_token_debit": 245,
+        "mysql_token_used_delta": 245,
+        "ledger_net": 245
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "integer_boundary_350x07/video/success/repeat",
+      "formula": "completed task queried 20 times: 0",
+      "expected_quota": 0,
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "integer_boundary_1350x07/video/success",
+      "formula": "truncate(.0027 × 500000 × 0.7)",
+      "expected_quota": 945,
+      "actual": {
+        "mysql_user_debit": 945,
+        "mysql_user_used_delta": 945,
+        "mysql_token_debit": 945,
+        "mysql_token_used_delta": 945,
+        "ledger_net": 945
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "integer_boundary_1350x07/video/success/repeat",
+      "formula": "completed task queried 20 times: 0",
+      "expected_quota": 0,
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "restart/all_completed_tasks",
+      "formula": "restart and query completed tasks from all profiles: 0",
+      "expected_quota": 0,
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    }
+  ],
+  "supplemental_exit_codes": {
+    "retry": 0,
+    "ttl": 0,
+    "legacy": 0,
+    "mysql": 0,
+    "locks": 0,
+    "postgres": 0,
+    "settle": 1,
+    "mail": 0,
+    "billing-tools": 0,
+    "seedance": 0,
+    "deploy": 0,
+    "manual": 0
+  },
+  "controlled_checks": {
+    "passed": 491,
+    "total": 491
+  },
+  "settlement_rerun": {
+    "exit_code": 0,
+    "suite": "service-mysql",
+    "initial_error": "Temporary MySQL readiness check timed out before settlement tests started"
+  },
+  "real_expected_quota_by_profile": {
+    "ratio": 1547,
+    "fixed": 5530,
+    "expression": 2841,
+    "free": 0,
+    "second_group": 802
+  },
+  "real_total_quota": 10720,
+  "go_suites": {
+    "go": {
+      "pass": 5725,
+      "skip": 35
+    },
+    "relaykit": {
+      "pass": 984
+    },
+    "optin-TestAssetLoad1000CreateAndPollMySQL57": {
+      "pass": 1
+    },
+    "optin-TestAssetLoad100CreateAndPollMySQL57": {
+      "pass": 1
+    },
+    "optin-TestAssetLoad100K1000MySQL57": {
+      "pass": 1
+    },
+    "optin-TestAssetMultiUser100K1000MySQL57": {
+      "pass": 1
+    },
+    "optin-controller": {
+      "pass": 2
+    },
+    "optin-model": {
+      "pass": 19
+    },
+    "optin-session": {
+      "pass": 2
+    },
+    "pg-controller": {
+      "pass": 1
+    },
+    "pg-model": {
+      "pass": 2
+    },
+    "service-mysql": {
+      "pass": 28
+    },
+    "mail": {
+      "pass": 1
+    },
+    "group-mysql-ready": {
+      "pass": 7
+    }
+  },
+  "remaining_live_opt_ins": [
+    "TestArkCompatibleAssetsLive200",
+    "TestArkCompatibleAssetQueryLive200",
+    "TestAssetLoad100LiveMySQL57",
+    "TestSeedanceGatewayLive",
+    "TestTgxMaasAssetAliasesLive",
+    "TestTgxMaasAssetsLive",
+    "TestYouniyoujuAssetsLive"
+  ],
+  "frontend": {
+    "default-utc": 463,
+    "default-shanghai": 463,
+    "classic-test": 6
+  }
+}

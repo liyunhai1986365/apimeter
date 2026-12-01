@@ -457,9 +457,19 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := DB.Where("progress != ?", "100%").
-		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
-		Where("submit_time < ?", cutoffUnix).
+	query := DB.Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
+		Where("submit_time < ?", cutoffUnix)
+	// Already delivered images belong to settlement retries. Exclude them
+	// before LIMIT so a backlog cannot hide other tasks from the timeout sweep.
+	switch DB.Dialector.Name() {
+	case "postgres":
+		query = query.Where("(private_data ->> 'pending_image_settlement') IS NULL")
+	case "mysql":
+		query = query.Where("COALESCE(JSON_TYPE(JSON_EXTRACT(private_data, '$.pending_image_settlement')), 'NULL') <> 'OBJECT'")
+	case "sqlite":
+		query = query.Where("CASE WHEN json_valid(private_data) THEN json_type(private_data, '$.pending_image_settlement') END IS NOT 'object'")
+	}
+	err := query.
 		Order("submit_time").
 		Limit(limit).
 		Find(&tasks).Error

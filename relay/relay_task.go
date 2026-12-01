@@ -276,6 +276,16 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
+	// These native async endpoints also acknowledge valid submissions with 201/202.
+	acceptedAsync := resp != nil && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted) &&
+		((info.ChannelType == constant.ChannelTypeMiniMax && (info.UpstreamModelName == "MiniMax-H3" || info.UpstreamModelName == "MiniMax-H3-Max")) ||
+			(info.ChannelType == constant.ChannelTypeVertexAi && strings.HasPrefix(info.UpstreamModelName, "gemini-omni-")) ||
+			(info.ChannelType == constant.ChannelTypeKling && info.UpstreamModelName == "kling-4.0") ||
+			(info.ChannelType == constant.ChannelTypeXai && strings.HasPrefix(info.UpstreamModelName, "grok-imagine-video")) ||
+			(info.ChannelType == constant.ChannelTypeVidu && (strings.HasPrefix(info.UpstreamModelName, "viduq3") || info.UpstreamModelName == "viduq4-preview")))
+	if acceptedAsync {
+		c.Set(TaskSubmitAcceptedKey, true)
+	}
 	if resp != nil && resp.StatusCode != http.StatusOK && !c.GetBool(TaskSubmitAcceptedKey) {
 		responseBody, _ := io.ReadAll(resp.Body)
 		taskErr := service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)

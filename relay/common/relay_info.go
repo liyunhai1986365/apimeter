@@ -1100,6 +1100,8 @@ func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 }
 
 type TaskInfo struct {
+	// BillingResponse contains the provider's terminal usage fields without media payloads.
+	BillingResponse  []byte `json:"-"`
 	Code             int    `json:"code"`
 	TaskID           string `json:"task_id"`
 	Status           string `json:"status"`

@@ -28,6 +28,7 @@ var ModelList = []string{
 	// video generation model
 	"grok-imagine-video",
 	"grok-imagine-video-1.5-preview",
+	"grok-imagine-video-1.5", "grok-imagine-video-1.5-lite",
 }
 
 var ChannelName = "xai"

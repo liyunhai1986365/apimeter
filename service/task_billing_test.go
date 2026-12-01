@@ -1561,6 +1561,22 @@ func TestSettle_TieredExprTaskUsesFrozenRequestInputAndCompletionTokens(t *testi
 	assert.Equal(t, float64(1000), other["actual_completion_tokens"])
 }
 
+func TestVideoSettlementWithProviderCreditsAndNoTokens(t *testing.T) {
+	truncate(t)
+	const id, initial, reserved = 53, 100000, 500
+	seedUser(t, id, initial)
+	seedToken(t, id, id, "video-credits-test", initial)
+	seedChannel(t, id)
+	task := makeTask(id, id, reserved, id, BillingSourceWallet, 0)
+	expr := `tier("credits", response("credits") * 100)`
+	task.PrivateData.BillingContext.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ModelName: "viduq4-preview", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), GroupRatio: 1, QuotaPerUnit: 500000, ExprVersion: billingexpr.ExprVersion(expr), EstimatedQuotaAfterGroup: reserved}
+	result := &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, BillingResponse: []byte(`{"credits":8}`)}
+	require.True(t, RecalculateTaskQuotaByTieredExpr(context.Background(), task, result))
+	require.Equal(t, 400, task.Quota)
+	require.Equal(t, initial+100, getUserQuota(t, id))
+	require.Equal(t, initial+100, getTokenRemainQuota(t, id))
+}
+
 func TestSettle_ModelsellWrappedSeedanceUsageRefundsPreConsumeDelta(t *testing.T) {
 	truncate(t)
 	ctx := context.Background()

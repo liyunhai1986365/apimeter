@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { useStatus } from '@/hooks/use-status'
 import {
   getPricing,
@@ -30,9 +31,10 @@ export function usePricingData(userGroup?: string) {
   const requestedUserGroup = userGroup?.trim() || undefined
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: requestedUserGroup
-      ? ['pricing', 'user-group', requestedUserGroup]
-      : ['pricing'],
+    queryKey: useViewerQueryKey(
+      'pricing',
+      ...(requestedUserGroup ? ['user-group', requestedUserGroup] : [])
+    ),
     queryFn: () =>
       requestedUserGroup
         ? getPricingForUserGroup(requestedUserGroup)

@@ -1265,6 +1265,65 @@ func TestBuildProtocolChannelFilterUsesConversionRequirement(t *testing.T) {
 	require.True(t, filter(&supported))
 }
 
+func TestChannelSelectionSeparatesMessagesAndChat(t *testing.T) {
+	openChannelSelectTestDB(t)
+	const modelName = "shared-text"
+	for _, fixture := range []struct {
+		id       int
+		priority int64
+		mode     conversion.RequestMode
+	}{
+		{1, 40, conversion.RequestModeOpenAIChat},
+		{2, 30, conversion.RequestModeClaudeMessages},
+		{3, 20, conversion.RequestModeOpenAIChat},
+		{4, 10, conversion.RequestModeClaudeMessages},
+	} {
+		ch := model.Channel{Id: fixture.id, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+			Group: "default", Models: modelName, Priority: common.GetPointer(fixture.priority)}
+		ch.SetSetting(dto.ChannelSettings{Protocol: &dto.ChannelProtocolSettings{NativeModes: []string{string(fixture.mode)}}})
+		require.NoError(t, ch.Insert())
+	}
+	legacy := model.Channel{Id: 5, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+		Group: "default", Models: modelName + ",legacy-text", Priority: common.GetPointer(int64(100))}
+	require.NoError(t, legacy.Insert())
+	dual := model.Channel{Id: 6, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+		Group: "default", Models: modelName, Priority: common.GetPointer(int64(5))}
+	dual.SetSetting(dto.ChannelSettings{Protocol: &dto.ChannelProtocolSettings{NativeModes: []string{
+		string(conversion.RequestModeClaudeMessages), string(conversion.RequestModeOpenAIChat),
+	}}})
+	require.NoError(t, dual.Insert())
+	model.InitChannelCache()
+	for _, cache := range []bool{true, false} {
+		common.MemoryCacheEnabled = cache
+		for _, tc := range []struct {
+			path string
+			want []int
+		}{
+			{"/v1/messages?beta=true", []int{2, 4, 6, 5}},
+			{"/v1/chat/completions", []int{1, 3, 6, 5}},
+		} {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+			param := &RetryParam{Ctx: c, TokenGroup: "default", ModelName: modelName}
+			require.False(t, ChannelMatchesAffinityProtocol(param, "default", &legacy))
+			require.True(t, ChannelMatchesAffinityProtocol(param, "default", &dual))
+			for _, id := range tc.want {
+				ch, _, err := CacheGetRandomSatisfiedChannel(param)
+				require.NoError(t, err)
+				require.NotNil(t, ch)
+				require.Equal(t, id, ch.Id, "path=%s cache=%t retry=%d", tc.path, cache, param.GetRetry())
+				param.IncreaseRetry()
+			}
+			param = &RetryParam{Ctx: c, TokenGroup: "default", ModelName: "legacy-text"}
+			require.True(t, ChannelMatchesAffinityProtocol(param, "default", &legacy))
+			ch, _, err := CacheGetRandomSatisfiedChannel(param)
+			require.NoError(t, err)
+			require.NotNil(t, ch)
+			require.Equal(t, legacy.Id, ch.Id)
+		}
+	}
+}
+
 func TestBuildProtocolChannelFilterAllowsGeminiImageNativeOrImageCanonical(t *testing.T) {
 	for _, prefix := range []string{"/v1/models/", "/v1beta/models/"} {
 		t.Run(prefix, func(t *testing.T) {

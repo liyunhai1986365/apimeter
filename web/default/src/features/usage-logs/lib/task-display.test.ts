@@ -154,7 +154,8 @@ describe('buildTaskLogSubtitle', () => {
 
 describe('formatDrawingSubmitTime', () => {
   test('formats Midjourney submit_time as milliseconds', () => {
-    assert.equal(formatDrawingSubmitTime(1779955200000), '2026-05-28 16:00:00')
+    const submitTime = new Date(2026, 4, 28, 16, 0, 0).getTime()
+    assert.equal(formatDrawingSubmitTime(submitTime), '2026-05-28 16:00:00')
   })
 })
 

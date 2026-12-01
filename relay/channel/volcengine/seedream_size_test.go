@@ -24,6 +24,8 @@ func TestSeedreamSizeFromRequest(t *testing.T) {
 		name, model, aspect, resolution, size, want string
 	}{
 		{"5 pro 2K", "doubao-seedream-5-0-pro-260628", "16:9", "2K", "", "2816x1584"},
+		{"5 flash 1K", "doubao-seedream-5-0-flash-260915", "1:1", "1K", "", "1024x1024"},
+		{"5.5 1.5K", "doubao-seedream-5-5-261028", "1:1", "1.5K", "", "1536x1536"},
 		{"missing resolution defaults to 2K", "doubao-seedream-5-0-pro-260628", "16:9", "", "", "2816x1584"},
 		{"5 lite 2K", "doubao-seedream-5-0-260128", "16:9", "2K", "", "2848x1600"},
 		{"5 lite alias 4K", "doubao-seedream-5-0-lite-260128", "1:1", "4k", "", "4096x4096"},

@@ -117,15 +117,15 @@ pixels(response("data.0.size") != nil ? response("data.0.size") : param("size"))
 tier("base", p * 0.43 + c * 3.06 + img * 0.78 + ai * 3.81 + ao * 15.11)
 ```
 
-### Request Rules (appended after `|||`)
+### Request Rules
 
-Request-conditional multipliers are appended to the expression after a `|||` separator:
+Multiply the base price by a conditional factor. The pricing editor sends the same expression that the option and preview APIs accept:
 
 ```
-tier("base", p * 5 + c * 25)|||when(header("anthropic-beta") has "fast-mode") * 6
+(tier("base", p * 5 + c * 25)) * (has(header("anthropic-beta"), "fast-mode") ? 6 : 1)
 ```
 
-These factors are stored as ordinary multiplication in the final expression (for example, `(tier(...)) * (condition ? 6 : 1)`) and run in the same billing program.
+This charges six times the base price when the header contains `fast-mode`. Other requests pay the base price.
 
 ### Request Rule Tracing
 

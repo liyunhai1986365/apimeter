@@ -113,7 +113,8 @@ func Query(params QueryParams) (QueryResult, error) {
 	startTs := endTs - int64(params.Hours)*3600
 
 	merged := map[bucketKey]counters{}
-	rows, err := model.GetPerfMetrics(params.Model, params.Group, startTs, endTs)
+	allowedGroups := allowedGroupSet(params.AllowedGroups)
+	rows, err := model.GetPerfMetrics(params.Model, params.Group, startTs, endTs, params.AllowedGroups...)
 	if err != nil {
 		return QueryResult{}, err
 	}
@@ -139,6 +140,9 @@ func Query(params QueryParams) (QueryResult, error) {
 			return true
 		}
 		if params.Group != "" && k.group != params.Group {
+			return true
+		}
+		if _, ok := allowedGroups[k.group]; allowedGroups != nil && !ok {
 			return true
 		}
 		mergeCounters(merged, k, value.(*atomicBucket).snapshot())

@@ -125,6 +125,14 @@ func ListUserOwnedProviderChannels(userID int) ([]Channel, error) {
 	return channels, err
 }
 
+func ListUserOwnedProviderGroups(userID int) ([]string, error) {
+	var groups []string
+	err := DB.Model(&Channel{}).Distinct().
+		Where("scope = ? AND owner_user_id = ?", ChannelScopeUserOwned, userID).
+		Where(commonGroupCol+" <> ?", "").Pluck("group", &groups).Error
+	return groups, err
+}
+
 type UserOwnedProviderStats struct {
 	ChannelId        int   `json:"channel_id" gorm:"column:channel_id"`
 	RequestCount     int64 `json:"request_count" gorm:"column:request_count"`

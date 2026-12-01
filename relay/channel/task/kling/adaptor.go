@@ -3,9 +3,11 @@ package kling
 import (
 	"bytes"
 	"fmt"
+	"github.com/tidwall/gjson"
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -114,9 +116,10 @@ type responsePayload struct {
 
 type TaskAdaptor struct {
 	taskcommon.BaseBilling
-	ChannelType int
-	apiKey      string
-	baseURL     string
+	ChannelType    int
+	apiKey         string
+	baseURL        string
+	kling4Endpoint string
 }
 
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
@@ -135,6 +138,16 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 
 // BuildRequestURL constructs the upstream URL.
 func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	if info.UpstreamModelName == "kling-4.0" {
+		if a.kling4Endpoint == "" {
+			return "", fmt.Errorf("missing Kling 4 task endpoint")
+		}
+		base := strings.TrimRight(a.baseURL, "/")
+		if isNewAPIRelay(info.ApiKey) {
+			base += "/kling"
+		}
+		return base + "/" + a.kling4Endpoint + "/kling-4.0", nil
+	}
 	path := lo.Ternary(info.Action == constant.TaskActionGenerate, "/v1/videos/image2video", "/v1/videos/text2video")
 
 	if isNewAPIRelay(info.ApiKey) {
@@ -165,6 +178,15 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		return nil, fmt.Errorf("request not found in context")
 	}
 	req := v.(relaycommon.TaskSubmitReq)
+	if info.UpstreamModelName == "kling-4.0" {
+		path, body, err := kling4Submission(&req)
+		if err != nil {
+			return nil, err
+		}
+		a.kling4Endpoint = path
+		raw, err := common.Marshal(body)
+		return bytes.NewReader(raw), err
+	}
 
 	body, err := a.convertToRequestPayload(&req, info)
 	if err != nil {
@@ -206,13 +228,23 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		taskErr = service.TaskErrorWrapperLocal(fmt.Errorf("%s", kResp.Message), "task_failed", http.StatusBadRequest)
 		return
 	}
+	id := kResp.Data.TaskId
+	if info.UpstreamModelName == "kling-4.0" {
+		id = gjson.GetBytes(responseBody, "data.id").String()
+	}
+	if id == "" {
+		return "", nil, service.TaskErrorWrapper(fmt.Errorf("missing Kling task id"), "invalid_response", http.StatusBadGateway)
+	}
 	ov := dto.NewOpenAIVideo()
 	ov.ID = info.PublicTaskID
 	ov.TaskID = info.PublicTaskID
 	ov.CreatedAt = time.Now().Unix()
 	ov.Model = info.OriginModelName
 	c.JSON(http.StatusOK, ov)
-	return kResp.Data.TaskId, responseBody, nil
+	if info.UpstreamModelName == "kling-4.0" {
+		id = "k4:" + id
+	}
+	return id, responseBody, nil
 }
 
 // FetchTask fetch task status
@@ -226,12 +258,18 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 		return nil, fmt.Errorf("invalid action")
 	}
 	path := lo.Ternary(action == constant.TaskActionGenerate, "/v1/videos/image2video", "/v1/videos/text2video")
-	url := fmt.Sprintf("%s%s/%s", baseUrl, path, taskID)
+	queryURL := fmt.Sprintf("%s%s/%s", baseUrl, path, url.PathEscape(taskID))
 	if isNewAPIRelay(key) {
-		url = fmt.Sprintf("%s/kling%s/%s", baseUrl, path, taskID)
+		queryURL = fmt.Sprintf("%s/kling%s/%s", baseUrl, path, url.PathEscape(taskID))
 	}
-
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if id, ok := strings.CutPrefix(taskID, "k4:"); ok {
+		root := strings.TrimRight(baseUrl, "/")
+		if isNewAPIRelay(key) {
+			root += "/kling"
+		}
+		queryURL = root + "/tasks?task_ids=" + url.QueryEscape(id)
+	}
+	req, err := http.NewRequest(http.MethodGet, queryURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +291,7 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 }
 
 func (a *TaskAdaptor) GetModelList() []string {
-	return []string{"kling-v1", "kling-v1-6", "kling-v2-master"}
+	return []string{"kling-v1", "kling-v1-6", "kling-v2-master", "kling-4.0"}
 }
 
 func (a *TaskAdaptor) GetChannelName() string {
@@ -316,13 +354,13 @@ func (a *TaskAdaptor) createJWTTokenWithKey(apiKey string) (string, error) {
 		return apiKey, nil // new api relay
 	}
 	keyParts := strings.Split(apiKey, "|")
+	if len(keyParts) == 1 && strings.TrimSpace(apiKey) != "" {
+		return apiKey, nil
+	}
 	if len(keyParts) != 2 {
 		return "", errors.New("invalid api_key, required format is accessKey|secretKey")
 	}
 	accessKey := strings.TrimSpace(keyParts[0])
-	if len(keyParts) == 1 {
-		return accessKey, nil
-	}
 	secretKey := strings.TrimSpace(keyParts[1])
 	now := time.Now().Unix()
 	claims := jwt.MapClaims{
@@ -336,6 +374,9 @@ func (a *TaskAdaptor) createJWTTokenWithKey(apiKey string) (string, error) {
 }
 
 func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, error) {
+	if data := gjson.GetBytes(respBody, "data"); data.IsArray() {
+		return parseKling4(data)
+	}
 	taskInfo := &relaycommon.TaskInfo{}
 	resPayload := responsePayload{}
 	err := common.Unmarshal(respBody, &resPayload)
@@ -378,6 +419,9 @@ func isNewAPIRelay(apiKey string) bool {
 }
 
 func (a *TaskAdaptor) ConvertToOpenAIVideo(originTask *model.Task) ([]byte, error) {
+	if strings.HasPrefix(originTask.GetUpstreamTaskID(), "k4:") {
+		return common.Marshal(originTask.ToOpenAIVideo())
+	}
 	var klingResp responsePayload
 	if err := common.Unmarshal(originTask.Data, &klingResp); err != nil {
 		return nil, errors.Wrap(err, "unmarshal kling task data failed")

@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import {
   ArrowRight02Icon,
@@ -1026,7 +1027,7 @@ function GroupPricingSection(props: {
     [props.groupRatio, props.model]
   )
   const metricsQuery = useQuery({
-    queryKey: ['perf-metrics', props.model.model_name],
+    queryKey: useViewerQueryKey('perf-metrics', props.model.model_name),
     queryFn: () => getPerfMetrics(props.model.model_name, 24),
     staleTime: 60 * 1000,
   })

@@ -7,15 +7,18 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -193,6 +196,92 @@ func pricingByModelName(pricings []model.Pricing) map[string]model.Pricing {
 		byName[pricing.ModelName] = pricing
 	}
 	return byName
+}
+
+func TestModelSquareGroupVisibility(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
+	groups, ratios, display := setting.UserUsableGroups2JSONString(), ratio_setting.GroupRatio2JSONString(), setting.GroupDisplayConfig2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(groups))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios))
+		require.NoError(t, setting.UpdateGroupDisplayConfigByJSONString(display))
+		model.InvalidatePricingCache()
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
+	require.NoError(t, setting.UpdateGroupDisplayConfigByJSONString(`{"categories":[{"id":"public"},{"id":"private-category"}],"groups":[{"group":"default","category_id":"public"},{"group":"internal","category_id":"private-category"}]}`))
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Model: "shared", Group: "default", ChannelId: 1, Enabled: true},
+		{Model: "shared", Group: "internal", ChannelId: 1, Enabled: true},
+		{Model: "wildcard", Group: "all", ChannelId: 1, Enabled: true},
+		{Model: "wildcard", Group: "internal", ChannelId: 1, Enabled: true},
+		{Model: "private-only", Group: "internal", ChannelId: 1, Enabled: true},
+	}).Error)
+	model.InvalidatePricingCache()
+	query := func(handler gin.HandlerFunc, path, userGroup string, agent *types.AgentContext, dest any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, path, nil)
+		common.SetContextKey(ctx, constant.ContextKeyUserGroup, userGroup)
+		if agent != nil {
+			common.SetContextKey(ctx, constant.ContextKeyAgentContext, agent)
+		}
+		handler(ctx)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), dest))
+	}
+	type priceResponse struct {
+		Data    []model.Pricing
+		Display setting.GroupDisplayConfig `json:"group_display"`
+	}
+	var guest, member, agentPrice priceResponse
+	query(GetPricing, "/api/pricing", "", nil, &guest)
+	prices := pricingByModelName(guest.Data)
+	require.Equal(t, []string{"default"}, prices["shared"].EnableGroup)
+	require.Equal(t, []string{"all"}, prices["wildcard"].EnableGroup)
+	require.NotContains(t, prices, "private-only")
+	require.Len(t, guest.Display.Groups, 1)
+	require.Len(t, guest.Display.Categories, 1)
+	query(GetPricing, "/api/pricing", "internal", nil, &member)
+	require.ElementsMatch(t, []string{"default", "internal"}, pricingByModelName(member.Data)["shared"].EnableGroup)
+	agent := &types.AgentContext{Groups: map[string]types.AgentGroup{
+		"alias": {GroupName: "alias", SystemGroupName: "internal", Visible: true, Available: true, EffectiveRatio: 2},
+	}}
+	query(GetPricing, "/api/pricing", "", agent, &agentPrice)
+	require.Equal(t, []string{"alias"}, pricingByModelName(agentPrice.Data)["shared"].EnableGroup)
+	require.Len(t, agentPrice.Display.Groups, 1)
+	require.Equal(t, "alias", agentPrice.Display.Groups[0].Group)
+
+	ts := time.Now().Add(-time.Hour).Unix()
+	require.NoError(t, db.Create(&[]model.PerfMetric{
+		{ModelName: "shared", Group: "default", BucketTs: ts, RequestCount: 1, SuccessCount: 1},
+		{ModelName: "shared", Group: "internal", BucketTs: ts, RequestCount: 1},
+		{ModelName: "private-only", Group: "internal", BucketTs: ts, RequestCount: 1},
+	}).Error)
+	var detail struct{ Data perfmetrics.QueryResult }
+	query(GetPerfMetrics, "/api/perf-metrics?model=shared&group=internal", "", nil, &detail)
+	require.Empty(t, detail.Data.Groups)
+	query(GetPerfMetrics, "/api/perf-metrics?model=shared", "internal", nil, &detail)
+	require.Len(t, detail.Data.Groups, 2)
+	var summary struct{ Data perfmetrics.SummaryAllResult }
+	summaryRates := func() map[string]float64 {
+		rates := make(map[string]float64)
+		for _, item := range summary.Data.Models {
+			rates[item.ModelName] = item.SuccessRate
+		}
+		return rates
+	}
+	query(GetPerfMetricsSummary, "/api/perf-metrics/summary", "", nil, &summary)
+	require.Equal(t, 100.0, summaryRates()["shared"])
+	require.NotContains(t, summaryRates(), "private-only")
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{}`))
+	query(GetPerfMetricsSummary, "/api/perf-metrics/summary", "", nil, &summary)
+	require.Empty(t, summary.Data.Models)
+	query(GetDashboardPerfMetricsSummary, "/api/data/perf-metrics/summary", "", nil, &summary)
+	require.Contains(t, summaryRates(), "private-only")
+	require.Equal(t, 50.0, summaryRates()["shared"])
 }
 
 func decodeUserModelsResponse(t *testing.T, recorder *httptest.ResponseRecorder) []string {

@@ -75,6 +75,9 @@ func RequirementFromHTTPRequest(c *gin.Context, modelName string) Requirement {
 	if c.Request.Method != http.MethodPost {
 		return Requirement{}
 	}
+	if c.Request.URL.Path == "/v1/messages" {
+		return RequirementFromMode(RequestModeClaudeMessages, modelName)
+	}
 	relayMode := relayconstant.Path2RelayMode(c.Request.URL.Path)
 	sourceMode := ModeFromRelay(types.RelayFormatOpenAI, relayMode)
 	if relayMode == relayconstant.RelayModeImagesGenerations || relayMode == relayconstant.RelayModeImagesEdits {

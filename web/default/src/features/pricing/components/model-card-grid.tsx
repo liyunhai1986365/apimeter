@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { useTranslation } from 'react-i18next'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { getPerfMetricsSummary } from '@/features/performance-metrics/api'
@@ -50,7 +51,7 @@ export function ModelCardGrid(props: ModelCardGridProps) {
   const hasMore = visibleCount < props.models.length
 
   const perfQuery = useQuery({
-    queryKey: ['perf-metrics-summary', 24],
+    queryKey: useViewerQueryKey('perf-metrics-summary', 24),
     queryFn: () => getPerfMetricsSummary(24),
     staleTime: 60 * 1000,
     retry: false,

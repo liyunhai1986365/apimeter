@@ -1,0 +1,492 @@
+官方提交	日期	单独移植到本地 HEAD 的文本结果	冲突路径数	官方标题
+2d8e50bf36e94200b809dfb39e73624ec48b1e23	2026-08-21	有文本冲突	2	refactor(web): prevent credential autofill in usage log filters (#6966)
+a073f74b38a33bb154821089c097658cbdcc0fbe	2026-08-26	有文本冲突	14	refactor: deprecate int32 (#7025)
+8c25eee71ba03ea19851dcc4f12ee4ecfcfb0808	2026-08-26	有文本冲突	2	chore(build): upgrade Bun to 1.4.0
+8f6961c675932f406260ff0c218bc2aa0603e9b2	2026-08-26	可自动合并文本	0	feat: vllm thinking_token_budget (#7027)
+cae3676ec6f46ee5ef596443256f78c4e9b34ceb	2026-08-27	可自动合并文本	0	feat: glm chanel /v1/responses (#7050)
+ba2e9287bb7a8002116c03daa4c457a330054871	2026-08-27	可自动合并文本	0	feat(ollama): passthrough Claude Messages and OpenAI Responses (#7051)
+e468b73915e5028e9849de62c5018a0faa203012	2026-08-27	有文本冲突	6	docs: update PR template and remove PR Check workflow (#7053)
+692e8d6ee6a9a1620c2d731cb51a1e3154a7042b	2026-08-29	可自动合并文本	0	fix(web): restore admin unbinding for built-in providers (#6987)
+ac381acf4bf41204b97bb26b4c58c83275877a2e	2026-08-29	有文本冲突	7	fix(billing): 修复时间规则恒真表达式导致倍率全天生效 (#6934)
+7037ac15bd8a29f8ee3e2b74e784bcdb75d67d22	2026-08-29	可自动合并文本	0	fix(docker): add relaykit go.mod to dev build context (#7072)
+eb48396d5fe97d27772d0cd5e3ca8aa5caa4f3e9	2026-08-29	有文本冲突	116	feat(task): replace built-in task adaptors with a sandboxed JS plugin system (#7076)
+0f2a2075ab072ea7e20ffa5dd5d58dbf1b6b5b22	2026-08-29	可自动合并文本	0	fix(relay): 请求参数校验错误返回 HTTP 400 (#6774)
+98d50d5383a33432ff6c30b129461b170e5cbffc	2026-08-29	有文本冲突	1	fix(web): recheck setup status after page reload (#6968)
+b80d633cf586b001cfbb4200bae93e65abe57c2b	2026-08-29	有文本冲突	5	feat(auth): encrypt password login transport
+8454082f930f44593e92791c2581ffc63eb30a59	2026-08-29	可自动合并文本	0	feat(chat): add AQBot preset (#7079)
+918427d8ab41f6adaa4113d0496f1f8621855b70	2026-08-29	有文本冲突	8	feat(auth): make password encryption opt-in #6743
+6c22550ea325d4fea0e0ece52412cb1e4449291c	2026-08-30	有文本冲突	20	feat(task): resolve channel-mapped aliases and case variants for plugin models
+66031a09d99f2ac4e0b94e2c41f04ed691a79304	2026-08-30	有文本冲突	2	fix(model): disable PostgreSQL prepared statements for pooler compatibility
+0bee5d4410296e972bf0076414ade786c2c799c8	2026-08-30	可自动合并文本	0	fix(ali): honor image response format (#5513) (#7048)
+dc4732cfed712b004d3d3d94a414d3ff127a93cc	2026-08-30	有文本冲突	11	feat(web): factory task plugins update only with the system
+b5b94bc685fd2251551df826dab3575ab262f6dc	2026-08-30	可自动合并文本	0	fix(subscription): 无有效订阅时前端如实显示「仅用订阅」偏好 (#6222) (#7086)
+1751f43ee07edc9eb0c56fd9b23586861b43df46	2026-08-30	可自动合并文本	0	fix(sqlite): enable WAL + working busy timeout + _txlock=immediate to stop concurrent write lockouts (#7030)
+6eb6f35ed211b7459cae3b9f13286b9c93fc1bd6	2026-08-30	有文本冲突	2	fix(model): return string from JSON column Valuers for pg simple protocol
+b518d0033b670f5518b8a2f1cf8ea0142a9d1b8d	2026-08-30	有文本冲突	3	fix(relay): bound the wait for upstream response headers (fixes unbounded heap growth → OOM) (#6949)
+74158715cde6d7b767ead23d9a2af64b7b58a588	2026-08-30	有文本冲突	2	fix initialize database
+69a41eeadc81adb08d04346512c76d62fd6203db	2026-08-30	有文本冲突	1	fix(model): drop leftover prefill_groups unique constraints before AutoMigrate (#7100)
+2bf0820f4b89530acf14d389ba3e8229211933fa	2026-08-30	有文本冲突	1	"Revert ""fix(model): drop leftover prefill_groups unique constraints before Au…"" (#7101)"
+2b6f1dfefbe217fed31fc0726717cc7de6958e8e	2026-08-30	有文本冲突	2	fix(model): drop leftover prefill_groups unique constraints before AutoMigrate
+8c8c4153d4b80d54352d21593de41aa9a6178f7e	2026-08-31	有文本冲突	1	fix(log): preserve quota in usage statistics (#7108)
+27ff6a8767e728f879d52770c273d4f73214a430	2026-08-31	有文本冲突	1	fix(model): migrate legacy token key constraints
+67a0585d0f252dfca445c11b7600971b7eeb8eea	2026-08-31	有文本冲突	6	fix(docs): correct Video API links across localized READMEs (#7116)
+b7017c251badaacaab840646a959635d00665e2d	2026-09-01	可自动合并文本	0	fix(model): do not treat no-op system task state writes as lock loss (#7135)
+0ed497f066a68613375124303ef54f220267b334	2026-09-01	有文本冲突	58	feat(relay): hosted-tool conversion fidelity, reasoning normalization, and billing usage integrity (#7137)
+bbd97446c26092f2e7250af429096064b9e0f899	2026-09-03	有文本冲突	14	fix(relay): follow-up billing integrity and conversion completions (#7170)
+aece11d2f7f095a33052696c5d28d3656609a99e	2026-09-03	有文本冲突	7	feat(plugin): add MiniMax-H3 /v2 video generation to the hailuo task … (#7168)
+d8ca0ed0bb596e910e1955461e7691e40d224d70	2026-09-03	有文本冲突	1	chore: let owners use human PR templates
+73afad588ca7af07134fa423e8a33fdea6c855b2	2026-09-03	有文本冲突	2	fix(plugin): account for MiniMax-H3 input media usage (#7171)
+057f71c2336c3981187b732a9d06f65490e9a946	2026-09-03	有文本冲突	13	fix(logs): isolate privileged metadata
+219c9e06341f1b100e2c572a5f97c45f151fd280	2026-09-03	有文本冲突	6	优化匿名冷启动与公开内容接口的重复回源请求 (#7166)
+9f506dd7f905c288b4a119a8197cd64b77eb4a3f	2026-09-03	有文本冲突	6	refactor(logs): simplify LogOther projection and dedupe sensitive keys
+9df450fe54e1a874a5339b7c38a61014217f02c3	2026-09-03	有文本冲突	32	feat(task): give polling hooks a real query context, host HTTP classification, and bounded poll failures
+36dbbf0f77e710455e745048f4a32e8120ad3fd2	2026-09-03	有文本冲突	2	fix: keep ETag valid across different JSON packages
+8f5ab8e4048a90d88b20ae1e6d5228b04233d3b8	2026-09-03	有文本冲突	1	fix(ci): resolve release version from trigger tag
+32c261923a9786c64d2af087327ef057e7bde7e3	2026-09-03	有文本冲突	2	fix(task): explain 503 when a plugin-claimed model has no channel
+3a9f41ee85cc369f5b8d7fe6e62ff4e7bf3a9ec8	2026-09-04	有文本冲突	2	fix: temp disable /messages/count_tokens
+7c044d7c5c2d2beadf16b21910950f8f593bc3ef	2026-09-04	有文本冲突	39	feat(relay): explicit @ model modifiers and canonical billing identity
+6b659fd61c50e35d559c41520a0fff7b8aea56a4	2026-09-05	有文本冲突	8	fix(relay): preserve reasoning effort without implicit remapping
+d5803532bdccde3a2b1583291f51e92d3519b1c6	2026-09-05	有文本冲突	1	docs: require expression pricing and consolidated tests
+eb99ab1b40343c3317bb47981cccdbb2b159a5fa	2026-09-05	有文本冲突	2	feat(billing): add built-in expression pricing for gpt-6-astra
+2cf177ac487e62c627c7d423b65735ba2481ef4f	2026-09-06	可自动合并文本	0	perf(common): 批量复制 RawMessage，优化请求深拷贝 (#7221)
+49ec4696682530781a036eab1ac195f0b04706c0	2026-09-06	有文本冲突	3	fix(relay): apply model-specific OpenAI chat capabilities (#7211)
+d8cb177440ceaae422d5bfd96c258d47af4e0f1d	2026-09-06	有文本冲突	85	feat(security): add access token management and audit logs
+9a8674425c5a43435a259b58bb928a55d26be990	2026-09-06	有文本冲突	2	fix(db): avoid redundant schema migrations on restart
+45c3fbe8aeb049f03c13e14298a40b87aea5bd87	2026-09-06	有文本冲突	43	fix(security): bind verification proofs to sessions and actions
+3e84ec0ab8239cf2277f8a10d45566630a9c10fa	2026-09-06	有文本冲突	35	feat(auth): migrate Telegram to unified OAuth
+a8729b5c3709cc01d88fc3f2db5b91347fc9129e	2026-09-06	有文本冲突	12	feat(security): require verification for access token management
+0973dc2b8f550de71b75fdd3805576d3ce6ccf42	2026-09-06	有文本冲突	44	feat(security): harden account binding and password changes
+3f8a50cf8877683669cd812240a0beaf7b171c32	2026-09-06	有文本冲突	27	feat(audit): complete token and quota operation records
+521cebf585efc2e782dd9fb93d0f66752c8d3c32	2026-09-06	有文本冲突	2	fix(dashboard): simplify completed setup guide
+6f2333990613bf3e9dd36f541fc380148c7b5175	2026-09-06	有文本冲突	41	feat(auth): unify login verification and secure account deletion
+0c76e4dae77a279e015329b7478e6f02d6b62edd	2026-09-06	有文本冲突	100	feat(models): rework model/vendor management and pricing
+3b4652269a6a6d9e2c8650a84ee8c4e447e6473b	2026-09-07	有文本冲突	1	feat(ali): support wan3.0 all-in-one video models
+6e10f9bc927a4eae889864a6ef601359d53526b9	2026-09-07	有文本冲突	2	fix(relay): preserve Kimi K3 dynamic tool loading messages
+7bbe85bcb09546e0b89572bf97198fc94889be3d	2026-09-07	有文本冲突	4	refactor(json): route JSON helpers through a host-injectable codec
+387a40914853310d69adc2f52474134ced5f4811	2026-09-07	有文本冲突	6	fix(web): keep drawer popups interactive and shim storage in tests
+5c7cca015525212a7ac2741da7f3b51fa2e30db0	2026-09-07	有文本冲突	5	fix(perf): return hourly success-rate series for model health bar
+6298b0f3238461b9629dfc1c00866f8325123aa1	2026-09-07	有文本冲突	2	fix(plugin): suppress factory layer when disabling an overridden task plugin
+92bc7ff73c5ef215496d09d3e4b5769c9e35006b	2026-09-07	有文本冲突	3	fix(plugins): make sunoapi alias-safe and lock alias echo across built-ins
+210734bb73bc3c6e37548af90360aa4226566fe2	2026-09-07	有文本冲突	12	refactor(task): remove the custom-plugin layer switch
+bee45b58a3c0b77e8dc81e6b5aeb4474aa9058d1	2026-09-07	有文本冲突	3	fix(web): switch the pricing card grid to three columns at xl
+75e533209490a8ef3a8b5e3d93e4dac03ba19bcf	2026-09-08	有文本冲突	14	feat(pricing): support site currency in pricing editors
+99974a814f00a26dfa7431beb313e487529bbeed	2026-09-08	有文本冲突	28	feat(plugins): extend plugin metadata and icon support
+984330920061e014159c7581b8fcdb726de2c247	2026-09-08	有文本冲突	33	feat(web): improve plugin management and marketplace
+eb76b136b85ecba9d6ad19c714c5781e51815530	2026-09-08	有文本冲突	11	feat(channels): improve plugin channel setup and icons
+0e0ba152bdcc6891f6053047ccf14d41b3cad60a	2026-09-08	有文本冲突	24	feat(pricing): improve pricing editors and log display
+71c1fd7caad738db4d13aabbf28eeadb293d0cfe	2026-09-08	有文本冲突	31	feat(models): improve model listing, pricing and visibility filters
+a5e41a893379e49bd9e1d025e775c04df8961c95	2026-09-08	有文本冲突	16	feat(usage-logs): refine mobile layout and keep quick actions visible
+2bec370629aa72d74d3f598b953a4d33b8bcbf7d	2026-09-08	有文本冲突	27	feat(web): refine API key and user quota displays
+8f72ecbbfd86ded5ee15373921533eed3d334a9a	2026-09-08	有文本冲突	4	feat(usage-logs): add searchable group filter
+551bb63edf4007d7c4b0930504faf6db87012d73	2026-09-08	有文本冲突	2	fix(keys): show desktop quota amounts side by side
+bd22e45a740a7c02c328704dc419d8795237cb74	2026-09-08	有文本冲突	1	style(keys): widen the desktop quota column
+950644c9d54445bdd8796643e4e2e18e13167a4c	2026-09-08	有文本冲突	3	fix(keys): preserve spacing after desktop quota content
+524455fac3c438321df4ae9ed4ffd11bc635cc4f	2026-09-08	有文本冲突	16	feat(redemptions): add batch deletion and optional file exports
+fff0635bb14b8ec5f10df9e582a83591df841902	2026-09-08	有文本冲突	1	docs: update project architecture and Go conventions
+ebe4c368f28787919ea478c0abf1ea7101978179	2026-09-08	有文本冲突	109	refactor: modernize Go code conventions
+ea7cb0ba4e0f82e2bfa5e55752eb68bdf902f71b	2026-09-08	有文本冲突	17	refactor(web): unify table cells and quota details
+9bf328d9749751757d5d6b74088d514813a618bd	2026-09-08	有文本冲突	5	fix: preserve provider fields in Sora video queries
+4fc9d1f1fa77c0cfdd9719cb59ff9ecc9885d66a	2026-09-09	有文本冲突	2	fix(options): rebuild options table primary key and stop pricing writes resetting rows
+c79b74b68358180c68440057596bdc34a99cc649	2026-09-09	有文本冲突	11	fix(frontend): deduplicate /api/status requests (#7189)
+876903a8eb22c44e395c03da38f6701c650651ae	2026-09-09	可自动合并文本	0	fix: 修正火山方舟渠道获取模型列表的端点路径 (#7203)
+d52bdc0b4087d50d87eb06387e86b2be53e85cd4	2026-09-09	有文本冲突	38	feat(billing): add time-based pricing editor and expression previews
+12be9975c0bf01fa175a2bb3360607767c8ba5fb	2026-09-09	有文本冲突	169	fix(web): unify server error notifications
+a20574136b2746e9afc4b268c99cf99b3f6cc68b	2026-09-09	有文本冲突	3	fix(alibaba): correct Wan model protocols and usage accounting
+7cf9b473f61eb7dc09f6f0782192f17595140a08	2026-09-09	有文本冲突	2	fix(web): keep model pricing content in one scroll area
+064ed943e1ac40e3eaca1b58ffb7fa5dacb3fde3	2026-09-09	有文本冲突	45	feat(billing): support fixed per-request expression pricing
+bdef117505247769268b209665fb3ad7554c3da7	2026-09-09	有文本冲突	1	fix: restore add split button in advanced custom routes (#7289)
+b6566f33d908fee574c8a6da2a23c4fd5df7353c	2026-09-11	有文本冲突	9	feat: clarify passkey website configuration
+3e1b8b15324941ff20c77616737d8dd984582d33	2026-09-11	有文本冲突	13	feat(plugins): display localized changelogs with English fallback
+3cea2bf799a61e07ad53368538fdb7064b017d77	2026-09-11	有文本冲突	3	feat(relaykit): preserve cached input token breakdowns
+f362c7c51b86a97e1fc72e4d48280cf53a5d2cb9	2026-09-11	有文本冲突	8	feat(billingexpr): support image cache and quantity variables
+f064bffa2b65dd2c6348b375f8b91bab41aabc19	2026-09-11	有文本冲突	16	fix(billing): validate image quantities before reserving quota
+f256e40bcb29292376edb5f0ba2e74ffa463aced	2026-09-11	有文本冲突	2	feat(billing): add expression defaults for GPT image models
+25ec832faa48031dd74f6fff0f58390e29a79f7c	2026-09-11	有文本冲突	4	feat(pricing): convert legacy prices into expression drafts
+39294418af4c920950be1b8c1fed0ed0d2bea52e	2026-09-11	有文本冲突	37	feat(web): extend expression pricing editors and usage details
+b3e279464c82d6b1bd9fca6ce27f67c4c9246fec	2026-09-11	有文本冲突	9	feat(web): review legacy pricing conversion before applying drafts
+505805a4c3ab55fbcf6227ec110226ff1c193e0b	2026-09-11	有文本冲突	34	feat(web): unify channel setup and refine model and settings editors
+d4c26bfb8dcb7434a0bc1e0d6153e848d86c39b4	2026-09-11	有文本冲突	3	fix(channels): allow editing multi-key selection strategy
+ab489ab8842b26f3dbc2d7a384e7c0ab0f700e0e	2026-09-11	有文本冲突	19	feat(channels): add plugin extensions to provider and model selection
+251b76d8633ec4eeb1064dcdb5eb806ecf1a8668	2026-09-11	有文本冲突	10	feat(web): add administrator update reminders
+74629e29f83f506bb523c5542aa851947bd423eb	2026-09-11	有文本冲突	81	feat(plugins): enhance task streaming and model pricing
+385d2dfd10d821b25c8a6766bd16eea248cb1652	2026-09-11	有文本冲突	38	feat(auth): add safe multi-RP ID passkey support
+129f21b6942ed433fd7eea1239b4a24d8b58b48b	2026-09-12	有文本冲突	2	fix(plugins): normalize invalid UTF-8 in JSON state
+c9a110190c5241c24d9d66de340431f5e9873db6	2026-09-12	有文本冲突	5	fix(channels): show built-in base URLs as placeholders
+be36cbb8facf99d523197f9e18d02b7605331048	2026-09-12	有文本冲突	2	test(security): provide query client for passkey verification tests
+007d69942d24eeea9edd4665f812d07ed11b3b97	2026-09-12	有文本冲突	2	fix(model): migrate renamed prefill group unique indexes
+2ba61576146f0583f789ee6845f2280cb86819ce	2026-09-12	有文本冲突	6	feat(web): share collapsible mobile table filters
+043ff99a51ecad8229389ddd04f45f4b25a23ac6	2026-09-12	有文本冲突	2	fix: handle legacy database constraints and scoped policies
+33142f0aee7c87b2110f25dbddcb861dbdc2c44e	2026-09-13	有文本冲突	4	fix: refine sign-in page behavior
+7fd06381976cbea126d1f20973548bf60f20e37d	2026-09-13	有文本冲突	2	fix(auth): restore saved compatible passkey domains
+815217ba648ff800c4f583fbfa36ba286cee6b2d	2026-09-14	有文本冲突	2	test(web): stabilize flaky frontend suite timeouts and motion visibility races (#7367)
+d926120384109a9e55b0cd54a06bb6e3ae860a2c	2026-09-14	有文本冲突	6	fix: unify model provider detection and add Wan icon (#7373)
+d1c79d7288221768a5f7270649d691ac5a137def	2026-09-14	可自动合并文本	0	fix(dashboard): align weekly default range (#7355)
+2509e25fa0601d26f5b8fbb3194ec76689a91a77	2026-09-14	有文本冲突	3	fix(web): prevent combobox dropdowns opening on dialog autofocus (#7365)
+76f7dafd2b82fc305533ce6a3065b3de2d338bae	2026-09-14	可自动合并文本	0	fix(audio): normalize file extension case in GetAudioDuration (#7321)
+04c64734cc7c2e58a9efd0b247182330f3f52cce	2026-09-14	有文本冲突	2	fix(pricing): keep model status bar spacing uniform (#7284)
+9fe0457ee1f4b9de407a254500d54f5a8f41ee29	2026-09-14	有文本冲突	29	Add Responses WebSocket relay support (#5062)
+8529f209c85913de9ec98c5af49dcfce4a41361a	2026-09-15	有文本冲突	32	feat: vllm channel && sglang channel (#7332)
+2bfb89c1b99d5eb7a799ba5706813614bfb6189a	2026-09-15	有文本冲突	1	fix(pricing): prevent sort menu layout shift (#7145)
+8e5e09166cf83731df1819fd1cb9c50ea2576ed6	2026-09-15	有文本冲突	1	fix(ollama): preserve tool calls from final stream frame | 保留流式末尾帧的 tool calls (#7376)
+62f8db775bcdaa5da144d9c4a36f5ead82de3ac5	2026-09-15	可自动合并文本	0	feat(channel): 修复获取DeepSeek余额错误 (#6814)
+d3874db61fce61b6c0f5c37523b21912a3f2658d	2026-09-15	可自动合并文本	0	feat(rate-limit): optimize in-memory limiter allocation and cleanup (#6807)
+5caafd3d84dc74c8b0d081524f57a534b3980cb0	2026-09-15	有文本冲突	15	feat(ollama): add per-channel OpenAI-compatible chat switch (#7382)
+fa90b2312cfb686aaa6010f9280bffcf0bf6d391	2026-09-15	有文本冲突	3	fix(gemini): accept case-insensitive thinkingLevel and log canonical effort (#7387)
+81336fc69b8a932e70c24a8dbf439bec94c98328	2026-09-15	可自动合并文本	0	fix(gemini): reject :countTokens as an unknown route instead of relaying it as generateContent (#7388)
+610334dbd760f1c5199a09ae5f860f11451f4c56	2026-09-15	可自动合并文本	0	fix(relay): request stream usage on every cross-protocol conversion to OpenAI chat (#7389)
+69a50029819a26c53e6babd276d49cfe2f8880ad	2026-09-15	有文本冲突	15	feat(channel): per-route pass-through for advanced custom channels (#7386)
+7209b6db95ef33bfb0f6344ebf61c1fec9af780c	2026-09-17	有文本冲突	5	fix(middleware): 隐藏无可用渠道错误中的任务插件标识 (#7414)
+57791e31c62bdf97df855f3b7dc912046b3bc990	2026-09-18	有文本冲突	9	docs(github): tighten issue and PR templates for pass-through and unfiltered AI text (#7438)
+ed0ad6e3ff9f8785a19d93cba73cf06ef2219668	2026-09-18	有文本冲突	11	feat(channels): add compact quick options to channel editor
+07578faf26d1a21c70bf0fbf29f12730a212c583	2026-09-18	有文本冲突	2	fix(billing): count upstream images by payload instead of data length
+d82678a9708b611d52386c01f04238ec01f07463	2026-09-18	有文本冲突	2	docs: move billing rules to .agents/rules/billing.md behind a read gate
+0cde9d94f6d3b77d5258ca6b36959f895d26f2a4	2026-09-18	有文本冲突	31	feat(channels): add floating model redirect workbench to channel editor
+8b2c7105f91f2316f90eb86f9b1c6b98774c7105	2026-09-18	可自动合并文本	0	feat(relay): classify the protocol outcome on StreamStatus
+73a471f3a8b1cdf5dfe371184dfc3579cdcbefcc	2026-09-18	有文本冲突	44	feat(policy): add request policies settings and routing decision records
+8a11b4305ed139b55ee91f914c6a19d59c783d72	2026-09-18	有文本冲突	23	refactor(relaykit): surface reasoning conversion diagnostics
+a5b40663d3307fc5011c85b83eb18bbaa33dbad2	2026-09-18	有文本冲突	28	perf(metrics): record relay outcomes at the request boundary and classify stream results
+6237d9d77eb0544329b88ff96d71c1715af4268f	2026-09-18	有文本冲突	2	fix(rate-limit): reserve model rate-limit slots and judge success by response outcome
+75f3d246e2b1d6a3ea56342d9bc82cb3e1d0b6e2	2026-09-18	有文本冲突	3	fix(responses-ws): carry stream_id through events and correlate errors
+90134d5b6bff1a66affa35c5bd8e90e3d74a93f8	2026-09-18	有文本冲突	13	feat(system-tasks): add filtered task history with cleanup
+a8ed7f7c5f24e56c2f1612126d82e9fec625056c	2026-09-18	有文本冲突	2	fix(plugins/hailuo): bill only the dimensions each model family supports
+e2471403c77957818b939ad86bbeccd051d2d042	2026-09-18	有文本冲突	2	fix(pricing): adjust billing expression condition display
+42cbe6206a62550896c8371d62a6f15bad5b3e05	2026-09-18	有文本冲突	14	chore(web): add intl-locale lint plugin and update agent rules
+d8069436612e08bd0d96169222b10031556d09a7	2026-09-18	有文本冲突	8	fix(web): tidy channel health policy layout
+ae249f4ecbaf3ae9b1fc62cf377ca5a764b9a002	2026-09-18	有文本冲突	9	feat(responses-ws): extend channel support and share routing with HTTP
+fa3cc1c6b9b13f7bf25c3e896d439185d326ac9c	2026-09-18	有文本冲突	14	feat(web): offer the Responses WebSocket toggle for advanced custom, sub2api and new-api channels
+32ef6d216f9fa0a2aa182bd8aad9a02daf3767c8	2026-09-18	有文本冲突	13	feat(web): add channel passthrough controls and usage guidance
+9e905a83e1d6c369b3aa43de4f04ab244cce3205	2026-09-18	有文本冲突	5	refactor: show subscription deductions and improve cost display (#7272)
+ed7c4e35d4297962991ac5f00eea504ceac0fbd0	2026-09-18	有文本冲突	27	feat(log): flag upstream response model mismatches (#7418)
+e2bb05f70ed6b6725a83ff6f1c97dbd2c2f640d4	2026-09-18	有文本冲突	1	fix(relay): map Images output_tokens_details into img_o billing (#7410)
+55a6cd2a44eaf189bbd565dd2cdfa591d19b06d6	2026-09-18	有文本冲突	2	fix(responses): estimate usage for streams cut before terminal usage (#7427)
+3524fe0b15794d8d19378827d36a7edc0b0e91ea	2026-09-18	有文本冲突	4	fix issue template (#7441)
+2906e4f779b715f282ae11203211dca77051d5af	2026-09-18	有文本冲突	10	fix(oauth): require account evidence before migrating legacy GitHub bindings
+3e8c358da09b4598a946712db8219ff44f197475	2026-09-18	可自动合并文本	0	fix: forward reasoning_effort to zhipu upstream (#7124)
+946c730ed00806650fef509c74a868dda2847f7c	2026-09-19	有文本冲突	2	perf: avoid repeated Claude tool-name lookups (#7447)
+ea336ed6654a97c0c27e004581578231e0d92824	2026-09-19	有文本冲突	7	fix(log): hide funding source labels when subscriptions are not in play (#7450)
+96b0da2273a187b3fd9621f77b10dcebd046e2f6	2026-09-19	有文本冲突	5	refactor(log): 恢复费用气泡并用图标区分订阅来源 (#7451)
+1ea24a050d5e276584d744122810b8dc57b10f0e	2026-09-19	有文本冲突	6	docs: refresh project README across languages
+e04c05c2b929c0df6cc35227f860cf6e19d480c7	2026-09-19	有文本冲突	8	fix(web): 修复小数输入限制和日志分组选项未遮挡的问题 (#7453)
+b0bf2580e2491869ee9fe861c12b86153c3fe5f4	2026-09-19	有文本冲突	6	docs: restore README badge and partner placement
+972aed1972820389ea0b603ca58f03f846fbf790	2026-09-19	有文本冲突	10	fix(log): derive response model mismatch from names instead of a stored flag (#7464)
+a89037d0b9b065da8582959018321abbc48db549	2026-09-20	有文本冲突	3	fix(web): start linked-account verification from the provider button
+ef70d1b79998db9bb32b6b79205afbc4b9f8716b	2026-09-20	有文本冲突	1	chore: drop trailing blank line from .gitignore
+b932e6d876cda4fa49528b5cdb873d9fc5e31b6f	2026-09-20	有文本冲突	20	fix(web): robustly display conditional task billing prices
+9c3d3aeb3c30ea09c7ad0f810c86205c4da558d7	2026-09-20	有文本冲突	15	perf(web): lazy-load provider icons and reduce page rerenders
+33320407f4f5dcf5bc635ee6d73dcc31c8bcc031	2026-09-20	有文本冲突	3	fix(web): isolate OIDC discovery when saving OAuth settings
+4c34f25a49f1cf491479e3842b2251e8a6908851	2026-09-20	有文本冲突	47	feat(channel): bind multiple task plugins to New API channels
+2d7aef7414e8671b1ac7db336bc170eeb7cc5e2b	2026-09-20	有文本冲突	1	fix(web): restore CC Switch model dropdown
+6b638788c645a6c9164c5c6394827e3f5e3a1abd	2026-09-20	有文本冲突	9	fix(channels): preview upstream model changes before applying
+db536ec8bcbbc63034d009a7257ecee0f3468abf	2026-09-20	有文本冲突	17	fix(channels): simplify model redirects and clarify panel controls
+58a9eff4c8421a6bbb04855e561310d3eeabd107	2026-09-20	有文本冲突	5	style: refresh logo
+3fdf9083dc6bfc47fc2ad0de3fac327d749d778d	2026-09-20	有文本冲突	5	fix(settings): move documentation link to site settings
+da2540dda1328040193f279a58c3e315083e416c	2026-09-20	有文本冲突	1	fix(channels): align card metrics and remove badge spacing
+d904b9700015ad73285b0f0030c88eb6683fbeda	2026-09-20	有文本冲突	13	feat(settings): improve group configuration UX and drag sorting
+585c4610e5d7103480620ab61954db5a5feac35b	2026-09-20	有文本冲突	8	feat(keys): show and copy configured API addresses
+c49972441e73f05207427567a2d9ad7c620db4bd	2026-09-20	有文本冲突	19	fix(web): keep mobile dialog actions within visible viewport
+03563a4a791629a811076f1cbcbecfbe2716eac2	2026-09-20	有文本冲突	73	feat(plugins): serve OpenAI Images API through task plugins
+a5bf940220604e5b9d150e2338bf6528dfbb8be4	2026-09-20	有文本冲突	9	fix(web): correct dialog viewport fallbacks and editor gutter alignment
+2fddb863f2219d9eacea5b899ee39b46f11adf33	2026-09-20	有文本冲突	9	feat(models): add bulk field selection to metadata sync
+3abbb8198e0468ac6e16eb0103c1d3642e2e7668	2026-09-20	有文本冲突	2	feat: record perf metrics when async tasks reach terminal status (#7481)
+65d3a2171fd11c65ad2e2e1f1d65723926659c81	2026-09-20	有文本冲突	4	fix(plugins): price only the resolutions each Seedance and Wan model offers
+9978ee1e25a647bfe004e96c8719a2cb62c24732	2026-09-20	有文本冲突	14	feat(billing): configure trust threshold and input pre-consume multiplier
+47713bcb1749f81c3a48127c0150e4c6d4da35f1	2026-09-20	有文本冲突	4	feat: update plugins
+9a0be8750a6d736d9692535ed2cd68f8eec46529	2026-09-20	有文本冲突	7	fix(web): keep task pricing editable after a plugin narrows its enum values
+9c293e8c02371bda844af79e3500ff2d516d1dda	2026-09-21	有文本冲突	1	test(billing): fix websocket rejection refund test after pre-consume dropped output estimation (#7491)
+474ed66fb14b0de30f82a1729b4f7cf3dab19d63	2026-09-21	有文本冲突	2	fix(plugins/alibaba): keep upstream metadata in openai_image render (#7507)
+00e8a00cb4aebb4e029b5ff32b8fe1e98f0b0bc5	2026-09-21	有文本冲突	2	fix(web): include provider icons in Windows builds
+e537dc380bb253d4f902ac033ab39dd2ca462b5e	2026-09-21	有文本冲突	9	fix(web): expose plugin activation after upload
+c0cff23a3af8e68809647bd39ec204bedbea28af	2026-09-21	有文本冲突	17	fix(plugins): store task plugin source as longtext on MySQL and raise the upload cap to 8 MiB
+2c175190c44a95c6af4877e901dc5211ef706979	2026-09-21	有文本冲突	3	perf(plugins): sync task plugins from hashes and load source only for changed rows
+d61d6be7593f99eacf9462e99ee13f0c432657f5	2026-09-21	有文本冲突	3	fix(task): accept any 2xx upstream status on task submission
+54eee488bed3ec6b9659b3a792194b18c2dfad27	2026-09-21	有文本冲突	5	fix(web): isolate theme preferences in local storage
+6e9de44a7dca08f44234ab9c623f6a93a174d0c4	2026-09-21	可自动合并文本	0	fix(relayconvert): hoist Responses tool-output media into a user message (#7510)
+4eb3b9160566dc4c1f4f0e9340de254f7febf056	2026-09-21	有文本冲突	4	fix(relayconvert): hoist Claude tool_result images and segment Responses reasoning items (#7512)
+b6809a52df88e8db5c8591b2d3788a05401271b7	2026-09-21	有文本冲突	3	fix(web): resolve safe constants in plugin metadata previews
+0aec08fee811ec6136828fda790551b49e410301	2026-09-21	文件树无变化	0	chore: credit #7444 author for the Claude tool_result fix landed in #7512
+9310231b3c27fea933e939b46cf26e0ce67192e3	2026-09-22	有文本冲突	2	fix(logs): keep model badge text readable and compact (#7504)
+8cb88ebd17a072691f39705ae72c786f8bb5c4e0	2026-09-22	有文本冲突	2	fix: move force operation into confirm slot so plugin-in-use dialog has one cancel button (#7528)
+996adffe5165bd5e311e33a03a86b8aede1fe376	2026-09-22	有文本冲突	2	fix(web): keep text selection when opening a model pricing row for editing (#7403)
+5401874c6387b52149b7e5b0f61d9dafea5f5b7a	2026-09-23	可自动合并文本	0	fix(ci): align ldflags -X package path with module path so release binaries embed the real version (#7536)
+a46f045d6d146b1e7e17616974bbf37e32885850	2026-09-23	有文本冲突	1	fix: match current price column width to source columns so expressions wrap alike (#7542)
+6c14c0762dc7f3bc77d0c80585f974e65ac2a571	2026-09-23	有文本冲突	1	feat: highlight differing values in source price expressions (#7543)
+c76452d22412be45eb708f2618748f7aac46703d	2026-09-23	可自动合并文本	0	fix(playground): add break-all to playground input (#6600)
+d04c118c8803f49e0c9bab74dcf5b5efeab9464a	2026-09-23	有文本冲突	2	fix(channel): preserve Responses WebSocket setting on save (#7468)
+c2b7a9a9e0b548c2051a949fceabb59029adcb49	2026-09-25	有文本冲突	2	fix(claude): preserve per-message output_config in Claude messages (#7561)
+789c970199ea527e6a26e071915f4a4cd2c64178	2026-09-28	可自动合并文本	0	fix(claude): preserve auto mode safeguards in native requests (#7598)
+f5e54ccdb203e8d4469035e72cc48dfd25b4314d	2026-09-30	有文本冲突	7	fix(web): revalidate marketplace fetches so stale caches do not fail integrity checks
+87bb71e7fc83121fc995a048077e5c0e209b789f	2026-09-30	有文本冲突	2	feat(plugins): serve Seedream images through the OpenAI Images protocol in doubao
+3509ae7c194dcc0011cc4ec20cd495b198a7ed6d	2026-09-30	有文本冲突	6	fix(pricing): keep prices saved before a usage profile narrows editable
+6cbb1c7edba4d634ba637a6e6f111115d6de9c9a	2026-09-30	有文本冲突	24	feat(auth): require step-up verification for admin user management
+caca52f8dea0436d63bacc0dd3e0a73ba7b6b094	2026-09-30	有文本冲突	60	feat(auth): replace the dashboard access token with scoped access tokens
+335ebcff71b843655bf2c64f7a9a33ca21b792ea	2026-09-30	有文本冲突	13	fix(relayconvert): keep Responses custom tools on Chat Completions upstreams
+2ffc59590115bb99d5252ceaeb3e73f06dfcd1ae	2026-09-30	有文本冲突	24	feat(jsplugin): run task plugins on moejs
+c71eefbcd194ea3caca8476e399ae580b275470c	2026-09-30	有文本冲突	6	docs: update readme
+2506e1b980ecf67c829ef20255a16fc61c47cb55	2026-09-30	有文本冲突	1	fix(auth): reject non-standard roles when creating a user
+4924361aef733ed724cfdb77ccf35690d9629971	2026-09-30	有文本冲突	32	feat(auth): edit the name and permissions of an access token
+ae73ef8e25b957ea3291512b66664f418f33c180	2026-09-30	有文本冲突	2	feat(plugins): add Seedream 5.0 flash and price each Seedream model by its own tiers
+2035a82aeb5414253a728bd937d4b8f97aa99b9b	2026-09-30	有文本冲突	1	feat(web): add a refresh button to the channels table
+feefe09f2781429e039c3f7ba88da7f29492e98c	2026-09-30	有文本冲突	2	fix: isolate TLS configs across HTTP transports (#7627)
+d0cb7347c07bc935187c077b960435f3f3b08595	2026-09-30	有文本冲突	2	fix: use max_completion_tokens for gpt-6-sol and gpt-6-luna (#7559)
+8112120673bf593eb62e3a297dafca32a4605eb6	2026-09-30	有文本冲突	1	fix(web): Add class to wrap the long strings at auto-disable status tooltip content in channel manage page (#7604)
+dfd3cd8930447780a5733eaaba9a306df595251d	2026-09-30	有文本冲突	1	fix(web): hide system settings from non-root admins (#7513)
+5fe8917be728a93a29072a9fbd65429ed30d2930	2026-09-30	有文本冲突	2	fix(i18n): keep cached zhTW/zhCN interface codes stable across page loads (#7139)
+56758edf95ec162033a6b73b553ac789404f87c9	2026-09-30	有文本冲突	20	fix(web): correct translations, chart ordering, and font loading (#7628)
+1a4166d8e8ba9802d2ca56fe8ecf0ed5404e80d5	2026-10-01	有文本冲突	12	fix(relayconvert): keep Responses custom tools on Claude and Gemini upstreams (#7636)
+b48b74ab77cf289ccaaa8d99c067ce50cced4a82	2026-10-05	有文本冲突	6	feat(jsplugin): decode hook results with moejs ToGoInto
+973cf8ef4600947a4270e95ada7916740fa8264c	2026-10-06	有文本冲突	1	fix(keys): prevent rounded clipping of group names (#7645)
+78bd5b1cbf7bffc462a515a6c6e27567ace7a4d8	2026-10-07	有文本冲突	8	fix(relaykit): Gemini stream token details, Responses tool-output media on Gemini, Opus 5.5 default effort (#7687)
+8ca26d81dfff9d0454e0f5d06394c93689fe69b1	2026-10-07	有文本冲突	1	fix(web): stop frontend build files from exhausting the web rate limit
+956019109bb09eb94417fd69ec0a5af0d897ac5a	2026-10-07	有文本冲突	3	feat(web): filter the user list by group
+c6bac617d46ad2d63fa7cb692942fe6d21e264f7	2026-10-07	有文本冲突	11	fix(relaykit): make the thinking suffix adapter toggle cover effort suffixes
+0908d9e7b91124e5808f20d2d4b9402c7f2f5fae	2026-10-07	有文本冲突	1	fix(epay): upgrade go-epay to v0.0.5
+bb28f2ccad3f6286a9dc4a0ad9e20f571f57533b	2026-10-07	有文本冲突	17	feat(tokenkit): move token counting into a module calibrated on agent traffic
+0a532f7f7d1b507cc6657d6bc140f73d4298e46a	2026-10-07	有文本冲突	1	feat(plugins): add an xAI Grok Imagine video plugin
+0a03088e0e737e99bc7ca936d3d2276e8d636fb8	2026-10-07	有文本冲突	18	fix(relayconvert): fix lossy conversions and converted-stream failure billing
+acb347a197ff0e22f651be9813b4a1a867342941	2026-10-07	有文本冲突	34	feat(relay): web search encoding per channel and vendor-reported search billing (#7690)
+45094bdf41fb13a5d24bd3e8eb3fdfec6241c59f	2026-10-07	可自动合并文本	0	fix(web): 修复 OriginOS 6 设备渠道页白屏
+04c597bf6cce1eea76b9e67a4936e15fb54a5612	2026-10-08	有文本冲突	2	feat: support regex conditions in advanced parameter overrides (#7698)
+d10f11ffff20688b8e3e745268cc0036e896d068	2026-10-08	有文本冲突	9	feat(gemini): bill Google Search grounding per query or per grounded prompt
+0cce21db0283304d139bf22588f4dc31bdc5ae67	2026-10-08	有文本冲突	2	perf(jsplugin): stop rebuilding the usage-key replacer and request body on every hook call
+bc823579294fbca0064b622c22477d3d04ca1bd8	2026-10-08	有文本冲突	4	test(relaykit): keep format-conversion tests out of the repository
+b23471112d8f7e5848f70f30b798ee417d1ec75c	2026-10-08	有文本冲突	2	build: upgrade moejs to v0.1.0-alpha.6
+192802ee0691900575a3c7a0cdb90b2d7e703035	2026-10-08	有文本冲突	3	build: build release binaries with moejs's PGO profile
+6370b29424168039e94d40d610191e7d2e65dbf4	2026-10-08	有文本冲突	11	feat(jsplugin): keep JSON member order for plugins that declare json-order@1
+7aa3531ef4c247ad4891c06cc8ed9d0ffb73fecc	2026-10-08	有文本冲突	2	fix(task-plugin): set multipart content type for upstream requests (#7655)
+e0483122c7d3693629f0e84473380a8c9506c56a	2026-10-09	有文本冲突	1	fix(relayconvert): drop trailing assistant text from Responses input on Claude and Gemini
+128089fa7ddf41b575206a0feb28940d33793833	2026-10-09	有文本冲突	166	feat(i18n): translate web console messages in the frontend and AI-client errors in the backend (#7712)
+1d4328e97417a043a161a0dd30a5b129be3ace49	2026-10-09	有文本冲突	1	docs(relaykit): rewrite README for the current conversion API
+b66674ac23d79bfd35a90797ca1ac64fc74a2d8f	2026-10-10	有文本冲突	12	feat(task-plugin): let Seedance and wan3.0 pick the video duration with -1
+29509776ef855965fb2cff3978578d891005945e	2026-10-10	有文本冲突	17	feat(jsplugin): let driver hooks read upstream data with utils.fetch
+66c3e142820e513a328def88f2771f73479275bc	2026-10-10	有文本冲突	3	fix(hailuo): download MiniMax v1 videos through the file retrieve link
+3f02244783e0bb96b1398601f156625936be2f15	2026-10-10	有文本冲突	4	feat(web): show the request domains a plugin declares when uploading it
+ba3b2c015ad83e6710c18592b0e3e3ba9df9a67e	2026-10-10	有文本冲突	7	refactor(jsplugin): stop requiring json-clone@1 and submit-sse-delta@1
+c8d234baa18b9090b394fc1b8f384eec94f8bfef	2026-10-10	有文本冲突	2	fix(xai): bill video edits and extensions by their output resolution
+c6741c36a9a1a729554ad94ee99f21602a214a23	2026-10-10	有文本冲突	18	feat(channel): add a per-channel switch to skip upstream TLS verification
+1ca79d57e77d91c855371b43bb26b151429e18a1	2026-10-10	有文本冲突	7	fix(pricing): show recent status samples without gaps
+0f38a14a5e8e322ea741478b0e49878be3130e1d	2026-10-10	有文本冲突	7	fix(web): restore browser sans-serif for Auto font
+036ba376da7d572a4db3e0be8553aadc28c3616a	2026-10-11	有文本冲突	3	fix(relaykit): match Claude effort and Gemini 2.5 budgets to each model
+13c8e90b8f4b929aa88c2e9616efc462e0068d72	2026-10-11	可自动合并文本	0	fix(relayconvert): send Responses image URLs to Chat upstreams as objects
+5ac75628409de7e3adde7d36771700714af50853	2026-10-11	有文本冲突	1	fix(relayconvert): keep answer text that shares a stream chunk with reasoning
+977450a3e810ee9c7d7e98acce1dc4efad90b491	2026-10-11	有文本冲突	4	fix(rate-limit): explain model rate-limit rejections without Redis
+b892a6b2e44df572698f6cf731ff381f1977a1f2	2026-10-11	可自动合并文本	0	fix(web): reload once when a page's code fails to load
+1fb6d07fee0171d5f4a0bd2d2ea2660572b08389	2026-10-11	有文本冲突	6	perf(web): stop loading the whole Simple Icons pack on four pages
+06dd76a9d38eb0eaf8e900b1264b500250156c4d	2026-10-11	有文本冲突	1	fix(playground): keep each account's Playground data separate
+96275d224bfcf6b5545ca7e57b3bf90f7c3ad396	2026-10-11	有文本冲突	4	fix(web): show date pickers and relative times in the interface language
+93ea55f3c3102f7bc11cd005570c7965f0f22a03	2026-10-11	有文本冲突	2	feat(web): pick dates and times down to the second
+4b13d9388ed6f43118707534daad4903e5d22745	2026-10-11	可自动合并文本	0	fix(relayconvert): drop non-string enum values when converting OpenAI tool schemas (#7729)
+801456a061fb9988957341c4eb5aa8ec20c40de1	2026-10-11	有文本冲突	3	fix(relay): send a close frame when a Responses WebSocket session ends
+c10780e054e6e518c9d0d8a903526663c9b57d75	2026-10-11	有文本冲突	7	fix(relayconvert): keep JSON Schema constraints in tools and structured output sent to Gemini
+42e694eb60fe3191795c00d416571ced716eb9c4	2026-10-11	有文本冲突	2	fix(web): map Meta Muse Spark models to Meta icon (#7734)
+3827fd83076b9cbaa3f1d9f9d2957ae653573ed7	2026-10-12	有文本冲突	2	fix(web): show cache read price on expression model cards (#7757)
+3f926c3ef49745be273cd8f753fb691abdd7b836	2026-10-12	有文本冲突	1	fix(metrics): count completed streams after context cancellation (#7638)
+bbf60b49f6a4cab709e49e57d45f7911fc7dccae	2026-10-12	有文本冲突	2	fix(logs): vertically align billing source icons on mobile (#7760)
+b22a43b6e89e5349d8cdbddc88d570b16e15fb1f	2026-10-12	有文本冲突	1	fix: mark task settlement logs with is_task for tiered billing display (#7446)
+34b19421237fc4695e919cdd799c1b7813023085	2026-10-12	可自动合并文本	0	fix(pricing): allow root access when the model square is disabled (#7761)
+ba0e478e061ee0c824922d89c05620de878103cf	2026-10-12	可自动合并文本	0	fix(relaykit): preserve assistant text with tool calls (#6871)
+fc08b76f0fb3f95e7cb81667e7bf350200147fb3	2026-10-12	有文本冲突	2	fix(web): preserve recorded billing tiers in usage log previews (#7763)
+4bfcf2812198913156a3e88a43e746b61a7b6ef5	2026-10-12	有文本冲突	2	chore(web): bump @lobehub/icons to 5.22.0 (#7764)
+9948b1ef14ea17fb23539386c0cb09018671c955	2026-10-12	有文本冲突	1	fix(pricing): accept declared endpoint arrays in pricing conversion (#7724)
+2ed058795bf0ce968134aa8db18b0dd86b54c30e	2026-10-12	有文本冲突	6	fix(ci): stabilize checks and configure Bun dependency updates (#7765)
+2b85a8fc67bdb6d8d41a25f60f734dd3b9917618	2026-10-12	有文本冲突	1	fix(auth): show legal consent warning on password login (#7771)
+767a82b8764778b847462ebecdc231eacd1e282c	2026-10-12	有文本冲突	5	fix(claude): forward thinking.block_binding and every anthropic-beta value (#7732)
+ba29f06453942d9b5c0b32330340b8a000692c4f	2026-10-12	可自动合并文本	0	chore(deps-dev): bump @xmldom/xmldom from 0.8.13 to 0.8.15 in /electron (#7187)
+b8c2dc12660dceb2a905008a672f8bc0260c98c8	2026-10-12	有文本冲突	2	build(deps): bump yace from 1.1.0 to 1.1.1 in /web (#7770)
+c730add954e1b565656a9320444cac5fee12cfe4	2026-10-12	有文本冲突	2	build(deps): bump stream-markdown-parser from 1.1.3 to 1.2.18 in /web (#7769)
+82306b3c35945bc0ed2c567688afe28d8a281300	2026-10-12	有文本冲突	2	build(deps-dev): bump @tanstack/router-plugin in /web (#7768)
+bf4e1ebfb88579930d75d852d2d2bca74cbd5f62	2026-10-12	有文本冲突	2	build(deps-dev): bump oxfmt from 0.57.0 to 0.72.0 in /web (#7766)
+7e25797d14681e4e16c2b46831450e7d6a5ccc74	2026-10-12	有文本冲突	2	chore(deps-dev): bump electron from 39.8.10 to 41.10.6 in /electron (#7625)
+7f51a97226c43bc082a065bdc8b40b719c4bdcce	2026-10-12	有文本冲突	1	chore(deps-dev): bump js-yaml from 4.3.1 to 4.3.2 in /electron (#7327)
+1c58f3d161fa32755b372d9449f2d5e077d50a5d	2026-10-12	有文本冲突	1	chore(deps-dev): bump fast-uri from 3.1.5 to 3.1.7 in /electron (#7169)
+3fe394cdba280c00bc566de493b5fc8399b0a7d1	2026-10-12	有文本冲突	1	chore(deps): bump github.com/gorilla/websocket from 1.5.0 to 1.5.3 (#7001)
+9f048107edbba2156691718126de7c4577614533	2026-10-12	有文本冲突	2	chore(deps): bump ai from 7.0.31 to 7.0.136 in /web (#7767)
+3c9fb2a0de168d88ce5bffbf44acecdc1cdcdd39	2026-10-12	有文本冲突	1	chore(deps-dev): bump brace-expansion from 1.1.16 to 1.1.21 in /electron (#7623)
+93cf4ba6fb92e3f755fdeb6af9a9484bfa748816	2026-10-12	文件树无变化	0	chore(deps-dev): bump js-yaml from 4.3.1 to 4.3.2 in /electron (#7327)
+dd59854050f26f4f67bb3dac5274af5e17013462	2026-10-12	有文本冲突	1	chore(deps-dev): bump undici from 6.28.0 to 6.29.0 in /electron (#7624)
+633b4c5b190dc1af99a2814391354d86948e7943	2026-10-12	有文本冲突	27	feat(logs): export usage logs from the common log page (#7774)
+b4be2a7847c4db4a956c3e71ae4bc1f31bc71b60	2026-10-13	有文本冲突	2	feat(ui): show newly added pricing groups at the top (#7782)
+63cecab824bad1a421d19950004c309bb2054c09	2026-10-13	有文本冲突	1	feat(channel): support Sub2API balance queries (#7749)
+d10eafb57e289e971453eb68e882addaa29f8cc9	2026-10-13	有文本冲突	2	fix(relay): report the real cause when a request body cannot be read
+ef60ef27f36e418143fa4abf0c9025ba6f17fba7	2026-10-13	有文本冲突	7	fix(relay): keep the cause of a failed body read for every later reader
+7de10f2c602b50122017556e8a09cb7c488c273c	2026-10-13	有文本冲突	21	feat(token): let an API key read its owner's quota
+4013729f6a2a14b9b5988d3c1a529ea97d2b2d8d	2026-10-14	可自动合并文本	0	fix: disable sensitive word filtering by default and clear the default word list (#7814)
+a0bf6a8a412764bc296a8e27cf8c4aaa3f3f0ed9	2026-10-14	有文本冲突	10	fix(vertex): pass project_id in API Key mode to avoid 404 on official endpoints (#6330)
+c9f7b6208131089bcf3c36ac554432967b57156d	2026-10-14	有文本冲突	12	fix(web): sort pricing models by input, output and per-request price (#7813)
+1b63c28dcc999c4445c70f21ec90103ab49e8be5	2026-10-14	有文本冲突	4	fix(claude): preserve explicit zero usage and cache-only billing (#7816)
+76cd5114eae2fd933ea0da08f41984f1ff52cd85	2026-10-14	有文本冲突	2	build: upgrade moejs to v0.1.0-alpha.7
+150ab3cd439441e246be7bca9a1ab25e339e1865	2026-10-14	有文本冲突	1	chore(licenses): refresh the third-party dependency inventory
+bfdad293cdd4fd93c4c80b46ce1baa7a3a593e92	2026-10-14	有文本冲突	2	fix(vidu): bill the model, duration and resolution Vidu generates
+f196934ce6908623cb0ee302cd4ec9a6e11f0228	2026-10-14	有文本冲突	10	feat(plugins): bind Hailuo, Vidu and Veo plugins to New API channels
+718a4e7f9751c5bf1958747cd0c2c895e2b937d4	2026-10-14	可自动合并文本	0	fix(vertex): use the multi-region hostnames for us and eu
+19d435e7fdfdaa2b9a734a76393f112cf980b815	2026-10-15	有文本冲突	13	fix(relay): mask only the custom upstream address in error messages (#7822)
+908f94d65d4f60729db3d8870f505ca3fba943c5	2026-10-15	有文本冲突	5	fix(web): hide pages the user cannot open from console search
+c9179d38b780c1d6635bcbc50f77b5074f8b49bb	2026-10-15	有文本冲突	2	fix(playground): support the reasoning field in chat responses (#7831)
+6549a17eda83eaa270fd8cbb0c03623836b351d6	2026-10-15	有文本冲突	4	fix(dashboard): draw flow chart labels in the theme text color (#7821)
+45fbb149f0c89ff48d805335f22419be392d0350	2026-10-15	有文本冲突	1	fix(rate-limit): count each group with its own limit separately
+ca2cae676db87333a583b6e104d0f1f7366f3258	2026-10-16	有文本冲突	2	fix(relaykit): emit summary on reasoning items announced without one (#7833)
+d032204733db31208f10bac118b6e683aab3bf29	2026-10-16	有文本冲突	11	feat(aws): add Mantle Messages API support
+09109ec315a5086366f94bcce00f177ec831dbe1	2026-10-16	可自动合并文本	0	fix(middleware): 过载哨兵改用容器口径并加入连续性与新鲜度判定 (#7317)
+ff3684658fc1ab5747bda9a142910a617df8eb10	2026-10-17	有文本冲突	4	fix(relayconvert): 保留 Chat/Claude → Responses 转换中 input_image 的 detail 字段 (#7855)
+f92c5765068552042690917422fe9087b1c27302	2026-10-17	有文本冲突	1	fix(web): cover Cloudflare clef and NVIDIA model families in provider rules (#7840)
+b0a98ac49ca138e6274dbc16dc99365a2f639929	2026-10-17	有文本冲突	2	fix(web): apply theme class before first paint so Dark Reader detects dark mode (#7571)
+3e2ce2c8856e32ca7054d673f8cd059ae466e80c	2026-10-17	有文本冲突	2	fix: align model card summary with status bar hours (#7847)
+5a59d691535ff84cda9d46a7d84b1be43b18227f	2026-10-17	有文本冲突	4	fix(pricing): hide task prices left at zero when another price is set
+5e9595190e3006ecc57712f6a365573b5a20de4d	2026-10-17	有文本冲突	24	feat(channels): add drag mode for channel priority ordering
+5c31c1fa9ebff24c7ed88005fbab83154b4958f8	2026-10-17	有文本冲突	15	feat(channels): improve priority dragging and add onboarding guides
+6461f084ffcd1c16e3b31a26678584c888ac7f56	2026-10-17	有文本冲突	42	feat(notify): turn each kind of notification on or off (#7868)
+6cf0d90b5ff27f901697dddd61e0c28aba8efefc	2026-10-17	有文本冲突	20	feat(deepseek): support V4.1 Flash, the Search and Fetch APIs, and @ reasoning modifiers (#7867)
+55bb6b903c63fcddbf71740d7267b653fe1dbd47	2026-10-18	可自动合并文本	0	fix(notify): keep notification limit window from resetting every hour (#7877)
+058c8231b68c51ee02abee15befcd720fee9f4a2	2026-10-18	有文本冲突	1	fix(audit): add composite index for audit log ordering (#7874)
+25372e30b1f94255b1f818aeaaf006f042572580	2026-10-19	有文本冲突	3	fix(relay): Claude 流式请求在准备和重试期间持续保活 (#7857)
+32e587406c6ebe891f18ab9aeb2f4a1f6b7b9e14	2026-10-19	有文本冲突	17	feat(email): 添加 resend 邮件服务商接口 (#7880)
+603a5ceb55908cc24b509aca2caa6fc956c9958c	2026-10-20	有文本冲突	12	feat(dashboard): show cache usage alongside total tokens (#7773)
+9a42033a616f7196a5d2d10aad4f56191df021b5	2026-10-20	有文本冲突	10	fix(task): 修复任务提交与轮询的请求头覆盖 (#7918)
+afe73b08ff6432aca4749a024391c7f886a5bd2d	2026-10-20	有文本冲突	3	feat: 支持阿里多模态向量化模型qwen3-vl-embedding (#5179)
+783735607d863bc182a00b939e498cc22e92f2f2	2026-10-20	有文本冲突	1	fix(relaykit): keep tool calls when merging adjacent assistant messages for Claude (#7921)
+a8535fac10139c772eed6182f7c90c123ece7e4b	2026-10-20	有文本冲突	1	fix(kling): accept single API keys (#7897)
+e2a0c4b16aa6c2e365f0845cf073c52b933385a2	2026-10-20	可自动合并文本	0	fix(limiter): recover redis script after flush (#6486)
+fc8f7d6fef519938d31e17f81035001890272330	2026-10-20	有文本冲突	2	fix: fall back to CNY when DeepSeek USD wallet is zero (#7917)
+55e2ae54d1445d92482ac9bb27b2409bb8f46b70	2026-10-20	有文本冲突	10	fix(task): reprice each retry and reserve it before submission
+f9a0634f843a5367ade7ec4078ade8627dd0098e	2026-10-20	有文本冲突	1	test(audit): read PostgreSQL index columns in key order
+120dbeafb14528c40873c44253b82b589649fc69	2026-10-20	有文本冲突	1	test(security): match the email code only as a whole number
+5900426821433e9bdb0ea1acc8db07125a1c0783	2026-10-20	有文本冲突	4	fix(task): restrict query redirect credentials to allowed hosts
+206e0fa5c600127a314a97f88592c067f784f4a6	2026-10-20	有文本冲突	1	fix(kling): bump plugin to 1.1.1
+eea05e010c7f212e1a617638fe27164f24d9478d	2026-10-22	有文本冲突	2	chore(deps): bump github.com/klauspost/compress from 1.18.3 to 1.18.7 (#7931)
+4d36f2c5245dd6676075be1c4f668dfe56d3340a	2026-10-22	有文本冲突	2	chore(deps-dev): bump vitest from 4.1.10 to 5.0.4 in /web (#7838)
+7d8b91268dab69d7150f345c448b5e250163146a	2026-10-22	有文本冲突	4	fix: upgrade Go to 1.26.10 for CVE-2026-111943 (#7942)
+0c2af9780e45f6f9073528fb0fcbdcd64b5d9495	2026-10-22	有文本冲突	5	fix(relay): finish delivered Responses streams without false disconnect errors (#7956)
+7e6596728ff640392bd77169ebb6137a8fe0c309	2026-10-22	有文本冲突	4	fix(relay): stop cutting off slow clients during large stream events
+94cc3ff0906db37703d5ce2bc6a479209b7b9b23	2026-10-22	有文本冲突	2	fix(billing): bill Claude cache writes that arrive without a 5m/1h split
+556517fa57d255c73428325f6a094fd8b4cab76c	2026-10-22	有文本冲突	3	feat(task): accept multipart bodies on native plugin routes
+dbe97beb9b06e8a4e23b5b8f009d882cc49f70bb	2026-10-22	有文本冲突	4	feat(task): pass client request headers to task plugin drivers
+db80ac8e0c4063e67938cf651c240c69f4f4cf54	2026-10-22	有文本冲突	11	fix(task): let task plugins validate their own requests
+e2321a5a9f590e8398868cb7ef56af3d833faa07	2026-10-22	有文本冲突	7	chore(web): sort locale keys
+eb169e74d772afdb281970d0cbe0b62fbf9fa994	2026-10-22	有文本冲突	19	feat(pricing): adjust synced upstream prices by the site exchange rate
+8802113263b8a94bf8957a1231b4ec04705d7dd9	2026-10-22	有文本冲突	33	feat(task): let ordinary channels compete on shared plugin endpoints
+d8e65613c09adf3663f960ea4316414a99694751	2026-10-22	有文本冲突	1	feat(web): copy model names from usage log details
+d0b840e75ff36d731b04ff981ee361819acd593f	2026-10-22	有文本冲突	15	fix(relay): keep the client's JSON Schema property order
+e9d4d6353ce2c11df753d751ba1ad778e2433a88	2026-10-22	有文本冲突	46	feat(billing): bill OpenAI 12-hour prompt cache writes at their own price (#7965)
+7fb6e57a5ff671582131c74e00bdfaa867d4e985	2026-10-23	有文本冲突	12	fix(channels): preserve advanced custom body passthrough settings (#7971)
+30748c6558bc97de49ff74871cfec717e50f3322	2026-10-23	有文本冲突	1	fix(logging): 隐藏访问日志中的查询凭据 (#7972)
+33c61a24234aa20cb10e8a644304322c476361de	2026-10-23	有文本冲突	9	fix: prevent stale values when switching edit drawer records (#7989)
+a404460413fb7c0c2182e935bb373ba51904df70	2026-10-24	有文本冲突	14	chore(web): upgrade Bun to 1.4.4 and use bun check
+0034b24914981078e6ef1a3794e43afe28df43af	2026-10-24	有文本冲突	4	fix(task): wait up to 72 hours before timing out tasks
+1dafb19a429aa7c17b3f4efa457078984b6a4fd3	2026-10-24	可自动合并文本	0	fix(gemini): preserve top-level imageConfig in chat conversion
+b6b85cae5931cd27e9adf21cfccfede800980a83	2026-10-24	有文本冲突	2	chore(deps): bump react-resizable-panels from 4.12.2 to 4.14.6 in /web (#7982)
+4105bd089cce1a7c1067e77babf45ebd8d4455ec	2026-10-24	有文本冲突	2	chore(deps): bump input-otp from 1.4.2 to 1.5.0 in /web (#7980)
+0b667ca478d6dbce6f60a2e3c4a217a7aab64031	2026-10-24	有文本冲突	2	chore(deps): bump i18next from 26.3.6 to 26.5.3 in /web (#7979)
+5c8032d7002f82fb04fabf9a9c9b143de78547fe	2026-10-24	有文本冲突	2	chore(deps): bump react-i18next from 17.0.10 to 17.1.0 in /web (#7981)
+e835b1bfc43b565d625537830dbfb19328925134	2026-10-24	有文本冲突	8	chore(deps): bump axios from 1.18.1 to 1.20.0 in /web (#7835)
+9823ebc7ea4ac7102d5d8478d395c7d7eaf6c285	2026-10-25	有文本冲突	6	fix(billing): bill cache_creation_input_tokens reported in prompt_tokens_details (#7909)
+bc795cc1185a0ecef0ca51f73d337667026ec62f	2026-10-25	有文本冲突	1	fix:修复stop为非字符串和[]string的协议转换问题 (#7935)
+f1569d1ea7e87cd1a73c5f89d989b6b3bdaf68b3	2026-10-25	有文本冲突	3	fix(pricing): classify dynamic per-request billing correctly (#8010)
+4d962e464de7a16ff8bf16c660307899d49108ba	2026-10-25	有文本冲突	2	fix(relaykit): preserve tool argument numbers in Claude responses (#7996)
+0165fef98d41b02a7368e89dc5fa2df651f8587b	2026-10-25	有文本冲突	1	fix(relaykit): preserve Gemini text alongside tool calls (#7998)
+34003e9c2eed2c20e617f583fdfe54bf1bf42237	2026-10-25	可自动合并文本	0	test: stabilize channel affinity cache keys (#8009)
+01da3a55f838cfa21010b05c7451c0a42cf5a173	2026-10-28	有文本冲突	2	perf(relay): stop recompiling param override regexes on every request (#8061)
+ad561128202c0a1f0a547df6c283d1efeb803692	2026-10-28	有文本冲突	2	fix(relay): apply GPT-6 chat parameter rules to gpt-6.1-sol and gpt-6.1-terra (#8064)
+54788117d6574edcabbff2aa61d838f4d85616eb	2026-10-28	有文本冲突	2	fix: count completed non-stream relays after context cancellation (#7844)
+49271d2d8b5fd85c6d69e3947594ac79804ba31f	2026-10-28	有文本冲突	1	fix(aws): preserve safeguards in Bedrock Invoke requests (#8071)
+55515dbae24179e7dd9ba332adfa43c2961521f5	2026-10-28	可自动合并文本	0	fix(relay): terminate streams on exact bare done markers (#8074)
+26c488c4476aa7d8f7e8afc33421b70ee8e9f617	2026-10-28	有文本冲突	4	fix(relay): allow Azure channels to opt in to Responses WebSocket (#8047) (#8075)
+b08ee86fe2a899dcf9060d8cde7858c93c2b770c	2026-10-28	有文本冲突	1	fix(cloudflare): preserve embedding response data (#8041)
+fcc241cdf8ae0a7ba54107a256b5b0167d5a4fdc	2026-10-28	有文本冲突	3	fix: start affinity fallback at the highest channel priority (#8078)
+e449cc700eb569cdfc2199cb73e97de46944f43c	2026-10-28	有文本冲突	2	feat: sample immediate task successes in model performance metrics (#8067)
+a2defd2a8256abe039e5295bd583aeb2d02f111f	2026-10-30	有文本冲突	2	Merge commit from fork
+9eda50a32fedb9122531d0c7ca0112dd8efdb9a0	2026-10-30	有文本冲突	2	Merge commit from fork
+829f0828a5a9a099f24068d21b99411750ff8037	2026-10-30	有文本冲突	1	fix: unmount authenticated layout on sign-out to stop credential-less refetches (#8110)
+f3660175e06eb05e609d56f1627c160a5a52172e	2026-10-30	可自动合并文本	0	Merge commit from fork
+4193734a2abf2764375f29c26be8f540e9b9d4db	2026-10-30	有文本冲突	4	fix(logger): keep gin access and recovery logs on the current log file after rotation (#8098)
+a3851c29e1640d275b47af9ec141d64ae7325d65	2026-10-30	可自动合并文本	0	fix: save Turnstile keys before enabling (#7960)
+3150dfea9cbe7244914291f8724a45c71bc02b85	2026-10-30	有文本冲突	2	chore(deps): bump github.com/go-jose/go-jose/v4 from 4.1.4 to 4.1.6 (#8112)
+837b8145f875ec2060ede30afa97fa0814367837	2026-10-30	有文本冲突	1	chore(deps): bump undici in /electron (#8006)
+ee0f0ac78b5395099a8ebb9fa95e2d4bdb8038bb	2026-10-30	有文本冲突	2	chore(deps-dev): bump electron from 41.10.6 to 42.11.16 in /electron (#8008)
+7fa815edb29257d14fe9d4cf7d8672d5e8173d27	2026-10-30	有文本冲突	1	chore(deps-dev): bump fast-uri from 3.1.7 to 3.1.9 in /electron (#8007)
+1695171fa2b14bdafe91bec3b9b6bed1ed367c11	2026-10-30	有文本冲突	2	chore(deps): bump tailwind-merge from 3.6.0 to 3.7.0 in /web (#8106)
+cef78205e86b1d17cfe79b532ee04cc3aeea93cb	2026-10-30	有文本冲突	2	chore(deps-dev): bump knip from 6.27.0 to 6.43.0 in /web (#8105)
+9fc70bb83451a8c3ffcfcb17c71bb6706c4b52a6	2026-10-30	有文本冲突	2	chore(deps-dev): bump @tanstack/react-query-devtools in /web (#8104)
+6e78cb3288bb07d2c3972d83776c8aeeaf6358eb	2026-10-30	有文本冲突	2	chore(deps): bump marked from 18.0.6 to 18.1.2 in /web (#8103)
+1e8c707acae93377336a5cc24f167a3e116fb13b	2026-10-30	有文本冲突	2	chore(deps): bump @codemirror/language from 6.12.4 to 6.13.1 in /web (#8102)
+883eeb87d864a0d657b39ff3703e057ebfaa523b	2026-10-30	有文本冲突	35	feat(plugins): warn about task models a plugin cannot charge
+77436271f4792f99a293b87ed7ab8d2606a411b3	2026-10-30	有文本冲突	3	fix(deps): upgrade DOMPurify to 3.4.17 (#8116)
+37d23dcc86b8eef4972a867582859a85d770c56c	2026-10-30	有文本冲突	1	fix(profile): honor global sidebar visibility (#7429)
+c59f6fd553921702cb47dacadc9731fa01548e96	2026-10-30	有文本冲突	70	feat(plugins): serve task plugins at the vendors' own paths and answer as the vendors do (#8117)
+8b253de42d2820d2772be8cab3fbd31c31cfecf3	2026-10-30	有文本冲突	2	fix(plugins): keep Kling 4.0 durations in range and map every video size (#8118)
+1424ffdd4aef28812a0e9309a465453cbdd034e4	2026-10-30	有文本冲突	3	fix(plugins): load plugins that declare their own /{key} address (#8119)
+fe57cba425b51e113d26333185a2266e448c7651	2026-10-31	有文本冲突	2	fix(plugins): prefer Kling's returned price (list_price) for Kling 4.0 cash billing (#8125)
+ea343c4a81151bfd537d33b66527c25fa21a1112	2026-10-31	有文本冲突	2	fix(plugins): charge relayed streams even when the reserve or task insert fails (#8121)
+d0abbf6e0d33552a41c402d9b1fadbaff27cf40d	2026-11-01	有文本冲突	6	feat(plugins): generate video with Gemini Omni on Vertex AI channels (#8142)
+70e6af6429824f99de98e96e65254c8c2ef7ee0b	2026-11-01	有文本冲突	51	perf: read and edit request JSON and base64 with moego (#8148)
+651d5a213fc81e7447e88cd35364695ee664bf09	2026-11-02	可自动合并文本	0	fix(xai): preserve token details in stream usage conversion (#6420)
+c046559bbd8b154e88e69905f60e71a5f4f1e5aa	2026-11-02	有文本冲突	2	feat(plugins): bill gemini omni by the tokens vertex reports (#8153)
+45746eee4de25ab1eb75d4b7fbb8de2199483ea3	2026-11-02	有文本冲突	4	feat(relay): add opt-in HTTP/2 health checks (#8059)
+9b473a3fe4fed8d18980fd8d3c6a8908847a5f25	2026-11-03	可自动合并文本	0	fix(twofa): restart the failure count after a lockout expires (#8172)
+52c173038e3551618ef7c62f2e4db62ca43a8f69	2026-11-03	有文本冲突	1	feat(gemini): add Argon fields and reasoning mappings (#8177)
+83b18fe6cc3fcf489fb64772445c8587d71251f1	2026-11-03	有文本冲突	2	feat(channel): return created IDs with input mappings (#8164)
+94b521664599d416fead8e57d8318717c0e29058	2026-11-03	有文本冲突	11	feat(vertex): add per-channel v1beta1 endpoint switch (#8179)
+ba5f7367797566175a6cd97a748d430af3602a01	2026-11-03	有文本冲突	3	fix(gemini): bill embeddings from upstream usageMetadata (#8182)
+706144769e5bed5a47b78721e3bb11da3cf4c0b9	2026-11-04	有文本冲突	5	fix(auth): 校验 Redis 鉴权缓存完整性 (#8200)
+3374f251e3a84eebfd7f37d4746d7bb017e4f4b1	2026-11-05	有文本冲突	3	feat: forward image complexity and markup for gpt-image-2.6 (#8208)
+e3e74205fe57f1226716de6f84cb4f0cf80cee89	2026-11-05	有文本冲突	11	fix(pricing): guide users through model pricing issues
+72f3dc7daaeba86280b01e2d4d5d745df5c7c67b	2026-11-05	有文本冲突	21	fix(pricing): review model price changes before saving
+2de51a19e35a602a0041d380b29be7c9bcd1e0e5	2026-11-05	有文本冲突	1	fix(cache): 修复用户和令牌缓存的 Redis 跨槽错误 (#8218)
+6fa80abc70890c6c03a16f45db3d16a68696f1e9	2026-11-06	有文本冲突	11	fix: clarify session cache actions and expose per-rule clearing
+a5a46592665e840181e304f29b015a132ed043ac	2026-11-06	有文本冲突	2	fix(vertex): cache service-account access tokens until they expire
+e03439033238722c0b8d4437a052445f3aeeed83	2026-11-06	有文本冲突	1	refactor(aws): remove the unused api_key HTTP request path
+8c8940c999c6c38031dacdd0139cf7b0e1c38308	2026-11-07	有文本冲突	5	fix(plugins): serve uploaded plugins at top-level /v1 paths (#8241)
+433830b4e201c5eb091f06179fd8de3839db25dc	2026-11-07	有文本冲突	2	fix(channel): restore a multi-key channel when a key is enabled after all keys failed
+ada15c050eb7e0b25513e5273b797cc3e4ee49f4	2026-11-07	有文本冲突	2	fix(channel): keep a manual channel disable when a request fails
+9c2c370a6156b3ac41874231952a938891ac5483	2026-11-07	有文本冲突	1	fix(sqlite): keep the default SQLite settings when SQLITE_PATH is a plain path
+a3fd673bb7897691b1041aaf8d78bab6cc15e1d5	2026-11-07	有文本冲突	3	feat(deepseek): 补全 Responses 工具历史缺失的 reasoning (#8162)
+dd50ee0a567b810ea60e74dcd9ea6a5786b37b91	2026-11-08	有文本冲突	2	feat(plugins): add gemini omni 1.2 flash and send every input image to vertex (#8228)
+e8298df63f3a0c366029fbadce8236c89ad18909	2026-11-08	有文本冲突	2	feat(channels): 高级自定义渠道增加 DeepSeek 搜索与抓取路径选项 (#8250)
+48a6c87f9e7757fdc58e5be9bcb4f8281ad0dfd0	2026-11-08	有文本冲突	1	fix(oauth): persist inviter when creating OAuth users (#8247)
+8faf1d45e8c101974dc7483324d3d91c8a462ffe	2026-11-08	有文本冲突	9	fix(web): translate legal consent text on auth pages (#8254)
+bd6bb53019fb7e21804b31ab7365c9b2097f4b6c	2026-11-09	有文本冲突	2	feat: support HOST env to set the listen address (#8269)
+0409deccfff2b0e8babc28ca552af44d526375bf	2026-11-10	可自动合并文本	0	fix(deepseek): map developer role to system for chat completions (#8287)
+579573ac74513736e83842b6ed243c261de16dd4	2026-11-11	有文本冲突	15	feat(payment): 易支付支持 RSA 签名方式 (#8291)
+be5e3153d9734ac0a24220d0694fc3fad2f208d3	2026-11-12	有文本冲突	2	fix(channels): 切换渠道时重置模型重定向同步状态 (#8304)
+a9932d1f98276d93ff4f61e04cddfbd04de01467	2026-11-12	有文本冲突	1	fix(web): sync risk confirmation text on composition end and blur
+f3d8b737b64842df0365c2a6696c276fbc409193	2026-11-12	有文本冲突	40	perf: 升级 MoeForge moejs/moego，请求体按需流式读取 (#8311)
+7b857f5a1e91a1109189d06f1fc1abca50d53f96	2026-11-12	有文本冲突	261	feat(plugins): add provider plugins, request plugins and a community marketplace (#8271)
+f2aa91232ed3e5878a614762ace6736a2b74257f	2026-11-12	有文本冲突	1	chore(plugins): release vertex-ai 1.3.1 (#8313)
+0bda086fb4c2f83ac0397e4a60d90686578d67ad	2026-11-12	有文本冲突	3	chore(web-deps): upgrade frontend dependencies (#6999)
+6ef123cd5bad027b1aa7627e473b9910c05be346	2026-11-13	有文本冲突	21	perf(password): improve password validation and feedback (#6928)
+87c8848f3c441c72553eefa3fa0f4963c6c8d632	2026-11-13	有文本冲突	6	fix(i18n): name the super admin in the compliance lock notice (#6955)
+b20e0566b235716383da42450c6c536689de9b43	2026-11-13	有文本冲突	2	fix(web): align TanStack router devtools with the router core (#8320)
+1122e0f78371ed6b98752ea0ed92cf80eaf75d23	2026-11-13	有文本冲突	1	fix(web): keep channel plugin settings inside the drawer (#8323)
+c9c6da2786b6a0912215127e78e28fbc6650c85f	2026-11-13	有文本冲突	5	fix: 升级 moego 到 v0.1.0-alpha.3，修复无 AVX 的 x86-64 CPU 上的 SIGILL 崩溃 (#8322)
+e00ec88194a83c0efa85185cb86242fa69fafd17	2026-11-13	有文本冲突	2	feat: add doubao-seedream-5-5-261028 (#8324)
+b388140acfd80369ec6243b16869daff1b4051f4	2026-11-14	有文本冲突	2	docs(plugins): recommend a summary length that fits one marketplace line
+57345547be11b8cc0d58252622d7319545fc6fdd	2026-11-15	有文本冲突	39	feat(plugins): 请求处理插件可声明作用范围，管理员确认一次即自动覆盖 (#8335)
+09ac035a2ab28371421943e33898b595501e5988	2026-11-16	有文本冲突	4	fix(plugins): match each request plugin scope on its own (#8341)
+288dea5499571c40aceee6c8b47b726fb6d21bc8	2026-11-16	有文本冲突	3	docs(github): slim agent issue and PR templates (#8344)
+1c63cc8c903630cf16611515d81b9785134daf19	2026-11-16	有文本冲突	5	fix(relay): keep request-triggered errors from disabling channels (#8345)
+f36c460f0e86bb814c88642daf3e4764a3886a8a	2026-11-16	有文本冲突	2	docs(github): let core maintainers skip agent issue and PR templates (#8352)
+ab85ae75d9e8b720daa85b2768c058361ae1459c	2026-11-17	有文本冲突	1	fix(web): collapse special group ratio rules by default
+ce8fc49e4b1a874aa917dce4f1a8416c52ec8ec0	2026-11-17	有文本冲突	1	fix(channel): read batch tag changes within the transaction
+bb30732b839781aac57c4b084226d134c9d2d04b	2026-11-17	有文本冲突	26	fix(web): unify cache billing categories and duration labels
+e8c6a5d953afe874345f7b6031f6b3cf1f4d7ed3	2026-11-17	有文本冲突	2	fix(relaykit): join Gemini text parts verbatim in chat responses (#8136)
+669d774976369e986f03b6e24fff1042f6f94832	2026-11-17	文件树无变化	0	fix(relaykit): map Gemini 4 thinking levels per model (#8367)
+3546e93827a3ea3e97e9f5c1a90a8567830edd78	2026-11-18	有文本冲突	2	fix(relay): apply GPT-6 chat parameter rules to gpt-6.2-astra and gpt-6.2-sol (#8375)
+58f786fbfed6fe616a8eafb1d9d4cb51bbe268ec	2026-11-18	可自动合并文本	0	docs(security): document expected access to Midjourney images (#8383)
+a1d1fb0cca76d3a1a7f3a1995d09abd1e9804c73	2026-11-18	有文本冲突	1	docs(security): clarify scope for root-published site content (#8384)
+3a407cc9b064fe79a4ffac4146b2690c465dc929	2026-11-18	有文本冲突	1	fix(auth): reject API keys of deleted users with 401 (#8381)
+b2d12187a07b884eec601589992aa4a93714f30c	2026-11-20	有文本冲突	7	perf(relay): parallelize image compression with moego WebP
+329e899ebeee564907ddd9298eb0e5182197ac9e	2026-11-20	有文本冲突	7	fix: 修复图片任务插件参数覆盖并补充百炼回归测试 (#8027)
+4407b8470f4a7e286247da2b59e674639d158dec	2026-11-20	有文本冲突	3	fix(task): keep polling nonterminal tasks at full progress (#8201)
+5cc159213b0df1243acebfdb18cecb6f7879ddc4	2026-11-20	有文本冲突	2	fix(task): build text-only multipart requests from JSON (#8198)
+48f9df96ea7c68eae04a0f3687869f232f48929f	2026-11-20	有文本冲突	2	fix(task): 修复私有渠道的任务媒体下载 (#8199)
+a85f7e844d79e705d63d8a3ae38e05624861995e	2026-11-21	可自动合并文本	0	fix(relaykit): match Gemini 4 thinking levels by family prefix (#8412)
+ac1330c5c86c3dccd560068706321050de15ea16	2026-11-21	有文本冲突	2	feat(kling): map sizes to the 4:3 and 3:4 aspect ratios of kling-4.0 (#8348)
+8542c9d6490b4330fe18160930f81ae7428bc777	2026-11-21	有文本冲突	8	fix(pricing): 修复模型广场显示私有分组的问题
+185e1e51a0110b09098f466cebbdf4633cea2855	2026-11-22	有文本冲突	8	chore(deps): 升级 moego 至 v0.1.0-alpha.5 并统一正则库
+1a395c76a9c4111fe83080297b9fd0dfe6600025	2026-11-23	有文本冲突	2	fix(payment): verify partner ID on Epay RSA callbacks (#8422)
+51a1ceeaec14ede2130ade924dcc46a6316a49a5	2026-11-23	有文本冲突	2	fix(deepseek): report supported endpoint metadata (#8296)
+ede88eb1cc8383131d28b60dc86cdbe9194a84a9	2026-11-24	有文本冲突	11	feat(plugins): 支持批量更新已安装的市场插件
+cb074d31e296b53ce252d402a7063079cbf7f990	2026-11-24	有文本冲突	2	fix(pricing): 按阶梯展示价格同步中的上游表达式
+c53dcf3356744bbb50fc61cb72af05053caed2f6	2026-11-24	有文本冲突	1	fix(relaykit): report cached tokens in Gemini usageMetadata built from chat usage (#8333)
+6627f0e3f37c002564b630a73e5afb0d28a92d3b	2026-11-24	有文本冲突	2	chore(deps): bump go.opentelemetry.io/otel/trace from 1.41.0 to 1.47.0 (#8326)
+def76a60d6453525c11cbb03cae3d279a826e6f0	2026-11-26	有文本冲突	13	feat(plugins): 放宽插件响应和 JSON 克隆的大小限制
+c27abf36268001ebfcf4f478ba0f7bae1c19de22	2026-11-26	有文本冲突	23	feat(pricing): 模型广场支持推荐顺序和按用量排序
+81c1fd20efade39a5d5692c8018dfef4cfb30e1d	2026-11-26	有文本冲突	2	fix(models): 打开排序弹窗时再读取系统选项 (#8454)

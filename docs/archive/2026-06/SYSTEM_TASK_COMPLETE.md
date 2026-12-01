@@ -387,10 +387,10 @@ WHERE task_id = 'xxx' AND status = 'running';
 
 ## 📚 相关文档
 
-1. **SYSTEM_TASK_MIGRATION.md** - 系统任务框架移植报告
-2. **TASK_HANDLERS_IMPLEMENTATION.md** - 任务处理器实现报告
-3. **OLD_TASKS_CLEANUP.md** - 旧任务清理报告
-4. **SYSTEM_TASK_PROMETHEUS.md** - Prometheus 监控指标文档
+1. [系统任务框架移植报告](./SYSTEM_TASK_MIGRATION.md)
+2. [任务处理器实现报告](./TASK_HANDLERS_IMPLEMENTATION.md)
+3. [旧任务清理报告](./OLD_TASKS_CLEANUP.md)
+4. [Prometheus 监控指标文档](../../system-tasks/prometheus.md)
 
 ---
 

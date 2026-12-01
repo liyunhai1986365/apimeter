@@ -31,11 +31,11 @@
 - ✅ 自动刷新（每 10 秒）
 
 **文档**:
-- ✅ `SYSTEM_TASK_MIGRATION.md` - 框架移植报告
-- ✅ `TASK_HANDLERS_IMPLEMENTATION.md` - 处理器实现报告
-- ✅ `OLD_TASKS_CLEANUP.md` - 旧代码清理报告
-- ✅ `SYSTEM_TASK_PROMETHEUS.md` - Prometheus 监控文档
-- ✅ `SYSTEM_TASK_COMPLETE.md` - 完整实现总结
+- ✅ [SYSTEM_TASK_MIGRATION.md](./SYSTEM_TASK_MIGRATION.md) - 框架移植报告
+- ✅ [TASK_HANDLERS_IMPLEMENTATION.md](./TASK_HANDLERS_IMPLEMENTATION.md) - 处理器实现报告
+- ✅ [OLD_TASKS_CLEANUP.md](./OLD_TASKS_CLEANUP.md) - 旧代码清理报告
+- ✅ [SYSTEM_TASK_PROMETHEUS.md](../../system-tasks/prometheus.md) - Prometheus 监控文档
+- ✅ [SYSTEM_TASK_COMPLETE.md](./SYSTEM_TASK_COMPLETE.md) - 完整实现总结
 
 ## 已解决的问题
 
@@ -214,7 +214,7 @@ bun run build  # ✅ 成功
 1. 合并最新的 `quantumnous/main`，或
 2. Cherry-pick 相关提交: `git cherry-pick a68041f7 8ad83bf6 5e866446`
 
-详见 `RC14_FEATURES_TEST_GUIDE.md` 了解完整说明。
+详见 [RC14_FEATURES_TEST_GUIDE.md](./RC14_FEATURES_TEST_GUIDE.md) 了解完整说明。
 
 #### ✅ 已合并 (依赖更新)
 - date-fns 和 date-fns-tz
@@ -259,11 +259,11 @@ bun run build  # ✅ 成功
 - `web/default/src/features/system-tasks/pages/system-tasks-page.tsx`
 
 **文档**:
-- `SYSTEM_TASK_MIGRATION.md` - 框架移植报告
-- `TASK_HANDLERS_IMPLEMENTATION.md` - 处理器实现
-- `OLD_TASKS_CLEANUP.md` - 旧代码清理
-- `SYSTEM_TASK_PROMETHEUS.md` - Prometheus 监控
-- `SYSTEM_TASK_COMPLETE.md` - 完整实现总结
+- [SYSTEM_TASK_MIGRATION.md](./SYSTEM_TASK_MIGRATION.md) - 框架移植报告
+- [TASK_HANDLERS_IMPLEMENTATION.md](./TASK_HANDLERS_IMPLEMENTATION.md) - 处理器实现
+- [OLD_TASKS_CLEANUP.md](./OLD_TASKS_CLEANUP.md) - 旧代码清理
+- [SYSTEM_TASK_PROMETHEUS.md](../../system-tasks/prometheus.md) - Prometheus 监控
+- [SYSTEM_TASK_COMPLETE.md](./SYSTEM_TASK_COMPLETE.md) - 完整实现总结
 
 **修改文件**:
 - `main.go` - 注册系统任务，注释旧代码
@@ -286,7 +286,7 @@ bun run build  # ✅ 成功
 
 ### 低风险区域
 1. **Bug 修复** - 独立的小修复
-2. **文档更新** - CLAUDE.md, AGENTS.md
+2. **文档更新** - [CLAUDE.md](../../../CLAUDE.md), [AGENTS.md](../../../AGENTS.md)
 3. **配置文件** - Dockerfile, docker-compose.yml
 4. **依赖更新** - 已验证构建成功
 
@@ -383,7 +383,7 @@ git push origin codex/push-latest-20260611
 
 ### 告警规则
 
-参考 `SYSTEM_TASK_PROMETHEUS.md` 中的告警规则：
+参考 [SYSTEM_TASK_PROMETHEUS.md](../../system-tasks/prometheus.md) 中的告警规则：
 - 任务连续失败告警
 - 任务执行时间过长告警
 - 任务长时间未执行告警

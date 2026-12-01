@@ -20,6 +20,7 @@ import { useState, useEffect, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { getUserModels } from '@/lib/api'
 import { getStoredPublicServerAddress } from '@/lib/server-address'
 import { Button } from '@/components/ui/button'
@@ -94,7 +95,7 @@ export function CCSwitchDialog(props: Props) {
   const [models, setModels] = useState<Record<string, string>>({})
 
   const { data: modelsData } = useQuery({
-    queryKey: ['user-models-ccswitch'],
+    queryKey: useViewerQueryKey('user-models-ccswitch'),
     queryFn: getUserModels,
     enabled: props.open,
     staleTime: 5 * 60 * 1000,

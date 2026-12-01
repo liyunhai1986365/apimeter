@@ -3,6 +3,7 @@ package vertex
 import (
 	"bytes"
 	"fmt"
+	"github.com/tidwall/gjson"
 	"io"
 	"net/http"
 	"regexp"
@@ -88,6 +89,9 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 		return "", fmt.Errorf("failed to decode credentials: %w", err)
 	}
 	modelName := info.UpstreamModelName
+	if strings.HasPrefix(modelName, "gemini-omni-") {
+		return interactionsURL(a.baseURL, adc.ProjectID, ""), nil
+	}
 	if modelName == "" {
 		modelName = "veo-3.0-generate-001"
 	}
@@ -130,6 +134,13 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 	}
 	req := v.(relaycommon.TaskSubmitReq)
 
+	if strings.HasPrefix(info.UpstreamModelName, "gemini-omni-") {
+		seconds, err := taskcommon.VideoDuration(&req, 8, 3, 15)
+		if err != nil {
+			return nil
+		}
+		return map[string]float64{"seconds": float64(seconds)}
+	}
 	seconds := geminitask.ResolveVeoDuration(req.Metadata, req.Duration, req.Seconds)
 	resolution := geminitask.ResolveVeoResolution(req.Metadata, req.Size)
 	resRatio := geminitask.VeoResolutionRatio(info.UpstreamModelName, resolution)
@@ -148,6 +159,14 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	}
 	req := v.(relaycommon.TaskSubmitReq)
 
+	if strings.HasPrefix(info.UpstreamModelName, "gemini-omni-") {
+		body, err := omniRequest(c, info, &req)
+		if err != nil {
+			return nil, err
+		}
+		data, err := common.Marshal(body)
+		return bytes.NewReader(data), err
+	}
 	instance := geminitask.VeoInstance{Prompt: req.Prompt}
 	if img := geminitask.ExtractMultipartImage(c, info); img != nil {
 		instance.Image = img
@@ -203,6 +222,13 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	if err := common.Unmarshal(responseBody, &s); err != nil {
 		return "", nil, service.TaskErrorWrapper(err, "unmarshal_response_failed", http.StatusInternalServerError)
 	}
+	if strings.HasPrefix(info.UpstreamModelName, "gemini-omni-") {
+		id := gjson.GetBytes(responseBody, "id").String()
+		if id == "" {
+			return "", nil, service.TaskErrorWrapper(fmt.Errorf("missing interaction id"), "invalid_response", http.StatusBadGateway)
+		}
+		s.Name = "interaction:" + id
+	}
 	if strings.TrimSpace(s.Name) == "" {
 		return "", nil, service.TaskErrorWrapper(fmt.Errorf("missing operation name"), "invalid_response", http.StatusInternalServerError)
 	}
@@ -219,6 +245,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 func (a *TaskAdaptor) GetModelList() []string {
 	return []string{
 		"veo-3.0-generate-001",
+		"gemini-omni-flash-preview", "gemini-omni-1.1-flash-preview", "gemini-omni-1.2-flash",
 		"veo-3.0-fast-generate-001",
 		"veo-3.1-generate-preview",
 		"veo-3.1-fast-generate-preview",
@@ -252,15 +279,6 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	if err != nil {
 		return nil, fmt.Errorf("decode task_id failed: %w", err)
 	}
-	url, err := buildFetchOperationURL(baseUrl, upstreamName)
-	if err != nil {
-		return nil, err
-	}
-	payload := fetchOperationPayload{OperationName: upstreamName}
-	data, err := common.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
 	adc := &vertexcore.Credentials{}
 	if err := common.Unmarshal([]byte(key), adc); err != nil {
 		return nil, fmt.Errorf("failed to decode credentials: %w", err)
@@ -269,7 +287,20 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	if err != nil {
 		return nil, fmt.Errorf("failed to acquire access token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+	var req *http.Request
+	if id, ok := strings.CutPrefix(upstreamName, "interaction:"); ok {
+		req, err = http.NewRequest(http.MethodGet, interactionsURL(baseUrl, adc.ProjectID, id), nil)
+	} else {
+		endpoint, buildErr := buildFetchOperationURL(baseUrl, upstreamName)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		data, marshalErr := common.Marshal(fetchOperationPayload{OperationName: upstreamName})
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		req, err = http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(data))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +316,10 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 }
 
 func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, error) {
+	raw := gjson.ParseBytes(respBody)
+	if raw.Get("object").String() == "interaction" || raw.Get("steps").IsArray() || (raw.Get("id").Exists() && raw.Get("status").Exists()) {
+		return omniResult(raw)
+	}
 	var op operationResponse
 	if err := common.Unmarshal(respBody, &op); err != nil {
 		return nil, fmt.Errorf("unmarshal operation response failed: %w", err)
@@ -354,6 +389,9 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 	// task.TaskID is now a public task_xxxx ID, no longer a base64-encoded upstream name.
 	upstreamTaskID := task.GetUpstreamTaskID()
 	upstreamName, err := taskcommon.DecodeLocalTaskID(upstreamTaskID)
+	if strings.HasPrefix(upstreamName, "interaction:") {
+		return common.Marshal(task.ToOpenAIVideo())
+	}
 	if err != nil {
 		upstreamName = ""
 	}

@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useCallback, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import {
   ArrowUpDownIcon,
   GridViewIcon,
@@ -154,7 +155,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
     isLoading: isLoadingUserGroups,
     isError: didUserGroupsFail,
   } = useQuery({
-    queryKey: ['pricing', 'user-groups'],
+    queryKey: useViewerQueryKey('pricing', 'user-groups'),
     queryFn: getPricingUserGroups,
     enabled: isAdmin,
     staleTime: 5 * 60 * 1000,

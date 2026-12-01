@@ -1,11 +1,13 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/service"
@@ -15,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string]string) []model.Pricing {
@@ -27,18 +30,36 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 
 	filtered := make([]model.Pricing, 0, len(pricing))
 	for _, item := range pricing {
-		if common.StringsContains(item.EnableGroup, "all") {
-			filtered = append(filtered, item)
-			continue
-		}
+		// The cached slice is shared across visitors.
+		groups := make([]string, 0, len(item.EnableGroup))
 		for _, group := range item.EnableGroup {
-			if _, ok := usableGroup[group]; ok {
-				filtered = append(filtered, item)
-				break
+			if _, ok := usableGroup[group]; ok || group == "all" {
+				groups = append(groups, group)
 			}
+		}
+		if len(groups) > 0 {
+			item.EnableGroup = groups
+			filtered = append(filtered, item)
 		}
 	}
 	return filtered
+}
+
+func visiblePricingGroupDisplay(config setting.GroupDisplayConfig, visible map[string]string) setting.GroupDisplayConfig {
+	display := setting.GroupDisplayConfig{Groups: []setting.GroupDisplayGroup{}, Categories: []setting.GroupDisplayCategory{}}
+	categories := make(map[string]bool)
+	for _, group := range config.Groups {
+		if _, ok := visible[group.Group]; ok {
+			display.Groups = append(display.Groups, group)
+			categories[group.CategoryID] = true
+		}
+	}
+	for _, category := range config.Categories {
+		if categories[category.ID] {
+			display.Categories = append(display.Categories, category)
+		}
+	}
+	return display
 }
 
 type pricingGroupRatioResolver func(modelName, group string) float64
@@ -78,6 +99,27 @@ func GetPricing(c *gin.Context) {
 	getPricingForUserGroup(c, "", false)
 }
 
+// Only an active agent membership may add groups to the site's public view.
+func agentPricingViewer(c *gin.Context, agent *types.AgentContext) (group string, memberID int, err error) {
+	id := c.GetInt("id")
+	if id == 0 || agent.AgentID == 0 {
+		return "", 0, nil
+	}
+	group, err = agentservice.GetUserGroup(agent, id, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", 0, nil
+		}
+		return "", 0, err
+	}
+	return group, id, nil
+}
+
+func pricingVisibilityError(c *gin.Context, err error) {
+	common.SysError("pricing group lookup failed: " + err.Error())
+	c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": common.TranslateMessage(c, i18n.MsgDatabaseError)})
+}
+
 func GetPricingQuotation(c *gin.Context) {
 	userGroup := strings.TrimSpace(c.Query("user_group"))
 	if userGroup == "" {
@@ -99,35 +141,17 @@ func GetPricingQuotation(c *gin.Context) {
 }
 
 func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasRequestedUserGroup bool) {
-	pricing := model.GetPricing()
-	userId, exists := c.Get("id")
-	usableGroup := map[string]string{}
-	groupRatio := map[string]float64{}
-	for s, f := range ratio_setting.GetGroupRatioCopy() {
-		groupRatio[s] = f
-	}
-	var group string
+	group := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	if hasRequestedUserGroup {
 		group = requestedUserGroup
-	} else if exists {
-		user, err := model.GetUserCache(userId.(int))
-		if err == nil {
-			group = user.Group
-		}
 	}
-	for g := range groupRatio {
-		ratio, ok := ratio_setting.GetGroupGroupRatio(group, g)
-		if ok {
-			groupRatio[g] = ratio
-		}
-	}
-	groupRatio = applyAgentGroupRatios(c, groupRatio)
-
-	usableGroup = service.GetUserUsableGroups(group)
 	if agentCtx, ok := common.GetContextKeyType[*types.AgentContext](c, constant.ContextKeyAgentContext); ok && agentCtx != nil {
-		if userID, hasUserID := c.Get("id"); hasUserID && !hasRequestedUserGroup {
-			if agentUserGroup, err := agentservice.GetUserGroup(agentCtx, userID.(int), group); err == nil {
-				group = agentUserGroup
+		if !hasRequestedUserGroup {
+			var err error
+			group, _, err = agentPricingViewer(c, agentCtx)
+			if err != nil {
+				pricingVisibilityError(c, err)
+				return
 			}
 		}
 		agentUsableGroup := map[string]string{}
@@ -139,6 +163,7 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 		for _, displayGroup := range groupDisplay.Groups {
 			displayBySystemGroup[displayGroup.Group] = displayGroup
 		}
+		groupDisplay.Groups = nil
 		for _, agentGroup := range visibleGroups {
 			desc := strings.TrimSpace(agentGroup.Description)
 			if desc == "" {
@@ -147,7 +172,7 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 			agentUsableGroup[agentGroup.GroupName] = desc
 			agentGroupRatio[agentGroup.GroupName] = agentGroup.EffectiveRatio
 			agentSystemGroups[agentGroup.SystemGroupName] = struct{}{}
-			if displayGroup, ok := displayBySystemGroup[agentGroup.SystemGroupName]; ok && agentGroup.GroupName != agentGroup.SystemGroupName {
+			if displayGroup, ok := displayBySystemGroup[agentGroup.SystemGroupName]; ok {
 				displayGroup.Group = agentGroup.GroupName
 				groupDisplay.Groups = append(groupDisplay.Groups, displayGroup)
 			}
@@ -156,7 +181,7 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 		for systemGroup := range agentSystemGroups {
 			systemUsableGroup[systemGroup] = setting.GetUsableGroupDescription(systemGroup)
 		}
-		pricing = filterPricingByUsableGroups(pricing, systemUsableGroup)
+		pricing := filterPricingByUsableGroups(model.GetPricing(), systemUsableGroup)
 		for i := range pricing {
 			if common.StringsContains(pricing[i].EnableGroup, "all") {
 				keys := make([]string, 0, len(agentUsableGroup))
@@ -199,18 +224,21 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 			"group_model_ratio":  groupModelRatio,
 			"group_perf":         getPricingGroupPerformance(agentUsableGroup),
 			"usable_group":       agentUsableGroup,
-			"group_display":      groupDisplay,
+			"group_display":      visiblePricingGroupDisplay(groupDisplay, agentUsableGroup),
 			"supported_endpoint": model.GetSupportedEndpointMap(),
 			"auto_groups":        []string{},
 			"pricing_version":    "a42d372ccf0b5dd13ecf71203521f9d2",
 		})
 		return
 	}
-	pricing = filterPricingByUsableGroups(pricing, usableGroup)
-	// check groupRatio contains usableGroup
-	for group := range ratio_setting.GetGroupRatioCopy() {
-		if _, ok := usableGroup[group]; !ok {
-			delete(groupRatio, group)
+	usableGroup := service.GetUserUsableGroups(group)
+	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
+	groupRatio := ratio_setting.GetGroupRatioCopy()
+	for name := range groupRatio {
+		if _, ok := usableGroup[name]; !ok {
+			delete(groupRatio, name)
+		} else if ratio, ok := ratio_setting.GetGroupGroupRatio(group, name); ok {
+			groupRatio[name] = ratio
 		}
 	}
 	groupModelRatio := buildPricingGroupModelRatios(pricing, groupRatio, func(modelName, usingGroup string) float64 {
@@ -226,7 +254,7 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 		"group_model_ratio":  groupModelRatio,
 		"group_perf":         getPricingGroupPerformance(usableGroup),
 		"usable_group":       usableGroup,
-		"group_display":      setting.GetGroupDisplayConfig(),
+		"group_display":      visiblePricingGroupDisplay(setting.GetGroupDisplayConfig(), usableGroup),
 		"supported_endpoint": model.GetSupportedEndpointMap(),
 		"auto_groups":        service.GetUserAutoGroup(group),
 		"pricing_version":    "a42d372ccf0b5dd13ecf71203521f9d2",

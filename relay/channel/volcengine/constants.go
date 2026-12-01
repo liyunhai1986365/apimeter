@@ -13,6 +13,8 @@ var ModelList = []string{
 	"doubao-seedream-4-5-251128",
 	"seedream-4-5-251128",
 	"doubao-seedream-5-0-pro-260628",
+	"doubao-seedream-5-0-flash-260915",
+	"doubao-seedream-5-5-261028",
 	"doubao-seedream-5-0-260128",
 	"doubao-seedream-5-0-lite-260128",
 	"doubao-seedance-1-0-pro-250528",

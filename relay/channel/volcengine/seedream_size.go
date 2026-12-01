@@ -50,7 +50,7 @@ func seedreamSizeFromAspectRatio(model, aspectRatio, resolution string) string {
 	// its lite alias use the Lite table (2K/3K/4K).
 	var table map[string]map[string]string
 	switch {
-	case strings.Contains(model, "seedream-5-0-pro"):
+	case strings.Contains(model, "seedream-5-0-pro"), strings.Contains(model, "seedream-5-0-flash"), strings.Contains(model, "seedream-5-5"):
 		table = seedream5ProSizes
 	case strings.Contains(model, "seedream-5-0"):
 		table = seedream5LiteSizes
@@ -65,8 +65,9 @@ func seedreamSizeFromAspectRatio(model, aspectRatio, resolution string) string {
 }
 
 var seedream5ProSizes = map[string]map[string]string{
-	"1K": {"1:1": "1024x1024", "4:3": "1152x864", "3:4": "864x1152", "16:9": "1424x800", "9:16": "800x1424", "3:2": "1248x832", "2:3": "832x1248", "21:9": "1568x672"},
-	"2K": {"1:1": "2048x2048", "4:3": "2368x1776", "3:4": "1776x2368", "16:9": "2816x1584", "9:16": "1584x2816", "3:2": "2496x1664", "2:3": "1664x2496", "21:9": "3136x1344"},
+	"1.5K": {"1:1": "1536x1536", "4:3": "1792x1344", "3:4": "1344x1792", "16:9": "2048x1152", "9:16": "1152x2048", "3:2": "1872x1248", "2:3": "1248x1872", "21:9": "2352x1008"},
+	"1K":   {"1:1": "1024x1024", "4:3": "1152x864", "3:4": "864x1152", "16:9": "1424x800", "9:16": "800x1424", "3:2": "1248x832", "2:3": "832x1248", "21:9": "1568x672"},
+	"2K":   {"1:1": "2048x2048", "4:3": "2368x1776", "3:4": "1776x2368", "16:9": "2816x1584", "9:16": "1584x2816", "3:2": "2496x1664", "2:3": "1664x2496", "21:9": "3136x1344"},
 }
 
 var seedream5LiteSizes = map[string]map[string]string{

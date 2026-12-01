@@ -322,11 +322,20 @@ func RecalculateTaskQuotaByTieredExpr(ctx context.Context, task *model.Task, tas
 		prompt = max(0, total-completion)
 	}
 	if total <= 0 {
-		return false
+		if len(taskResult.BillingResponse) == 0 {
+			return false
+		}
+		used := billingexpr.UsedVars(snap.ExprString)
+		if used == nil || !used["response"] || billingexpr.UsesTokenVariables(used) {
+			return false
+		}
 	}
 	requestInput := billingexpr.RequestInput{}
 	if bc.BillingRequestInput != nil {
 		requestInput = *bc.BillingRequestInput
+	}
+	if len(taskResult.BillingResponse) > 0 {
+		requestInput.ResponseBody = taskResult.BillingResponse
 	}
 	result, err := billingexpr.ComputeTieredQuotaWithRequest(snap, billingexpr.TokenParams{
 		P: float64(prompt), C: float64(completion), Len: float64(prompt),

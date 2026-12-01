@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { Ban } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -55,7 +56,7 @@ function useGroupDiscountMetadata(): {
   models: ReturnType<typeof hydratePricingModels>
 } {
   const { data } = useQuery({
-    queryKey: ['user-self-groups'],
+    queryKey: useViewerQueryKey('user-self-groups'),
     queryFn: getUserGroups,
     staleTime: 5 * 60 * 1000,
     select: (res) => {
@@ -75,7 +76,7 @@ function useGroupDiscountMetadata(): {
   })
 
   const { data: models = [] } = useQuery({
-    queryKey: ['pricing'],
+    queryKey: useViewerQueryKey('pricing'),
     queryFn: getPricing,
     staleTime: 5 * 60 * 1000,
     select: hydratePricingModels,

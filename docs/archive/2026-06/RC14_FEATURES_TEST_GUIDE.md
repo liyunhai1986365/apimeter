@@ -184,7 +184,7 @@ GET /api/dashboard/flow
 ### 中期
 
 1. ⏸️ 计划完整合并 `quantumnous/main`
-2. ⏸️ 更新 `MERGE_STATUS.md`
+2. ⏸️ 更新 [MERGE_STATUS.md](./MERGE_STATUS.md)
 3. ⏸️ 更新测试清单
 
 ### 长期
@@ -195,7 +195,7 @@ GET /api/dashboard/flow
 
 ## 更新 MERGE_STATUS.md
 
-需要在 `MERGE_STATUS.md` 中澄清：
+需要在 [MERGE_STATUS.md](./MERGE_STATUS.md) 中澄清：
 
 ```markdown
 ### v1.0.0-rc.14 功能

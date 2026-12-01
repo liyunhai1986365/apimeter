@@ -1,0 +1,1897 @@
+{
+  "date": "2026-11-30",
+  "base_commit": "1dfa1ba7f",
+  "working_tree_build": true,
+  "upstream_models": [
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1017",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "kimi-k3"
+  ],
+  "quota_delta_order": [
+    "user balance debit",
+    "user used increase",
+    "key balance debit",
+    "key used increase"
+  ],
+  "live": {
+    "checks": [
+      {
+        "check": "multi-group model list",
+        "ok": true,
+        "models": [
+          "deepseek-v4.1-flash",
+          "deepseek-v4.1-flash-1017",
+          "e2e-error-log",
+          "glm-5.3",
+          "glm-5.3-flash",
+          "kimi-k3"
+        ]
+      },
+      {
+        "check": "invalid expression refused",
+        "ok": true
+      },
+      {
+        "check": "openai cache TTL preview",
+        "ok": true,
+        "actual": 135,
+        "expected": 135
+      },
+      {
+        "check": "anthropic cache TTL preview",
+        "ok": true,
+        "actual": 170,
+        "expected": 170
+      },
+      {
+        "check": "invalid local key",
+        "ok": true
+      }
+    ],
+    "calls": [
+      {
+        "name": "missing price",
+        "model": "e2e-price-recovery",
+        "mode": "no-price",
+        "status": 400,
+        "request_id": "202611300244097202357828268d9d6oCLLw1bs",
+        "code": "model_price_error",
+        "message": "模型 e2e-price-recovery 的价格尚未由管理员配置，暂时无法使用，请联系站点管理员开启该模型；Model e2e-price-recovery has not been priced by the administrator yet. Please contact the site administrator to enable this model. (request id: 2",
+        "expected": 0,
+        "deltas": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "consume": [],
+        "log_groups": [],
+        "error_log": 1,
+        "self_log_types": [
+          5
+        ],
+        "admin_log_types": [
+          5
+        ],
+        "ok": true
+      },
+      {
+        "name": "same model after configuring price",
+        "model": "e2e-price-recovery",
+        "mode": "ratio",
+        "status": 200,
+        "request_id": "202611300244097267462548268d9d6zjsjNcYY",
+        "prompt": 35,
+        "completion": 15,
+        "cached": 0,
+        "completion_valid": true,
+        "expected": 160,
+        "deltas": [
+          160,
+          160,
+          160,
+          160
+        ],
+        "consume": [
+          160
+        ],
+        "log_groups": [
+          "default"
+        ],
+        "error_log": 0,
+        "self_log_types": [
+          2
+        ],
+        "admin_log_types": [
+          2
+        ],
+        "ok": true
+      },
+      {
+        "name": "shared model first group",
+        "model": "deepseek-v4.1-flash",
+        "mode": "ratio",
+        "status": 200,
+        "request_id": "202611300244131117291538268d9d6lGdWy0R4",
+        "prompt": 35,
+        "completion": 19,
+        "cached": 0,
+        "completion_valid": true,
+        "expected": 184,
+        "deltas": [
+          184,
+          184,
+          184,
+          184
+        ],
+        "consume": [
+          184
+        ],
+        "log_groups": [
+          "default"
+        ],
+        "error_log": 0,
+        "self_log_types": [
+          2
+        ],
+        "admin_log_types": [
+          2
+        ],
+        "ok": true
+      },
+      {
+        "name": "second group streaming",
+        "model": "deepseek-v4.1-flash-1017",
+        "mode": "ratio",
+        "status": 200,
+        "request_id": "202611300244148428427598268d9d6PmeW7qN3",
+        "prompt": 35,
+        "completion": 11,
+        "cached": 0,
+        "completion_valid": true,
+        "expected": 272,
+        "deltas": [
+          272,
+          272,
+          272,
+          272
+        ],
+        "consume": [
+          272
+        ],
+        "log_groups": [
+          "second"
+        ],
+        "error_log": 0,
+        "self_log_types": [
+          2
+        ],
+        "admin_log_types": [
+          2
+        ],
+        "ok": true
+      },
+      {
+        "name": "per request",
+        "model": "glm-5.3",
+        "mode": "fixed",
+        "status": 200,
+        "request_id": "202611300244164757735958268d9d64UjrQr2Q",
+        "prompt": 17,
+        "completion": 37,
+        "cached": 0,
+        "completion_valid": true,
+        "expected": 1000,
+        "deltas": [
+          1000,
+          1000,
+          1000,
+          1000
+        ],
+        "consume": [
+          1000
+        ],
+        "log_groups": [
+          "default"
+        ],
+        "error_log": 0,
+        "self_log_types": [
+          2
+        ],
+        "admin_log_types": [
+          2
+        ],
+        "ok": true
+      },
+      {
+        "name": "short expression",
+        "model": "glm-5.3-flash",
+        "mode": "expr",
+        "status": 200,
+        "request_id": "202611300244178340859198268d9d6SH4wr6Iq",
+        "prompt": 17,
+        "completion": 48,
+        "cached": 0,
+        "completion_valid": true,
+        "expected": 322,
+        "deltas": [
+          322,
+          322,
+          322,
+          322
+        ],
+        "consume": [
+          322
+        ],
+        "log_groups": [
+          "second"
+        ],
+        "error_log": 0,
+        "self_log_types": [
+          2
+        ],
+        "admin_log_types": [
+          2
+        ],
+        "ok": true,
+        "tier": "short",
+        "rule_matches": [
+          false
+        ]
+      },
+      {
+        "name": "long expression + request multiplier",
+        "model": "glm-5.3-flash",
+        "mode": "expr",
+        "status": 200,
+        "request_id": "202611300244241329607708268d9d6BY8gQvId",
+        "prompt": 137,
+        "completion": 48,
+        "cached": 0,
+        "completion_valid": true,
+        "expected": 2056,
+        "deltas": [
+          2056,
+          2056,
+          2056,
+          2056
+        ],
+        "consume": [
+          2056
+        ],
+        "log_groups": [
+          "second"
+        ],
+        "error_log": 0,
+        "self_log_types": [
+          2
+        ],
+        "admin_log_types": [
+          2
+        ],
+        "ok": true,
+        "tier": "long",
+        "rule_matches": [
+          true
+        ]
+      },
+      {
+        "name": "explicit free",
+        "model": "kimi-k3",
+        "mode": "free",
+        "status": 200,
+        "request_id": "202611300244278021108868268d9d6WfJIKE5t",
+        "prompt": 90,
+        "completion": 48,
+        "cached": 0,
+        "completion_valid": true,
+        "expected": 0,
+        "deltas": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "consume": [
+          0
+        ],
+        "log_groups": [
+          "second"
+        ],
+        "error_log": 0,
+        "self_log_types": [
+          2
+        ],
+        "admin_log_types": [
+          2
+        ],
+        "ok": true
+      },
+      {
+        "name": "upstream error",
+        "model": "e2e-error-log",
+        "mode": "bad-upstream",
+        "status": 503,
+        "request_id": "202611300244309397964348268d9d6RC7TBQGf",
+        "code": "model_not_found",
+        "message": "分组 ch_国模_zqcdn 下模型 apimeter-e2e-unlisted-model 无可用渠道（distributor） (request id: 202611300243594226599798268d9d6icxXphV4)",
+        "expected": 0,
+        "deltas": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "consume": [],
+        "log_groups": [],
+        "error_log": 1,
+        "self_log_types": [
+          5
+        ],
+        "admin_log_types": [
+          5
+        ],
+        "ok": true
+      }
+    ]
+  },
+  "redis_restart": {
+    "list_restored": true,
+    "unchanged_balance_before_relay": true,
+    "ordered": [
+      "default",
+      "second"
+    ],
+    "request_id": "202611300249015749187208268d9d6TKHjmsMc",
+    "content_present": true,
+    "finish_reason": "stop",
+    "status": 200,
+    "expected": 304,
+    "ledger": [
+      [
+        304,
+        "second"
+      ]
+    ],
+    "deltas": [
+      304,
+      304,
+      304,
+      304
+    ],
+    "redis_matches_sql": true,
+    "prompt": 37,
+    "completion": 13,
+    "ok": true
+  },
+  "controlled_cases": [
+    {
+      "name": "baseline/chat/mock-chat/openai/json",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/mock-chat/openai/stream",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-sonnet-4-5/openai/json",
+      "expected_quota": 230,
+      "formula": "round((100 + 20 × 5 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 230,
+        "mysql_user_used_delta": 230,
+        "mysql_token_debit": 230,
+        "mysql_token_used_delta": 230,
+        "ledger_net": 230
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-sonnet-4-5/openai/stream",
+      "expected_quota": 230,
+      "formula": "round((100 + 20 × 5 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 230,
+        "mysql_user_used_delta": 230,
+        "mysql_token_debit": 230,
+        "mysql_token_used_delta": 230,
+        "ledger_net": 230
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-opus-5-5/openai/json",
+      "expected_quota": 150,
+      "formula": "round((100 + 20 × 1 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 150,
+        "mysql_user_used_delta": 150,
+        "mysql_token_debit": 150,
+        "mysql_token_used_delta": 150,
+        "ledger_net": 150
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-opus-5-5/openai/stream",
+      "expected_quota": 150,
+      "formula": "round((100 + 20 × 1 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 150,
+        "mysql_user_used_delta": 150,
+        "mysql_token_debit": 150,
+        "mysql_token_used_delta": 150,
+        "ledger_net": 150
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/gemini-2.5-flash/openai/json",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/gemini-2.5-flash/openai/stream",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-sonnet-4-5/native/json",
+      "expected_quota": 230,
+      "formula": "round((100 + 20 × 5 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 230,
+        "mysql_user_used_delta": 230,
+        "mysql_token_debit": 230,
+        "mysql_token_used_delta": 230,
+        "ledger_net": 230
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/claude-sonnet-4-5/native/stream",
+      "expected_quota": 230,
+      "formula": "round((100 + 20 × 5 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 230,
+        "mysql_user_used_delta": 230,
+        "mysql_token_debit": 230,
+        "mysql_token_used_delta": 230,
+        "ledger_net": 230
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/gemini-2.5-flash/native/json",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/chat/gemini-2.5-flash/native/stream",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/sync/n=1",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/sync/n=3",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/image-alias/sync/n=1",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/image-alias/sync/n=3",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/edit/n=1",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/async/n=1",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/async/n=1/repeat",
+      "expected_quota": 0,
+      "formula": "completed task queried 20 times: 0",
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "expected_log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/image/gpt-image-2/async/n=3",
+      "expected_quota": 120,
+      "formula": "round((100 + 20 × 1) × 1 × 1)",
+      "actual": {
+        "mysql_user_debit": 120,
+        "mysql_user_used_delta": 120,
+        "mysql_token_debit": 120,
+        "mysql_token_used_delta": 120,
+        "ledger_net": 120
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/video/success",
+      "expected_quota": 500,
+      "formula": "truncate(.001 × 500000 × 1)",
+      "actual": {
+        "mysql_user_debit": 500,
+        "mysql_user_used_delta": 500,
+        "mysql_token_debit": 500,
+        "mysql_token_used_delta": 500,
+        "ledger_net": 500
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/video/success/repeat",
+      "expected_quota": 0,
+      "formula": "completed task queried 20 times: 0",
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "expected_log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/concurrent/mock-chat",
+      "expected_quota": 12000,
+      "formula": "100 × (round((100 + 20 × 1) × 1 × 1))",
+      "actual": {
+        "mysql_user_debit": 12000,
+        "mysql_user_used_delta": 12000,
+        "mysql_token_debit": 12000,
+        "mysql_token_used_delta": 12000,
+        "ledger_net": 12000
+      },
+      "redis_matches_mysql": true,
+      "log_count": 100,
+      "expected_log_count": 100,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/concurrent/claude-sonnet-4-5",
+      "expected_quota": 11500,
+      "formula": "50 × (round((100 + 20 × 5 + 5 × 1 + 3 × 1.25 + 7 × 3.1) × 1 × 1))",
+      "actual": {
+        "mysql_user_debit": 11500,
+        "mysql_user_used_delta": 11500,
+        "mysql_token_debit": 11500,
+        "mysql_token_used_delta": 11500,
+        "ledger_net": 11500
+      },
+      "redis_matches_mysql": true,
+      "log_count": 50,
+      "expected_log_count": 50,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/concurrent/gemini-2.5-flash",
+      "expected_quota": 6000,
+      "formula": "50 × (round((100 + 20 × 1) × 1 × 1))",
+      "actual": {
+        "mysql_user_debit": 6000,
+        "mysql_user_used_delta": 6000,
+        "mysql_token_debit": 6000,
+        "mysql_token_used_delta": 6000,
+        "ledger_net": 6000
+      },
+      "redis_matches_mysql": true,
+      "log_count": 50,
+      "expected_log_count": 50,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/concurrent/gpt-image-2",
+      "expected_quota": 2400,
+      "formula": "20 × (round((100 + 20 × 1) × 1 × 1))",
+      "actual": {
+        "mysql_user_debit": 2400,
+        "mysql_user_used_delta": 2400,
+        "mysql_token_debit": 2400,
+        "mysql_token_used_delta": 2400,
+        "ledger_net": 2400
+      },
+      "redis_matches_mysql": true,
+      "log_count": 20,
+      "expected_log_count": 20,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "baseline/concurrent/video",
+      "expected_quota": 5000,
+      "formula": "10 × (truncate(.001 × 500000 × 1))",
+      "actual": {
+        "mysql_user_debit": 5000,
+        "mysql_user_used_delta": 5000,
+        "mysql_token_debit": 5000,
+        "mysql_token_used_delta": 5000,
+        "ledger_net": 5000
+      },
+      "redis_matches_mysql": true,
+      "log_count": 10,
+      "expected_log_count": 10,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/mock-chat/openai/json",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/mock-chat/openai/stream",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-sonnet-4-5/openai/json",
+      "expected_quota": 227,
+      "formula": "round((100 + 20 × 5 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 227,
+        "mysql_user_used_delta": 227,
+        "mysql_token_debit": 227,
+        "mysql_token_used_delta": 227,
+        "ledger_net": 227
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-sonnet-4-5/openai/stream",
+      "expected_quota": 227,
+      "formula": "round((100 + 20 × 5 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 227,
+        "mysql_user_used_delta": 227,
+        "mysql_token_debit": 227,
+        "mysql_token_used_delta": 227,
+        "ledger_net": 227
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-opus-5-5/openai/json",
+      "expected_quota": 167,
+      "formula": "round((100 + 20 × 2.3 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 167,
+        "mysql_user_used_delta": 167,
+        "mysql_token_debit": 167,
+        "mysql_token_used_delta": 167,
+        "ledger_net": 167
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-opus-5-5/openai/stream",
+      "expected_quota": 167,
+      "formula": "round((100 + 20 × 2.3 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 167,
+        "mysql_user_used_delta": 167,
+        "mysql_token_debit": 167,
+        "mysql_token_used_delta": 167,
+        "ledger_net": 167
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/gemini-2.5-flash/openai/json",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/gemini-2.5-flash/openai/stream",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-sonnet-4-5/native/json",
+      "expected_quota": 227,
+      "formula": "round((100 + 20 × 5 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 227,
+        "mysql_user_used_delta": 227,
+        "mysql_token_debit": 227,
+        "mysql_token_used_delta": 227,
+        "ledger_net": 227
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/claude-sonnet-4-5/native/stream",
+      "expected_quota": 227,
+      "formula": "round((100 + 20 × 5 + 5 × .2 + 3 × 1.4 + 7 × 0) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 227,
+        "mysql_user_used_delta": 227,
+        "mysql_token_debit": 227,
+        "mysql_token_used_delta": 227,
+        "ledger_net": 227
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/gemini-2.5-flash/native/json",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/chat/gemini-2.5-flash/native/stream",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/gpt-image-2/sync/n=1",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/gpt-image-2/sync/n=3",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/image-alias/sync/n=1",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/image-alias/sync/n=3",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/gpt-image-2/edit/n=1",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/gpt-image-2/async/n=1",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/image/gpt-image-2/async/n=3",
+      "expected_quota": 161,
+      "formula": "round((100 + 20 × 2.3) × 1.7 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 161,
+        "mysql_user_used_delta": 161,
+        "mysql_token_debit": 161,
+        "mysql_token_used_delta": 161,
+        "ledger_net": 161
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/video/success",
+      "expected_quota": 552,
+      "formula": "truncate(.0017 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 552,
+        "mysql_user_used_delta": 552,
+        "mysql_token_debit": 552,
+        "mysql_token_used_delta": 552,
+        "ledger_net": 552
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "fractional/video/success/repeat",
+      "expected_quota": 0,
+      "formula": "completed task queried 20 times: 0",
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "expected_log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/gpt-image-2/sync/n=1",
+      "expected_quota": 878,
+      "formula": "round(.0027 × 500000 × 0.65 × 1)",
+      "actual": {
+        "mysql_user_debit": 878,
+        "mysql_user_used_delta": 878,
+        "mysql_token_debit": 878,
+        "mysql_token_used_delta": 878,
+        "ledger_net": 878
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/gpt-image-2/sync/n=3",
+      "expected_quota": 2633,
+      "formula": "round(.0027 × 500000 × 0.65 × 3)",
+      "actual": {
+        "mysql_user_debit": 2633,
+        "mysql_user_used_delta": 2633,
+        "mysql_token_debit": 2633,
+        "mysql_token_used_delta": 2633,
+        "ledger_net": 2633
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/image-alias/sync/n=1",
+      "expected_quota": 878,
+      "formula": "round(.0027 × 500000 × 0.65 × 1)",
+      "actual": {
+        "mysql_user_debit": 878,
+        "mysql_user_used_delta": 878,
+        "mysql_token_debit": 878,
+        "mysql_token_used_delta": 878,
+        "ledger_net": 878
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/image-alias/sync/n=3",
+      "expected_quota": 2633,
+      "formula": "round(.0027 × 500000 × 0.65 × 3)",
+      "actual": {
+        "mysql_user_debit": 2633,
+        "mysql_user_used_delta": 2633,
+        "mysql_token_debit": 2633,
+        "mysql_token_used_delta": 2633,
+        "ledger_net": 2633
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/gpt-image-2/edit/n=1",
+      "expected_quota": 878,
+      "formula": "round(.0027 × 500000 × 0.65 × 1)",
+      "actual": {
+        "mysql_user_debit": 878,
+        "mysql_user_used_delta": 878,
+        "mysql_token_debit": 878,
+        "mysql_token_used_delta": 878,
+        "ledger_net": 878
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/gpt-image-2/async/n=1",
+      "expected_quota": 878,
+      "formula": "round(.0027 × 500000 × 0.65 × 1)",
+      "actual": {
+        "mysql_user_debit": 878,
+        "mysql_user_used_delta": 878,
+        "mysql_token_debit": 878,
+        "mysql_token_used_delta": 878,
+        "ledger_net": 878
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/image/gpt-image-2/async/n=3",
+      "expected_quota": 2633,
+      "formula": "round(.0027 × 500000 × 0.65 × 3)",
+      "actual": {
+        "mysql_user_debit": 2633,
+        "mysql_user_used_delta": 2633,
+        "mysql_token_debit": 2633,
+        "mysql_token_used_delta": 2633,
+        "ledger_net": 2633
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/video/success",
+      "expected_quota": 552,
+      "formula": "truncate(.0017 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 552,
+        "mysql_user_used_delta": 552,
+        "mysql_token_debit": 552,
+        "mysql_token_used_delta": 552,
+        "ledger_net": 552
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "per_call/video/success/repeat",
+      "expected_quota": 0,
+      "formula": "completed task queried 20 times: 0",
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "expected_log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/json",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-sonnet-4-5/openai/json",
+      "expected_quota": 139,
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-sonnet-4-5/openai/stream",
+      "expected_quota": 139,
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-opus-5-5/openai/json",
+      "expected_quota": 139,
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-opus-5-5/openai/stream",
+      "expected_quota": 139,
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/gemini-2.5-flash/openai/json",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/gemini-2.5-flash/openai/stream",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-sonnet-4-5/native/json",
+      "expected_quota": 139,
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/claude-sonnet-4-5/native/stream",
+      "expected_quota": 139,
+      "formula": "round((100 × 2 + 20 × 8 + 5 × 0.4 + 3 × 3 + 7 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 139,
+        "mysql_user_used_delta": 139,
+        "mysql_token_debit": 139,
+        "mysql_token_used_delta": 139,
+        "ledger_net": 139
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/gemini-2.5-flash/native/json",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/gemini-2.5-flash/native/stream",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/gpt-image-2/sync/n=1",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/gpt-image-2/sync/n=3",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/image-alias/sync/n=1",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/image-alias/sync/n=3",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/gpt-image-2/edit/n=1",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/gpt-image-2/async/n=1",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/image/gpt-image-2/async/n=3",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/video/success",
+      "expected_quota": 260,
+      "formula": "round((0 × 2 + 100 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 260,
+        "mysql_user_used_delta": 260,
+        "mysql_token_debit": 260,
+        "mysql_token_used_delta": 260,
+        "ledger_net": 260
+      },
+      "redis_matches_mysql": true,
+      "log_count": 2,
+      "expected_log_count": null,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/video/success/repeat",
+      "expected_quota": 0,
+      "formula": "completed task queried 20 times: 0",
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "expected_log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream/usage_before_stop",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream/split_usage",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream/update_prompt_and_total",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream/update_completion",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "tiered/chat/mock-chat/openai/stream/update_completion_and_total",
+      "expected_quota": 117,
+      "formula": "round((100 × 2 + 20 × 8) ÷ 1000000 × 500000 × 0.65)",
+      "actual": {
+        "mysql_user_debit": 117,
+        "mysql_user_used_delta": 117,
+        "mysql_token_debit": 117,
+        "mysql_token_used_delta": 117,
+        "ledger_net": 117
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "integer_boundary_350x07/video/success",
+      "expected_quota": 245,
+      "formula": "truncate(.0007 × 500000 × 0.7)",
+      "actual": {
+        "mysql_user_debit": 245,
+        "mysql_user_used_delta": 245,
+        "mysql_token_debit": 245,
+        "mysql_token_used_delta": 245,
+        "ledger_net": 245
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "integer_boundary_350x07/video/success/repeat",
+      "expected_quota": 0,
+      "formula": "completed task queried 20 times: 0",
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "expected_log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "integer_boundary_1350x07/video/success",
+      "expected_quota": 945,
+      "formula": "truncate(.0027 × 500000 × 0.7)",
+      "actual": {
+        "mysql_user_debit": 945,
+        "mysql_user_used_delta": 945,
+        "mysql_token_debit": 945,
+        "mysql_token_used_delta": 945,
+        "ledger_net": 945
+      },
+      "redis_matches_mysql": true,
+      "log_count": 1,
+      "expected_log_count": 1,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "integer_boundary_1350x07/video/success/repeat",
+      "expected_quota": 0,
+      "formula": "completed task queried 20 times: 0",
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "expected_log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    },
+    {
+      "name": "restart/all_completed_tasks",
+      "expected_quota": 0,
+      "formula": "restart and query completed tasks from all profiles: 0",
+      "actual": {
+        "mysql_user_debit": 0,
+        "mysql_user_used_delta": 0,
+        "mysql_token_debit": 0,
+        "mysql_token_used_delta": 0,
+        "ledger_net": 0
+      },
+      "redis_matches_mysql": true,
+      "log_count": 0,
+      "expected_log_count": 0,
+      "logs_valid": true,
+      "passed": true
+    }
+  ],
+  "additional_checks_passed": 491,
+  "go_test_events": {
+    "main-tests": {
+      "pass": 5687,
+      "skip": 35
+    },
+    "relaykit-tests": {
+      "pass": 984
+    },
+    "mysql-assets": {
+      "pass": 28,
+      "skip": 4
+    },
+    "mysql-settlement": {
+      "pass": 3
+    },
+    "migrations": {
+      "pass": 5
+    }
+  },
+  "remaining_skips": [
+    "github.com/QuantumNous/new-api/common TestSendAllEmailTemplatesManual",
+    "github.com/QuantumNous/new-api/controller TestArkCompatibleAssetQueryLive200",
+    "github.com/QuantumNous/new-api/controller TestArkCompatibleAssetsLive200",
+    "github.com/QuantumNous/new-api/controller TestAssetLoad100LiveMySQL57",
+    "github.com/QuantumNous/new-api/controller TestSeedanceGatewayLive",
+    "github.com/QuantumNous/new-api/controller TestTgxMaasAssetAliasesLive",
+    "github.com/QuantumNous/new-api/controller TestTgxMaasAssetsLive",
+    "github.com/QuantumNous/new-api/controller TestYouniyoujuAssetsLive"
+  ]
+}

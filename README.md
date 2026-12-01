@@ -4,6 +4,8 @@ Modelsell API 是面向团队和企业的统一 AI 模型网关与运营管理�
 
 > 本仓库为 Modelsell API 的私有开发仓库。部署和使用前，请确保已经取得上游模型、支付渠道及其他第三方服务的合法授权，并遵守适用的服务条款和法律法规。
 
+部署、渠道接入、运维指南和历史报告见[项目文档索引](./docs/README.md)。
+
 ## 主要能力
 
 | 能力 | 说明 |
@@ -96,7 +98,7 @@ docker compose --env-file .env -f docker-compose.modelsell.production.yml up -d
 curl --fail http://127.0.0.1:3000/api/status
 ```
 
-完整的服务器准备、HTTPS、备份、恢复、升级和安全检查说明见 [Modelsell API Docker 部署指南](./DOCKER_DEPLOY_MODELSELL.md)。
+完整的服务器准备、HTTPS、备份、恢复、升级和安全检查说明见 [Modelsell API Docker 部署指南](./docs/installation/docker-modelsell.md)。
 
 ### 方式三：源码构建
 

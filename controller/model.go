@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -112,6 +113,18 @@ func init() {
 		}
 		adaptor.Init(meta)
 		channelId2Models[i] = adaptor.GetModelList()
+	}
+	for _, channelType := range []int{constant.ChannelTypeMiniMax, constant.ChannelTypeVertexAi, constant.ChannelTypeKling, constant.ChannelTypeVidu} {
+		taskAdaptor := relay.GetTaskAdaptor(constant.TaskPlatform(strconv.Itoa(channelType)))
+		channelId2Models[channelType] = lo.Uniq(append(append([]string{}, channelId2Models[channelType]...), taskAdaptor.GetModelList()...))
+		for _, name := range taskAdaptor.GetModelList() {
+			if _, exists := openAIModelsMap[name]; exists {
+				continue
+			}
+			m := dto.OpenAIModels{Id: name, Object: "model", Created: 1626777600, OwnedBy: taskAdaptor.GetChannelName()}
+			openAIModels = append(openAIModels, m)
+			openAIModelsMap[name] = m
+		}
 	}
 	openAIModels = lo.UniqBy(openAIModels, func(m dto.OpenAIModels) string {
 		return m.Id

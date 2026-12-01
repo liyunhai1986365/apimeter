@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { getPricing } from '@/features/pricing/api'
 import { getUserGroups } from './api'
 import { PlaygroundChat } from './components/playground-chat'
@@ -35,11 +36,7 @@ export function Playground() {
     config,
     parameterEnabled,
     messages,
-    models,
-    groups,
     updateMessages,
-    setModels,
-    setGroups,
     updateConfig,
     updateParameterEnabled,
   } = usePlaygroundState()
@@ -57,14 +54,14 @@ export function Playground() {
 
   // Load model square data so the selector mirrors public model visibility.
   const { data: pricingData, isLoading: isLoadingModels } = useQuery({
-    queryKey: ['pricing'],
+    queryKey: useViewerQueryKey('pricing'),
     queryFn: getPricing,
     staleTime: 5 * 60 * 1000,
   })
 
   // Load groups
   const { data: groupsData } = useQuery({
-    queryKey: ['playground-groups'],
+    queryKey: useViewerQueryKey('playground-groups'),
     queryFn: getUserGroups,
   })
 
@@ -75,20 +72,16 @@ export function Playground() {
 
   // Update models when pricing data or selected group changes
   useEffect(() => {
-    setModels(modelsData)
-
     // Set default model if current model is not available in this group
     const isCurrentModelValid = modelsData.some((m) => m.value === config.model)
     if (modelsData.length > 0 && !isCurrentModelValid) {
       updateConfig('model', modelsData[0].value)
     }
-  }, [modelsData, config.model, setModels, updateConfig])
+  }, [modelsData, config.model, updateConfig])
 
   // Update groups when data changes
   useEffect(() => {
     if (!groupsData) return
-
-    setGroups(groupsData)
 
     const hasCurrentGroup = groupsData.some((g) => g.value === config.group)
     if (!hasCurrentGroup && groupsData.length > 0) {
@@ -97,7 +90,7 @@ export function Playground() {
         groupsData[0].value
       updateConfig('group', fallback)
     }
-  }, [groupsData, setGroups, config.group, updateConfig])
+  }, [groupsData, config.group, updateConfig])
 
   const handleSendMessage = (text: string) => {
     const userMessage = createUserMessage(text)
@@ -196,12 +189,12 @@ export function Playground() {
         <PlaygroundInput
           config={config}
           disabled={isGenerating}
-          groups={groups}
+          groups={groupsData ?? []}
           groupValue={config.group}
           isGenerating={isGenerating}
           isModelLoading={isLoadingModels}
           modelValue={config.model}
-          models={models}
+          models={modelsData}
           onGroupChange={(value) => updateConfig('group', value)}
           onConfigChange={updateConfig}
           onModelChange={(value) => updateConfig('model', value)}

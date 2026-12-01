@@ -1012,6 +1012,19 @@ func redactVideoResponseBody(body []byte) []byte {
 		return body
 	}
 	resp, _ := m["response"].(map[string]any)
+	if m["object"] == "interaction" {
+		steps, _ := m["steps"].([]any)
+		for _, step := range steps {
+			item, _ := step.(map[string]any)
+			parts, _ := item["content"].([]any)
+			for _, part := range parts {
+				media, _ := part.(map[string]any)
+				if media["type"] == "video" || media["type"] == "image" {
+					delete(media, "data")
+				}
+			}
+		}
+	}
 	if resp != nil {
 		delete(resp, "bytesBase64Encoded")
 		if v, ok := resp["video"].(string); ok {

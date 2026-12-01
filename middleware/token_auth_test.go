@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
@@ -21,6 +22,39 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestDeletedKeyOwnerAndUserLookupFailure(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, redis := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redis), func(t *testing.T) {
+			db := openTokenAuthTestDB(t)
+			require.NoError(t, db.AutoMigrate(&model.UserSession{}))
+			if redis {
+				useRateLimitMiniRedis(t)
+			}
+			seedTokenAuthAutoGroupFixture(t, db)
+			router := gin.New()
+			ok := func(c *gin.Context) { c.Status(http.StatusOK) }
+			router.GET("/api/usage/token", TokenAuthReadOnly(), ok)
+			router.GET("/v1/chat/completions", TokenAuth(), ok)
+			check := func(status int) {
+				t.Helper()
+				for _, path := range []string{"/v1/chat/completions", "/api/usage/token"} {
+					req := httptest.NewRequest(http.MethodGet, path, nil)
+					req.Header.Set("Authorization", "Bearer sk-autotokenkey")
+					resp := httptest.NewRecorder()
+					router.ServeHTTP(resp, req)
+					require.Equal(t, status, resp.Code, "%s: %s", path, resp.Body.String())
+				}
+			}
+			check(http.StatusOK)
+			require.NoError(t, model.DeleteUserById(1))
+			check(http.StatusUnauthorized)
+			require.NoError(t, db.Migrator().DropTable(&model.User{}))
+			check(http.StatusInternalServerError)
+		})
+	}
+}
 
 func openTokenAuthTestDB(t *testing.T) *gorm.DB {
 	t.Helper()

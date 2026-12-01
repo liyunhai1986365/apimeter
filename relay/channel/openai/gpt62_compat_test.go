@@ -101,6 +101,32 @@ func TestGPT62MappedChatCompatibility(t *testing.T) {
 	}
 }
 
+func TestGPT6ChatSamplingByModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, effort string
+		sampling     bool
+	}{
+		{"gpt-6-sol", "", true}, {"gpt-6-luna", "none", true}, {"gpt-6-luna", "high", false}, {"gpt-6-astra", "none", false}, {"gpt-6.1-sol", "none", false}, {"gpt-6.1-terra", "", false}, {"gpt-6.1-terra-2026-10-28", "none", true},
+	} {
+		t.Run(tc.name+"_"+tc.effort, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			info := &relaycommon.RelayInfo{OriginModelName: "alias", ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: tc.name}}
+			var request dto.GeneralOpenAIRequest
+			require.NoError(t, common.UnmarshalJsonStr(`{"messages":[{"role":"system","content":"hi"}],"max_tokens":12,"temperature":0,"top_p":0,"logprobs":false}`, &request))
+			request.Model = tc.name
+			request.ReasoningEffort = tc.effort
+			_, err := (&Adaptor{}).ConvertOpenAIRequest(c, info, &request)
+			require.NoError(t, err)
+			require.Nil(t, request.MaxTokens)
+			require.NotNil(t, request.MaxCompletionTokens)
+			require.Equal(t, uint(12), *request.MaxCompletionTokens)
+			require.Equal(t, "developer", request.Messages[0].Role)
+			require.Equal(t, tc.sampling, request.Temperature != nil)
+			require.Equal(t, tc.sampling, request.LogProbs != nil)
+		})
+	}
+}
+
 func TestGPT62CompletionLimitPreservesExplicitZero(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string

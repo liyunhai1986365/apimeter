@@ -418,10 +418,10 @@ func TestRecordRelayErrorLogHonorsDisabledConfigAndNoRecordOption(t *testing.T) 
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
 	constant.ErrorLogEnabled = false
-	require.Zero(t, recordRelayErrorLog(c, nil, types.NewError(errors.New("disabled"), types.ErrorCodeBadResponse)))
+	require.Zero(t, service.RecordRelayErrorLog(c, nil, types.NewError(errors.New("disabled"), types.ErrorCodeBadResponse)))
 
 	constant.ErrorLogEnabled = true
-	require.Zero(t, recordRelayErrorLog(c, nil, types.NewError(errors.New("expected quota rejection"), types.ErrorCodeInsufficientUserQuota, types.ErrOptionWithNoRecordErrorLog())))
+	require.Zero(t, service.RecordRelayErrorLog(c, nil, types.NewError(errors.New("expected quota rejection"), types.ErrorCodeInsufficientUserQuota, types.ErrOptionWithNoRecordErrorLog())))
 
 	var count int64
 	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeError).Count(&count).Error)

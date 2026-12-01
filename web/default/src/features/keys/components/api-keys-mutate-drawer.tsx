@@ -20,6 +20,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useForm, type SubmitErrorHandler } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import {
   ChevronDown,
   Gauge,
@@ -280,25 +281,25 @@ export function ApiKeysMutateDrawer({
   const [advancedOpen, setAdvancedOpen] = useState(false)
   // Fetch models
   const { data: modelsData } = useQuery({
-    queryKey: ['user-models'],
+    queryKey: useViewerQueryKey('user-models'),
     queryFn: getUserModels,
     staleTime: 5 * 60 * 1000, // Cache for 5 minutes
   })
 
   // Fetch groups
   const { data: groupsData } = useQuery({
-    queryKey: ['user-groups'],
+    queryKey: useViewerQueryKey('user-groups'),
     queryFn: getUserGroups,
     staleTime: 5 * 60 * 1000,
   })
 
   const { data: pricingData } = useQuery({
-    queryKey: ['pricing', 'api-key-group-filters'],
+    queryKey: useViewerQueryKey('pricing', 'api-key-group-filters'),
     queryFn: getPricing,
     staleTime: 5 * 60 * 1000,
   })
   const { data: groupPerfData } = useQuery({
-    queryKey: ['perf-metrics-groups', 24],
+    queryKey: useViewerQueryKey('perf-metrics-groups', 24),
     queryFn: () => getPerfMetricsGroups(24),
     staleTime: 60 * 1000,
   })

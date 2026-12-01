@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMemo, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import {
   flexRender,
   getCoreRowModel,
@@ -68,7 +69,7 @@ export function PricingTable(props: PricingTableProps) {
   } = props
 
   const perfQuery = useQuery({
-    queryKey: ['perf-metrics-summary', 24],
+    queryKey: useViewerQueryKey('perf-metrics-summary', 24),
     queryFn: () => getPerfMetricsSummary(24),
     staleTime: 60 * 1000,
     retry: false,

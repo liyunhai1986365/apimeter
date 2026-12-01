@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ComboboxInputOption } from '@/components/ui/combobox-input'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { getUserGroups } from '@/lib/api'
 import { getChannelFilterOptions } from '@/features/channels/api'
 
@@ -43,7 +44,7 @@ export function useLogFilterOptions(params: UseLogFilterOptionsParams = {}) {
   const includeGroups = params.includeGroups ?? true
 
   const groupsQuery = useQuery({
-    queryKey: ['log-filter-options', 'groups'],
+    queryKey: useViewerQueryKey('log-filter-options', 'groups'),
     queryFn: async () => {
       const result = await getUserGroups()
       if (!result.success) throw new Error(result.message || 'Load failed')
@@ -54,7 +55,7 @@ export function useLogFilterOptions(params: UseLogFilterOptionsParams = {}) {
   })
 
   const channelsQuery = useQuery({
-    queryKey: ['log-filter-options', 'channels'],
+    queryKey: useViewerQueryKey('log-filter-options', 'channels'),
     queryFn: async () => {
       const result = await getChannelFilterOptions()
       if (!result.success) throw new Error(result.message || 'Load failed')

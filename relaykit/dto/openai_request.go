@@ -238,7 +238,20 @@ func IsOpenAIGPT5Model(modelName string) bool {
 // models and dated snapshots. Other variants and future families keep their
 // existing compatibility behavior.
 func IsOpenAIGPT62Model(modelName string) bool {
-	for _, base := range []string{"gpt-6.2-astra", "gpt-6.2-sol"} {
+	return matchesOpenAISnapshot(modelName, "gpt-6.2-astra", "gpt-6.2-sol")
+}
+
+func IsOpenAIGPT6Model(modelName string) bool {
+	return IsOpenAIGPT62Model(modelName) || matchesOpenAISnapshot(modelName, "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra")
+}
+
+func GPT6AllowsSampling(model, effort string) bool {
+	return (matchesOpenAISnapshot(model, "gpt-6-sol", "gpt-6-luna") && (effort == "" || effort == "none")) ||
+		(matchesOpenAISnapshot(model, "gpt-6.1-terra") && effort == "none")
+}
+
+func matchesOpenAISnapshot(modelName string, bases ...string) bool {
+	for _, base := range bases {
 		if modelName == base {
 			return true
 		}
@@ -264,7 +277,7 @@ func (r *GeneralOpenAIRequest) GetSystemRoleName() string {
 		if !strings.HasPrefix(r.Model, "o1-mini") && !strings.HasPrefix(r.Model, "o1-preview") {
 			return "developer"
 		}
-	} else if IsOpenAIGPT5Model(r.Model) || IsOpenAIGPT62Model(r.Model) {
+	} else if IsOpenAIGPT5Model(r.Model) || IsOpenAIGPT6Model(r.Model) {
 		return "developer"
 	}
 	return "system"

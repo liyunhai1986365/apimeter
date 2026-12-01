@@ -114,6 +114,9 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 	}
 	switch info.RelayMode {
 	case constant.RelayModeImagesGenerations:
+		if isNewSeedream(request.Model) {
+			return seedreamRequest(request)
+		}
 		return request, nil
 	// 根据官方文档,并没有发现豆包生图支持表单请求:https://www.volcengine.com/docs/82379/1824121
 	//case constant.RelayModeImagesEdits:

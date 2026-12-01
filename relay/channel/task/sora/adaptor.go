@@ -3,10 +3,12 @@ package sora
 import (
 	"bytes"
 	"fmt"
+	"github.com/tidwall/gjson"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -95,7 +97,19 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if isGrokVideoRequest(info) && !strings.HasPrefix(c.GetHeader("Content-Type"), "application/json") {
 		return service.TaskErrorWrapperLocal(fmt.Errorf("grok video requests must use application/json"), "invalid_request", http.StatusBadRequest)
 	}
-	return relaycommon.ValidateMultipartDirect(c, info)
+	if err := relaycommon.ValidateMultipartDirect(c, info); err != nil {
+		return err
+	}
+	if nativeXAI(info) && isGrokVideoRequest(info) {
+		req, _ := relaycommon.GetTaskRequest(c)
+		switch req.Metadata["action"] {
+		case "video_edit":
+			info.Action = "video_edit"
+		case "video_extension":
+			info.Action = "video_extension"
+		}
+	}
+	return nil
 }
 
 // EstimateBilling 根据用户请求的 seconds 和 size 计算 OtherRatios。
@@ -108,6 +122,20 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 	req, err := relaycommon.GetTaskRequest(c)
 	if err != nil {
 		return nil
+	}
+	if nativeXAI(info) && isGrokVideoRequest(info) {
+		fallback := 8
+		if info.Action == "video_extension" {
+			fallback = 6
+		}
+		if info.Action == "video_edit" {
+			return map[string]float64{"seconds": 9}
+		}
+		n, err := taskcommon.VideoDuration(&req, fallback, 1, 15)
+		if err != nil {
+			return nil
+		}
+		return map[string]float64{"seconds": float64(n)}
 	}
 
 	seconds, _ := strconv.Atoi(req.Seconds)
@@ -134,6 +162,16 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	if nativeXAI(info) && isGrokVideoRequest(info) {
+		base := strings.TrimRight(taskcommon.DefaultString(a.baseURL, "https://api.x.ai"), "/")
+		switch info.Action {
+		case "video_edit":
+			return base + "/v1/videos/edits", nil
+		case "video_extension":
+			return base + "/v1/videos/extensions", nil
+		}
+		return base + "/v1/videos/generations", nil
+	}
 	if info.Action == constant.TaskActionRemix {
 		return fmt.Sprintf("%s/v1/videos/%s/remix", a.baseURL, info.OriginTaskID), nil
 	}
@@ -152,6 +190,9 @@ func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info
 }
 
 func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
+	if nativeXAI(info) && isGrokVideoRequest(info) {
+		return xaiVideoBody(c, info)
+	}
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
 		return nil, errors.Wrap(err, "get_request_body_failed")
@@ -257,6 +298,15 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	}
 
 	upstreamID := dResp.ID
+	if nativeXAI(info) && isGrokVideoRequest(info) {
+		id := gjson.GetBytes(responseBody, "request_id").String()
+		if id == "" {
+			return "", nil, service.TaskErrorWrapper(fmt.Errorf("missing xAI request_id"), "invalid_response", http.StatusBadGateway)
+		}
+		upstreamID = "xai:" + id
+		dResp.Status = "queued"
+		dResp.Model = info.OriginModelName
+	}
 	if upstreamID == "" {
 		upstreamID = dResp.TaskID
 	}
@@ -279,7 +329,8 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 		return nil, fmt.Errorf("invalid task_id")
 	}
 
-	uri := fmt.Sprintf("%s/v1/videos/%s", baseUrl, taskID)
+	id, isNative := strings.CutPrefix(taskID, "xai:")
+	uri := fmt.Sprintf("%s/v1/videos/%s", baseUrl, url.PathEscape(id))
 
 	req, err := http.NewRequest(http.MethodGet, uri, nil)
 	if err != nil {
@@ -292,7 +343,12 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
-	return client.Do(req)
+	resp, err := client.Do(req)
+	if err == nil && isNative && resp.StatusCode == http.StatusAccepted && resp.ContentLength == 0 {
+		resp.Body.Close()
+		resp.Body = io.NopCloser(strings.NewReader(`{"status":"pending"}`))
+	}
+	return resp, err
 }
 
 func (a *TaskAdaptor) GetModelList() []string {
@@ -314,6 +370,15 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	}
 
 	switch resTask.Status {
+	case "done":
+		taskResult.Status = model.TaskStatusSuccess
+		taskResult.BillingResponse, _ = common.Marshal(map[string]any{"video": map[string]any{"duration": gjson.GetBytes(respBody, "video.duration").Value(), "respect_moderation": gjson.GetBytes(respBody, "video.respect_moderation").Value()}, "usage": gjson.GetBytes(respBody, "usage").Value()})
+		if gjson.GetBytes(respBody, "video.respect_moderation").Raw != "false" {
+			taskResult.Url = gjson.GetBytes(respBody, "video.url").String()
+		}
+	case "expired":
+		taskResult.Status = model.TaskStatusFailure
+		taskResult.Reason = "video expired"
 	case "queued", "pending":
 		taskResult.Status = model.TaskStatusQueued
 	case "processing", "in_progress":
@@ -338,6 +403,9 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 }
 
 func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
+	if strings.HasPrefix(task.GetUpstreamTaskID(), "xai:") {
+		return common.Marshal(task.ToOpenAIVideo())
+	}
 	data := task.Data
 	var err error
 	if data, err = sjson.SetBytes(data, "id", task.TaskID); err != nil {

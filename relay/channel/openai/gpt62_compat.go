@@ -14,9 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/reasoning"
 )
 
-// Apply the GPT-6.2 Chat rules from upstream #8375 without changing the
-// existing rules for other model families or private deployment names.
-func applyGPT62ChatCompatibility(info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) error {
+func applyGPT6ChatCompatibility(info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) error {
 	preserveSuffix := model_setting.ShouldPreserveThinkingSuffix(info.OriginModelName) ||
 		model_setting.ShouldPreserveThinkingSuffix(info.UpstreamModelName)
 	candidate := info.UpstreamModelName
@@ -29,7 +27,7 @@ func applyGPT62ChatCompatibility(info *relaycommon.RelayInfo, request *dto.Gener
 	if preserveSuffix {
 		effort, model = "", info.UpstreamModelName
 	}
-	if !dto.IsOpenAIGPT62Model(model) {
+	if !dto.IsOpenAIGPT6Model(model) {
 		return nil
 	}
 	if effort != "" {
@@ -57,10 +55,12 @@ func applyGPT62ChatCompatibility(info *relaycommon.RelayInfo, request *dto.Gener
 		request.MaxCompletionTokens = request.MaxTokens
 	}
 	request.MaxTokens = nil
-	request.Temperature = nil
-	request.TopP = nil
-	request.LogProbs = nil
-	request.TopLogProbs = nil
+	if !dto.GPT6AllowsSampling(model, request.ReasoningEffort) {
+		request.Temperature = nil
+		request.TopP = nil
+		request.LogProbs = nil
+		request.TopLogProbs = nil
+	}
 	if len(request.Messages) > 0 && request.Messages[0].Role == "system" {
 		request.Messages[0].Role = "developer"
 	}

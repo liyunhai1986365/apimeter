@@ -3,8 +3,10 @@ package vidu
 import (
 	"bytes"
 	"fmt"
+	"github.com/tidwall/gjson"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -214,7 +216,7 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 }
 
 func (a *TaskAdaptor) GetModelList() []string {
-	return []string{"viduq2", "viduq1", "vidu2.0", "vidu1.5"}
+	return []string{"viduq4-preview", "viduq3-pro", "viduq3-turbo", "viduq3-pro-fast", "viduq3", "viduq3-mix", "viduq3-ad", "viduq3-drama", "viduq2", "viduq2-pro", "viduq2-turbo", "viduq2-pro-fast", "viduq1", "viduq1-classic", "vidu2.0", "vidu1.5"}
 }
 
 func (a *TaskAdaptor) GetChannelName() string {
@@ -238,6 +240,28 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 	if err := taskcommon.UnmarshalMetadata(req.Metadata, &r); err != nil {
 		return nil, errors.Wrap(err, "unmarshal metadata failed")
 	}
+	if strings.HasPrefix(r.Model, "viduq3") || r.Model == "viduq4-preview" {
+		profile, ok := viduProfiles[info.Action][r.Model]
+		if !ok {
+			return nil, fmt.Errorf("%s does not support %s", r.Model, info.Action)
+		}
+		if req.Size == "" && req.Metadata["resolution"] == nil {
+			r.Resolution = profile.resolutions[0]
+		}
+		if req.Duration == 0 && req.Metadata["duration"] == nil {
+			r.Duration = profile.duration
+		}
+		if req.Seconds != "" {
+			d, err := taskcommon.VideoDuration(req, profile.duration, profile.min, profile.max)
+			if err != nil {
+				return nil, err
+			}
+			r.Duration = d
+		}
+		if r.Duration < profile.min || r.Duration > profile.max || !slices.Contains(profile.resolutions, r.Resolution) {
+			return nil, fmt.Errorf("%s supports %d-%d seconds and resolutions %v for %s", r.Model, profile.min, profile.max, profile.resolutions, info.Action)
+		}
+	}
 	return &r, nil
 }
 
@@ -258,6 +282,9 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		taskInfo.Status = model.TaskStatusInProgress
 	case "success":
 		taskInfo.Status = model.TaskStatusSuccess
+		if credits := gjson.GetBytes(respBody, "credits"); credits.Type == gjson.Number && credits.Float() >= 0 {
+			taskInfo.BillingResponse, _ = common.Marshal(map[string]any{"credits": credits.Value(), "payload": gjson.GetBytes(respBody, "payload").Value()})
+		}
 		if len(taskResp.Creations) > 0 {
 			taskInfo.Url = taskResp.Creations[0].URL
 		}

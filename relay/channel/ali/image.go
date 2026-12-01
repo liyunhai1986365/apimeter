@@ -17,8 +17,10 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
+	"encoding/json"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 )
 
 func oaiImage2AliImageRequest(info *relaycommon.RelayInfo, request dto.ImageRequest, isSync bool) (*AliImageRequest, error) {
@@ -103,7 +105,10 @@ func getImageBase64sFromForm(c *gin.Context, fieldName string) ([]string, error)
 	var exists bool
 
 	// First check for standard "image" field
-	if imageFiles, exists = mf.File["image"]; !exists || len(imageFiles) == 0 {
+	if imageFiles, exists = mf.File[fieldName]; !exists || len(imageFiles) == 0 {
+		if fieldName != "image" {
+			return nil, fmt.Errorf("%s is required", fieldName)
+		}
 		// If not found, check for "image[]" field
 		if imageFiles, exists = mf.File["image[]"]; !exists || len(imageFiles) == 0 {
 			// If still not found, iterate through all fields to find any that start with "image["
@@ -333,12 +338,28 @@ func aliImageHandler(a *Adaptor, c *gin.Context, resp *http.Response, info *rela
 	}
 
 	imageResponses := responseAli2OpenAIImage(c, aliResponse, originRespBody, info, responseFormat)
-	if aliResponse.Usage.ImageCount != 0 {
+	if n := aliResponse.Usage.OutputImageCount; strings.HasPrefix(info.UpstreamModelName, "qwen-image-3.0") && n != nil {
+		if *n < 0 || *n > 6 || (*n == 0 && len(imageResponses.Data) > 0) {
+			return types.NewError(fmt.Errorf("invalid Qwen Image 3.0 output count"), types.ErrorCodeBadResponseBody), nil
+		}
+		info.UpdateImageCount(int64(*n))
+	} else if aliResponse.Usage.ImageCount != 0 {
 		info.PriceData.AddOtherRatio("n", float64(aliResponse.Usage.ImageCount))
 	} else if len(imageResponses.Data) != 0 {
 		info.PriceData.AddOtherRatio("n", float64(len(imageResponses.Data)))
 	}
-	jsonResponse, err := common.Marshal(imageResponses)
+	var output any = imageResponses
+	if strings.HasPrefix(info.UpstreamModelName, "qwen-image-3.0") {
+		usage := gjson.GetBytes(originRespBody, "usage")
+		if usage.IsObject() {
+			// Keep the reported input count and size tier available to response() pricing.
+			output = struct {
+				*dto.ImageResponse
+				Usage json.RawMessage `json:"usage"`
+			}{imageResponses, json.RawMessage(usage.Raw)}
+		}
+	}
+	jsonResponse, err := common.Marshal(output)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}

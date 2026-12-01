@@ -46,23 +46,36 @@ export const api = axios.create({
 const inFlightGet = new Map<string, Promise<unknown>>()
 const originalGet = api.get.bind(api)
 
+type ViewerGetConfig = AxiosRequestConfig & { viewerRevision: number }
+
+function previousViewerRequest(config?: Partial<ViewerGetConfig>) {
+  return (
+    config?.viewerRevision !== undefined &&
+    config.viewerRevision !== useAuthStore.getState().viewerRevision
+  )
+}
+
 api.get = ((url: string, config: AxiosRequestConfig = {}) => {
+  const viewerRevision = useAuthStore.getState().viewerRevision
+  const scopedConfig: ViewerGetConfig = { ...config, viewerRevision }
   const disableDuplicate = (config as unknown as Record<string, unknown>)
     ?.disableDuplicate
   // Cancellable requests belong to their caller and must not share its lifetime.
   if (disableDuplicate || config.signal || config.cancelToken)
-    return originalGet(url, config)
+    return originalGet(url, scopedConfig)
 
   const params = (config as unknown as Record<string, unknown>)?.params
     ? JSON.stringify((config as unknown as Record<string, unknown>).params)
     : '{}'
-  const key = `${url}?${params}`
+  const key = JSON.stringify([viewerRevision, getUserId(), url, params])
 
   // Return existing in-flight request if available
   if (inFlightGet.has(key)) return inFlightGet.get(key)!
 
   // Create new request and clean up after completion
-  const req = originalGet(url, config).finally(() => inFlightGet.delete(key))
+  const req = originalGet(url, scopedConfig).finally(() =>
+    inFlightGet.delete(key)
+  )
   inFlightGet.set(key, req)
   return req
 }) as typeof api.get
@@ -74,6 +87,9 @@ api.get = ((url: string, config: AxiosRequestConfig = {}) => {
 // Handle business logic errors and HTTP errors globally
 api.interceptors.response.use(
   (response) => {
+    if (previousViewerRequest(response.config)) {
+      throw new axios.CanceledError('Viewer changed')
+    }
     const skipBusiness = (response.config as unknown as Record<string, unknown>)
       ?.skipBusinessError
 
@@ -94,6 +110,9 @@ api.interceptors.response.use(
   },
   (error) => {
     if (axios.isCancel(error)) return Promise.reject(error)
+    if (previousViewerRequest(error?.config)) {
+      return Promise.reject(new axios.CanceledError('Viewer changed'))
+    }
 
     const skip = error?.config?.skipErrorHandler
     if (!skip) {

@@ -98,11 +98,15 @@ func GetChannel(group string, model string, retry int) (*Channel, error) {
 }
 
 func GetChannelWithFilter(group string, model string, retry int, filter ChannelFilter) (*Channel, error) {
+	return getChannelWithPreference(group, model, retry, filter, nil)
+}
+
+func getChannelWithPreference(group string, model string, retry int, filter, prefer ChannelFilter) (*Channel, error) {
 	var abilities []Ability
 
 	var err error = nil
-	channelQuery, err := getFilteredChannelQuery(group, model, filter)
-	if err != nil {
+	channelQuery, retry, err := getFilteredChannelQuery(group, model, retry, filter, prefer)
+	if err != nil || channelQuery == nil {
 		return nil, err
 	}
 	if retry != 0 {
@@ -142,30 +146,34 @@ func GetChannelWithFilter(group string, model string, retry int, filter ChannelF
 	return RequirePlatformChannel(&channel, err)
 }
 
-func getFilteredChannelQuery(group string, model string, filter ChannelFilter) (*gorm.DB, error) {
+func getFilteredChannelQuery(group string, model string, retry int, filter, prefer ChannelFilter) (*gorm.DB, int, error) {
 	channelQuery := sharedRoutingAbilities().Where("abilities."+commonGroupCol+" = ? AND abilities.model = ?", group, model)
-	if filter == nil {
-		return channelQuery, nil
+	if filter == nil && prefer == nil {
+		return channelQuery, retry, nil
 	}
 
-	var abilities []Ability
-	if err := channelQuery.Session(&gorm.Session{}).Find(&abilities).Error; err != nil {
-		return nil, err
+	var routes []struct {
+		Channel
+		RoutePriority int64
 	}
-	channelIDs := make([]int, 0, len(abilities))
-	for _, ability := range abilities {
-		channel := Channel{}
-		if err := DB.First(&channel, "id = ?", ability.ChannelId).Error; err != nil {
-			return nil, err
-		}
-		if filter(&channel) {
-			channelIDs = append(channelIDs, ability.ChannelId)
+	if err := channelQuery.Session(&gorm.Session{}).Select("channels.*, abilities.priority AS route_priority").Scan(&routes).Error; err != nil {
+		return nil, 0, err
+	}
+	if len(routes) == 0 {
+		return nil, 0, nil
+	}
+	var tiers channelTiers
+	for i := range routes {
+		ch := &routes[i].Channel
+		if filter == nil || filter(ch) {
+			tiers.add(ch.Id, routes[i].RoutePriority, prefer != nil && prefer(ch))
 		}
 	}
+	channelIDs, retry := tiers.forRetry(retry)
 	if len(channelIDs) == 0 {
-		return nil, ErrNoChannelMatchedFilter
+		return nil, 0, ErrNoChannelMatchedFilter
 	}
-	return channelQuery.Where("abilities.channel_id IN ?", channelIDs), nil
+	return channelQuery.Where("abilities.channel_id IN ?", channelIDs), retry, nil
 }
 
 func getPriorityFromQuery(channelQuery *gorm.DB, retry int) (int, error) {

@@ -229,40 +229,37 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 					}
 				}
 
-				protocolFilter := service.BuildProtocolChannelFilter(&service.RetryParam{
-					Ctx:        c,
-					ModelName:  modelRequest.Model,
-					TokenGroup: usingGroup,
-				})
 				if channel == nil {
 					if preferredChannelID, found := service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup); found {
 						preferred, err := model.CacheGetChannel(preferredChannelID)
 						if err == nil && preferred != nil {
-							if preferred.Status != common.ChannelStatusEnabled {
+							affinityGroup := channelGroup
+							if usingGroup == "auto" {
+								groups := policyGroups
+								if len(groups) == 0 {
+									groups = service.GetUserAutoGroup(common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+								}
+								affinityGroup = ""
+								if len(groups) > 0 {
+									affinityGroup = groups[0]
+								}
+							}
+							param := &service.RetryParam{Ctx: c, ModelName: modelRequest.Model, TokenGroup: usingGroup}
+							if affinityGroup == "" || !service.ChannelMatchesAffinityProtocol(param, affinityGroup, preferred) {
+								service.ClearChannelAffinityContext(c)
+							} else if preferred.Status != common.ChannelStatusEnabled {
 								if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
 									abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorAffinityChannelDisabled))
 									return
 								}
-							} else if protocolFilter != nil && !protocolFilter(preferred) {
+							} else if model.IsChannelEnabledForGroupModel(affinityGroup, modelRequest.Model, preferred.Id) {
+								channel, selectGroup = preferred, affinityGroup
+								if usingGroup == "auto" {
+									common.SetContextKey(c, constant.ContextKeyAutoGroup, affinityGroup)
+								}
+								service.MarkChannelAffinityUsed(c, affinityGroup, preferred.Id)
+							} else {
 								service.ClearChannelAffinityContext(c)
-							} else if usingGroup == "auto" {
-								userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-								groups := policyGroups
-								if len(groups) == 0 {
-									groups = service.GetUserAutoGroup(userGroup)
-								}
-								if len(groups) > 0 && model.IsChannelEnabledForGroupModel(groups[0], modelRequest.Model, preferred.Id) {
-									selectGroup = groups[0]
-									common.SetContextKey(c, constant.ContextKeyAutoGroup, groups[0])
-									channel = preferred
-									service.MarkChannelAffinityUsed(c, groups[0], preferred.Id)
-								} else {
-									service.ClearChannelAffinityContext(c)
-								}
-							} else if model.IsChannelEnabledForGroupModel(channelGroup, modelRequest.Model, preferred.Id) {
-								channel = preferred
-								selectGroup = usingGroup
-								service.MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
 							}
 						}
 					}
@@ -286,7 +283,7 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 						//	common.SysError(fmt.Sprintf("渠道不存在：%d", channel.Id))
 						//	message = "数据库一致性已被破坏，请联系管理员"
 						//}
-						abortWithOpenAiMessage(c, http.StatusServiceUnavailable, message, types.ErrorCodeModelNotFound)
+						abortChannelSelection(c, modelRequest.Model, selectGroup, message)
 						return
 					}
 					if channel == nil {
@@ -294,7 +291,7 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 						if agentCtx == nil && len(policyGroups) > 1 {
 							showGroup = strings.Join(policyGroups, " → ")
 						}
-						abortWithOpenAiMessage(c, http.StatusServiceUnavailable, i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": showGroup, "Model": modelRequest.Model}), types.ErrorCodeModelNotFound)
+						abortChannelSelection(c, modelRequest.Model, selectGroup, i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": showGroup, "Model": modelRequest.Model}))
 						return
 					}
 				}
@@ -305,7 +302,7 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 			ModelName:  modelRequest.Model,
 			TokenGroup: common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
 		}, channel); err != nil {
-			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, err.Error(), types.ErrorCodeModelNotFound)
+			abortChannelSelection(c, modelRequest.Model, "", err.Error())
 			return
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
@@ -321,6 +318,13 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 			}
 		}
 	}
+}
+
+func abortChannelSelection(c *gin.Context, modelName, group, message string) {
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
+	err := types.NewErrorWithStatusCode(errors.New(message), types.ErrorCodeModelNotFound, http.StatusServiceUnavailable)
+	service.RecordRelayErrorLogForGroup(c, nil, err, group)
+	abortWithOpenAiMessage(c, err.StatusCode, message, err.GetErrorCode())
 }
 
 // getModelFromRequest 从请求中读取模型信息

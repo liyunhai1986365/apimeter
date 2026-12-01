@@ -247,7 +247,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if request == nil {
 		return nil, errors.New("request is nil")
 	}
-	if err := applyGPT62ChatCompatibility(info, request); err != nil {
+	if err := applyGPT6ChatCompatibility(info, request); err != nil {
 		return nil, service.ConversionRequestError(err)
 	}
 	if info.ChannelType != constant.ChannelTypeOpenAI && info.ChannelType != constant.ChannelTypeAzure {

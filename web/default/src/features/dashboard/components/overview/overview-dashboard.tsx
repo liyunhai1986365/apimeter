@@ -40,6 +40,7 @@ import {
 import { motion, useReducedMotion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '@/stores/auth-store'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { getUserModels } from '@/lib/api'
 import { MOTION_TRANSITION } from '@/lib/motion'
 import { ROLE } from '@/lib/roles'
@@ -442,7 +443,7 @@ export function OverviewDashboard() {
   const isAdmin = Boolean(user?.role && user.role >= ROLE.ADMIN)
 
   const apiKeysQuery = useQuery({
-    queryKey: ['dashboard', 'overview', 'api-keys'],
+    queryKey: useViewerQueryKey('dashboard', 'overview', 'api-keys'),
     queryFn: async () => {
       const result = await getApiKeys({ p: 1, size: 10 })
       return result.success ? (result.data?.items ?? []) : []
@@ -451,7 +452,7 @@ export function OverviewDashboard() {
   })
 
   const modelsQuery = useQuery({
-    queryKey: ['dashboard', 'overview', 'user-models'],
+    queryKey: useViewerQueryKey('dashboard', 'overview', 'user-models'),
     queryFn: async () => {
       const result = await getUserModels()
       return result.success ? (result.data ?? []) : []
@@ -465,7 +466,7 @@ export function OverviewDashboard() {
   )
 
   const realKeyQuery = useQuery({
-    queryKey: ['dashboard', 'overview', 'token-key', preferredKey?.id],
+    queryKey: useViewerQueryKey('dashboard', 'overview', 'token-key', preferredKey?.id),
     queryFn: async () => {
       if (!preferredKey?.id) return ''
       const result = await fetchTokenKey(preferredKey.id)

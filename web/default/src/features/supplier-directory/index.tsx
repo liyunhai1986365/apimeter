@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { type FormEvent, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import {
   BadgePercent,
   Building2,
@@ -117,17 +118,17 @@ export function SupplierDirectory() {
     ALL_SUPPLIER_CATEGORY_VALUE
   )
   const { data, isLoading } = useQuery({
-    queryKey: ['pricing', 'supplier-directory'],
+    queryKey: useViewerQueryKey('pricing', 'supplier-directory'),
     queryFn: getPricing,
     staleTime: 5 * 60 * 1000,
   })
 
   const ownedQuery = useQuery({
-    queryKey: ['supplier-directory', 'user-owned-providers'],
+    queryKey: useViewerQueryKey('supplier-directory', 'user-owned-providers'),
     queryFn: getUserOwnedProviders,
   })
   const groupPerfQuery = useQuery({
-    queryKey: ['perf-metrics-groups', 24],
+    queryKey: useViewerQueryKey('perf-metrics-groups', 24),
     queryFn: () => getPerfMetricsGroups(24),
     staleTime: 60 * 1000,
   })

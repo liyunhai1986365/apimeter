@@ -27,7 +27,7 @@ import {
 import { RouterProvider, createRouter } from '@tanstack/react-router'
 import i18next from 'i18next'
 import { toast } from 'sonner'
-import { useAuthStore } from '@/stores/auth-store'
+import { reloadOnViewerStorageChange, useAuthStore } from '@/stores/auth-store'
 import { getStatus } from '@/lib/api'
 import { applyCustomerServiceScript } from '@/lib/customer-service-script'
 import '@/lib/dayjs'
@@ -42,6 +42,7 @@ import { ThemeProvider } from './context/theme-provider'
 import './i18n/config'
 // Generated Routes
 import { routeTree } from './routeTree.gen'
+import { bindViewerQueryCache } from './lib/viewer-query'
 // Styles
 import './styles/index.css'
 
@@ -96,6 +97,9 @@ const queryClient = new QueryClient({
     },
   }),
 })
+
+bindViewerQueryCache(queryClient)
+window.addEventListener('storage', reloadOnViewerStorageChange)
 
 // Create a new router instance
 const router = createRouter({

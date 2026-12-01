@@ -161,8 +161,8 @@ A:
 
 ## 🔗 更多资源
 
-- **完整文档**: `SANKEY_INTEGRATION_COMPLETE.md`
-- **技术分析**: `SANKEY_FEATURE_ANALYSIS.md`
+- **完整文档**: [SANKEY_INTEGRATION_COMPLETE.md](../archive/2026-06/SANKEY_INTEGRATION_COMPLETE.md)
+- **技术分析**: [SANKEY_FEATURE_ANALYSIS.md](../archive/2026-06/SANKEY_FEATURE_ANALYSIS.md)
 - **上游 PR**: https://github.com/QuantumNous/new-api/pull/5465
 
 ---
