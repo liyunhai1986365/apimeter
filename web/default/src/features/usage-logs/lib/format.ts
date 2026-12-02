@@ -95,7 +95,7 @@ export function isViolationFeeLog(other: LogOtherData | null): boolean {
 
 /**
  * Seedance 2 task submit logs use a fixed pre-consume amount before the async
- * task settles. Later adjustment/refund entries carry task_id/pre_consumed_quota.
+ * task settles. Later adjustment/refund entries carry pre_consumed_quota.
  */
 export function isTaskPreConsumeLog(log: UsageLog): boolean {
   if (log.type !== 2) return false

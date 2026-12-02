@@ -580,6 +580,9 @@ export function DetailsDialog(props: DetailsDialogProps) {
                   mono
                 />
               )}
+              {other?.task_id && (
+                <DetailRow label={t('Task ID')} value={other.task_id} mono />
+              )}
 
               {props.isAdmin && props.log.channel > 0 && (
                 <DetailRow
@@ -774,9 +777,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
             {/* Refund details (type=6) */}
             {isRefund && other && (other.task_id || other.reason) && (
               <DetailSection label={t('Refund Details')}>
-                {other.task_id && (
-                  <DetailRow label={t('Task ID')} value={other.task_id} mono />
-                )}
                 {other.pre_consumed_quota != null && (
                   <DetailRow
                     label={t('Pre-Consumed Quota')}

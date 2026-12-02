@@ -3,6 +3,7 @@ package billingexpr
 import (
 	"crypto/sha256"
 	"fmt"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -11,6 +12,34 @@ type RequestInput struct {
 	Headers      map[string]string
 	Body         []byte
 	ResponseBody []byte
+}
+
+// ForTask returns the request context that can be retained for async settlement.
+func (r *RequestInput) ForTask(expr string) *RequestInput {
+	if r == nil || len(r.Headers) == 0 {
+		return r
+	}
+	input := *r
+	input.Headers = nil
+	if !UsedVars(expr)["header"] {
+		return &input
+	}
+	for key, value := range r.Headers {
+		name := strings.ToLower(strings.TrimSpace(key))
+		switch name {
+		case "authorization", "proxy-authorization", "cookie", "set-cookie", "sec-websocket-protocol",
+			"api-key", "mj-api-secret":
+			continue
+		}
+		if strings.HasSuffix(name, "-api-key") || strings.HasSuffix(name, "-token") || strings.HasSuffix(name, "-secret") || strings.HasSuffix(name, "-authorization") {
+			continue
+		}
+		if input.Headers == nil {
+			input.Headers = make(map[string]string)
+		}
+		input.Headers[key] = value
+	}
+	return &input
 }
 
 // TokenParams holds all token dimensions passed into an Expr evaluation.

@@ -943,7 +943,7 @@ func RelayTask(c *gin.Context) {
 				types.NewOpenAIError(taskErr.Error, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode))
 		}
 
-		if relayInfo.LockedChannel != nil {
+		if result != nil || relayInfo.LockedChannel != nil {
 			break
 		}
 		if !selectedChannelAllowsRetry(c) {
@@ -963,15 +963,14 @@ func RelayTask(c *gin.Context) {
 		logger.LogInfo(c, retryLogStr)
 	}
 
-	// ── 成功：结算 + 日志 + 插入任务 ──
-	if taskErr == nil {
+	// An upstream error can still identify a real, billable task to poll.
+	if result != nil {
 		upstreamAccepted = true
 		if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
 			common.SysError("settle task billing error: " + settleErr.Error())
 		}
-		service.LogTaskConsumption(c, relayInfo)
-
 		task := model.InitTask(result.Platform, relayInfo)
+		service.LogTaskConsumption(c, relayInfo, task.TaskID)
 		task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 		if task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID {
 			task.PrivateData.SandArk = c.GetBool("sand_ark")
@@ -1031,10 +1030,10 @@ func RelayTask(c *gin.Context) {
 		task.Action = relayInfo.Action
 		if insertErr := task.Insert(); insertErr != nil {
 			common.SysError(fmt.Sprintf("insert task error: public_id=%s upstream_id=%s: %v", task.TaskID, result.UpstreamTaskID, insertErr))
-			if _, pending := c.Get(configurable.NativeTaskSubmitResponseKey); pending {
+			if nativeResponse || taskErr != nil {
 				taskErr = service.TaskErrorWrapperLocal(fmt.Errorf("upstream task %s accepted but local persistence failed; do not resubmit", result.UpstreamTaskID), "task_persistence_failed", http.StatusInternalServerError)
 			}
-		} else if pending, ok := c.Get(configurable.NativeTaskSubmitResponseKey); ok {
+		} else if pending, ok := c.Get(configurable.NativeTaskSubmitResponseKey); ok && taskErr == nil {
 			status := http.StatusOK
 			if task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID && c.Request.URL.Path == relaycommon.SandGenerationsPath {
 				status = http.StatusAccepted
@@ -1062,7 +1061,7 @@ func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 }
 
 func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *taskdto.TaskError, retryTimes int, hasNextTokenGroup bool) bool {
-	if c.GetBool(relay.TaskSubmitAcceptedKey) || taskErr == nil || taskErr.LocalError || taskErr.Code == "do_request_failed" || taskErr.Code == "copy_response_body_failed" {
+	if c.GetBool(relay.TaskSubmitAcceptedKey) || taskErr == nil || taskErr.SkipRetry || taskErr.LocalError || taskErr.Code == "do_request_failed" || taskErr.Code == "copy_response_body_failed" {
 		return false
 	}
 	// A submit timeout may have already created a task. Preserve origin-bound

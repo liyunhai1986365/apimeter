@@ -121,6 +121,8 @@ tier("base", p * 0.43 + c * 3.06 + img * 0.78 + ai * 3.81 + ao * 15.11)
 
 Multiply the base price by a conditional factor. The pricing editor sends the same expression that the option and preview APIs accept:
 
+For asynchronous tasks, credential headers such as `Authorization`, `Cookie`, and `X-API-Key` are empty during estimation and settlement. Use a separate pricing header for header-based rates.
+
 ```
 (tier("base", p * 5 + c * 25)) * (has(header("anthropic-beta"), "fast-mode") ? 6 : 1)
 ```

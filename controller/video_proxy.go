@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/configurable"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
@@ -49,7 +50,8 @@ func VideoProxy(c *gin.Context) {
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
 		return
 	}
-	if !exists || task == nil {
+	tokenID := c.GetInt("token_id")
+	if !exists || task == nil || (tokenID > 0 && !task.AllowsVideoToken(tokenID)) {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
 	}
@@ -111,8 +113,14 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
-	switch channel.Type {
-	case constant.ChannelTypeGemini:
+	switch {
+	case task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID:
+		videoURL, err = configurable.FetchSandVideoURL(ctx, channel, task)
+		if err != nil {
+			videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to resolve Sand AI video URL")
+			return
+		}
+	case channel.Type == constant.ChannelTypeGemini:
 		apiKey := task.PrivateData.Key
 		if apiKey == "" {
 			logger.LogError(c.Request.Context(), fmt.Sprintf("Missing stored API key for Gemini task %s", taskID))
@@ -128,14 +136,14 @@ func VideoProxy(c *gin.Context) {
 		if sameVideoOrigin(baseURL, videoURL) {
 			req.Header.Set("x-goog-api-key", apiKey)
 		}
-	case constant.ChannelTypeVertexAi:
+	case channel.Type == constant.ChannelTypeVertexAi:
 		videoURL, err = getVertexVideoURL(channel, task)
 		if err != nil {
 			logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to resolve Vertex video URL for task %s: %s", taskID, err.Error()))
 			videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to resolve Vertex video URL")
 			return
 		}
-	case constant.ChannelTypeConfigurable:
+	case channel.Type == constant.ChannelTypeConfigurable:
 		protocol := channel.GetSetting().Protocol
 		if protocol != nil && protocol.ProfileID == "seedance-yh" {
 			if task.PrivateData.Key == "" {
@@ -148,7 +156,7 @@ func VideoProxy(c *gin.Context) {
 		} else {
 			videoURL = task.GetResultURL()
 		}
-	case constant.ChannelTypeOpenAI, constant.ChannelTypeSora:
+	case channel.Type == constant.ChannelTypeOpenAI || channel.Type == constant.ChannelTypeSora:
 		platformEndpoint = true
 		videoURL = fmt.Sprintf("%s/v1/videos/%s/content", baseURL, url.PathEscape(task.GetUpstreamTaskID()))
 		req.Header.Set("Authorization", "Bearer "+channel.Key)

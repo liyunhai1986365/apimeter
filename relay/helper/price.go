@@ -320,6 +320,9 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 	if err != nil {
 		return types.PriceData{}, err
 	}
+	if info.TaskRelayInfo != nil || info.IsAsyncImageRequest {
+		requestInput = *requestInput.ForTask(exprStr)
+	}
 
 	rawCost, trace, err := billingexpr.RunExprWithRequest(exprStr, billingexpr.TokenParams{
 		P:   float64(promptTokens),

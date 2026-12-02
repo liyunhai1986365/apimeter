@@ -44,6 +44,7 @@ describe('isTaskPreConsumeLog', () => {
           model_name: 'doubao-seedance-2.0',
           other: JSON.stringify({
             is_task: true,
+            task_id: 'task_123',
             request_path: '/api/v3/contents/generations/tasks',
           }),
         })

@@ -283,13 +283,12 @@ func persistConfigurableResourceTask(c *gin.Context, channelModel *model.Channel
 	if info.Action == "" {
 		info.Action = constant.TaskActionGenerate
 	}
-	service.LogTaskConsumption(c, info)
-
 	platform := strings.TrimSpace(resource.AsyncTask.Platform)
 	if platform == "" {
 		platform = fmt.Sprintf("%d", channelModel.Type)
 	}
 	task := model.InitTask(constant.TaskPlatform(platform), info)
+	service.LogTaskConsumption(c, info, task.TaskID)
 	task.PrivateData.UpstreamTaskID = upstreamTaskID
 	task.PrivateData.BillingSource = info.BillingSource
 	task.PrivateData.SubscriptionId = info.SubscriptionId

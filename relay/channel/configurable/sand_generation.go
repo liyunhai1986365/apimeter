@@ -2,18 +2,22 @@ package configurable
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -21,6 +25,66 @@ import (
 
 func isSandSubmitPath(path string) bool {
 	return path == relaycommon.SandGenerationsPath || path == relaycommon.SandArkTasksPath
+}
+
+func SandErrorGenerationID(body []byte) string {
+	if !gjson.ValidBytes(body) {
+		return ""
+	}
+	id := gjson.GetBytes(body, "details.generation_id")
+	value, err := strconv.ParseInt(id.Str, 10, 64)
+	if id.Type != gjson.String || err != nil || value <= 0 || strconv.FormatInt(value, 10) != id.Str {
+		return ""
+	}
+	return id.Str
+}
+
+// Sand AI can rotate or withdraw a completed generation's signed download URL.
+func FetchSandVideoURL(ctx context.Context, ch *model.Channel, task *model.Task) (string, error) {
+	settings := ch.GetSetting()
+	if ch.Type != constant.ChannelTypeConfigurable || settings.Protocol == nil || settings.Protocol.ProfileID != relaycommon.OfficialMagiProfileID {
+		return "", fmt.Errorf("original Sand AI channel unavailable")
+	}
+	if task.PrivateData.Key == "" {
+		return "", fmt.Errorf("original Sand AI task key unavailable")
+	}
+	a := &TaskAdaptor{}
+	a.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: ch.Type, ChannelSetting: settings, ChannelBaseUrl: ch.GetBaseURL()}})
+	id := task.GetUpstreamTaskID()
+	resp, err := a.fetchTask(ctx, ch.GetBaseURL(), task.PrivateData.Key, map[string]any{"task_id": id, "sand_ark": task.PrivateData.SandArk}, settings.Proxy)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("Sand AI generation query returned %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if !gjson.ValidBytes(body) {
+		return "", fmt.Errorf("invalid Sand AI generation response")
+	}
+	result, err := a.ParseTaskResult(body)
+	if err != nil || a.ValidateTaskIdentity(body, result, id, "") != nil || a.ValidateTaskStatus(body) != nil || result.Status != string(model.TaskStatusSuccess) {
+		return "", fmt.Errorf("invalid Sand AI generation result")
+	}
+	urlField := "output.videoUrl"
+	if task.PrivateData.SandArk {
+		urlField = "content.video_url"
+	}
+	link := gjson.GetBytes(body, urlField)
+	if link.Type != gjson.String || !(strings.HasPrefix(link.Str, "https://") || strings.HasPrefix(link.Str, "http://")) {
+		return "", fmt.Errorf("Sand AI video URL unavailable")
+	}
+	if expires := gjson.GetBytes(body, "output.urlExpiresAt"); expires.Type == gjson.String {
+		deadline, err := time.Parse(time.RFC3339, expires.Str)
+		if err != nil || !deadline.After(time.Now()) {
+			return "", fmt.Errorf("Sand AI video URL expired or invalid")
+		}
+	}
+	return link.Str, nil
 }
 
 func (a *TaskAdaptor) validateSandGeneration(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
@@ -65,6 +129,9 @@ func (a *TaskAdaptor) validateSandGeneration(c *gin.Context, info *relaycommon.R
 	info.Action = constant.TaskActionGenerate
 	if info.OriginModelName == "" {
 		info.OriginModelName, info.RequestModelName = req.Model, req.Model
+	}
+	if billing_setting.GetBillingMode(info.OriginModelName) != billing_setting.BillingModeTieredExpr {
+		return nil
 	}
 	// Snapshot the duration actually sent upstream, including generic defaults
 	// and the Ark prompt suffix, for expressions using param("duration").

@@ -2,6 +2,7 @@ package configurable
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -356,6 +357,10 @@ func (a *TaskAdaptor) buildOpenAIVideoSubmitResponse(config ResponseConfig, resp
 }
 
 func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy string) (*http.Response, error) {
+	return a.fetchTask(context.Background(), baseUrl, key, body, proxy)
+}
+
+func (a *TaskAdaptor) fetchTask(ctx context.Context, baseUrl, key string, body map[string]any, proxy string) (*http.Response, error) {
 	profile, err := a.requireProfile()
 	if err != nil {
 		return nil, err
@@ -391,7 +396,7 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 		}
 		requestBody = bytes.NewReader(payloadBytes)
 	}
-	req, err := http.NewRequest(method, url, requestBody)
+	req, err := http.NewRequestWithContext(ctx, method, url, requestBody)
 	if err != nil {
 		return nil, err
 	}

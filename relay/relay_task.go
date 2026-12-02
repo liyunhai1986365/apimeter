@@ -287,10 +287,21 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		c.Set(TaskSubmitAcceptedKey, true)
 	}
 	if resp != nil && resp.StatusCode != http.StatusOK && !c.GetBool(TaskSubmitAcceptedKey) {
-		responseBody, _ := io.ReadAll(resp.Body)
+		responseBody, readErr := io.ReadAll(resp.Body)
 		taskErr := service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
 		if c.GetString("configurable_native_profile_id") != "" {
 			taskErr.RawBody = responseBody
+		}
+		if officialSand {
+			// A server error can arrive after Sand AI has dispatched the generation.
+			taskErr.SkipRetry = resp.StatusCode >= http.StatusInternalServerError
+			if readErr == nil {
+				if id := configurable.SandErrorGenerationID(responseBody); id != "" {
+					// Clients poll the ID in the original error envelope.
+					info.PublicTaskID = id
+					return &TaskSubmitResult{UpstreamTaskID: id, TaskData: responseBody, Platform: platform, Quota: info.PriceData.Quota}, taskErr
+				}
+			}
 		}
 		return nil, taskErr
 	}
@@ -425,7 +436,9 @@ func sunoFetchRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.Ta
 			return
 		}
 		for _, task := range taskModels {
-			tasks = append(tasks, TaskModel2Dto(task))
+			if task.AllowsVideoToken(c.GetInt("token_id")) {
+				tasks = append(tasks, TaskModel2Dto(task))
+			}
 		}
 	} else {
 		tasks = make([]any, 0)
@@ -450,6 +463,9 @@ func sunoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dt
 		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
 		return
 	}
+	if denied := service.CheckVideoTaskAccess(c, originTask); denied != nil {
+		return nil, denied
+	}
 
 	respBody, err = common.Marshal(dto.TaskResponse[any]{
 		Code: "success",
@@ -459,29 +475,17 @@ func sunoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dt
 }
 
 func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.TaskError) {
-	originTask, exist, err := service.LookupVideoTask(c)
+	originTask, _, err := service.LookupVideoTask(c)
 	if err != nil {
 		taskResp = service.TaskErrorWrapper(err, "get_task_failed", http.StatusInternalServerError)
 		return
 	}
-	if !exist {
-		if c.GetString("configurable_native_profile_id") == relaycommon.OfficialMagiProfileID {
-			return nil, service.TaskErrorWrapperLocal(errors.New("generation not found"), "generation_not_found", http.StatusNotFound)
-		}
-		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
-		return
+	if denied := service.CheckVideoTaskAccess(c, originTask); denied != nil {
+		return nil, denied
 	}
 
 	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")
 	sandEntry := c.GetString("configurable_native_profile_id") == relaycommon.OfficialMagiProfileID
-	if sandEntry {
-		if c.GetInt("token_id") <= 0 || originTask.TokenId != c.GetInt("token_id") || originTask.PrivateData.MagiProfileID != relaycommon.OfficialMagiProfileID {
-			return nil, service.TaskErrorWrapperLocal(errors.New("generation not found"), "generation_not_found", http.StatusNotFound)
-		}
-		c.Header("Cache-Control", "no-store")
-	} else if originTask.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID && c.GetString("configurable_native_profile_id") != "" {
-		return nil, service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusNotFound)
-	}
 	if c.GetString(relaycommon.MagiNativeModeKey) == "status" {
 		return magiNativeTaskStatus(c, originTask)
 	}

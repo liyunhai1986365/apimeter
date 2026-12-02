@@ -178,6 +178,17 @@ func (t *Task) GetUpstreamTaskID() string {
 	return t.TaskID
 }
 
+func (t *Task) AllowsVideoToken(tokenID int) bool {
+	if t.PrivateData.MagiProfileID != commonRelay.OfficialMagiProfileID {
+		return true
+	}
+	owner := t.TokenId
+	if owner == 0 {
+		owner = t.PrivateData.TokenId
+	}
+	return tokenID > 0 && owner == tokenID
+}
+
 // GetNativeTaskID is the public Ark ID; the provider lookup ID remains separate.
 func (t *Task) GetNativeTaskID() string {
 	if t.PrivateData.OfficialTaskID != "" {
@@ -231,6 +242,19 @@ func (p *TaskPrivateData) Scan(val interface{}) error {
 func (p TaskPrivateData) Value() (driver.Value, error) {
 	if (p == TaskPrivateData{}) {
 		return nil, nil
+	}
+	if bc := p.BillingContext; bc != nil && bc.BillingRequestInput != nil {
+		billing := *bc
+		if billing.TieredBillingSnapshot == nil && p.MagiProfileID == commonRelay.OfficialMagiProfileID {
+			billing.BillingRequestInput = nil
+		} else {
+			expr := ""
+			if billing.TieredBillingSnapshot != nil {
+				expr = billing.TieredBillingSnapshot.ExprString
+			}
+			billing.BillingRequestInput = billing.BillingRequestInput.ForTask(expr)
+		}
+		p.BillingContext = &billing
 	}
 	return common.Marshal(p)
 }

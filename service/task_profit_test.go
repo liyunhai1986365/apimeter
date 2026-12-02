@@ -29,9 +29,9 @@ func seedDeferredProfitTask(t *testing.T) *model.Task {
 		TaskRelayInfo: &relaycommon.TaskRelayInfo{Action: "generate"},
 		PriceData:     types.PriceData{Quota: 1500, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1.5}},
 	}
-	LogTaskConsumption(c, info)
-	seedChargedAccounting(t, 1, 1, 1, 1500, 1)
 	task := makeTask(1, 1, 1500, 1, BillingSourceWallet, 0)
+	LogTaskConsumption(c, info, task.TaskID)
+	seedChargedAccounting(t, 1, 1, 1, 1500, 1)
 	task.PrivateData.BillingContext.GroupRatio = 1.5
 	task.PrivateData.BillingContext.DeferredCost = DeferTaskCost(info)
 	require.NoError(t, model.DB.Create(task).Error)
@@ -77,6 +77,7 @@ func TestDeferredTaskProfitUsesActualChargeAndSettlementChannelCost(t *testing.T
 			require.NotNil(t, log)
 			other, err := common.StrToMap(log.Other)
 			require.NoError(t, err)
+			require.Equal(t, task.TaskID, other["task_id"])
 			require.Equal(t, model.TaskCostSettled, other["task_cost_state"])
 			require.Equal(t, float64(actualCost), other["cost_quota"])
 			require.Equal(t, float64(actualProfit), other["profit_quota"])

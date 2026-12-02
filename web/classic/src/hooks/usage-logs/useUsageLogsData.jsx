@@ -509,13 +509,13 @@ export const useLogsData = () => {
           });
         }
       }
+      if (other?.task_id) {
+        expandDataLocal.push({
+          key: t('任务ID'),
+          value: other.task_id,
+        });
+      }
       if (logs[i].type === 6) {
-        if (other?.task_id) {
-          expandDataLocal.push({
-            key: t('任务ID'),
-            value: other.task_id,
-          });
-        }
         if (other?.reason) {
           expandDataLocal.push({
             key: t('失败原因'),

@@ -142,13 +142,13 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 			modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
 			if modelLimitEnable {
 				if videoTaskFetch {
-					task, exists, lookupErr := service.LookupVideoTask(c)
+					task, _, lookupErr := service.LookupVideoTask(c)
 					if lookupErr != nil {
 						c.AbortWithStatusJSON(http.StatusInternalServerError, service.TaskErrorWrapper(lookupErr, "get_task_failed", http.StatusInternalServerError))
 						return
 					}
-					if !exists {
-						c.AbortWithStatusJSON(http.StatusBadRequest, service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest))
+					if denied := service.CheckVideoTaskAccess(c, task); denied != nil {
+						c.AbortWithStatusJSON(denied.StatusCode, denied)
 						return
 					}
 					modelRequest.Model = task.Properties.OriginModelName
