@@ -16,6 +16,7 @@ type GeminiChatRequest struct {
 	Contents           []GeminiChatContent        `json:"contents"`
 	SafetySettings     []GeminiChatSafetySettings `json:"safetySettings,omitempty"`
 	GenerationConfig   GeminiChatGenerationConfig `json:"generationConfig"`
+	OutputConfig       json.RawMessage            `json:"outputConfig,omitempty"`
 	Tools              json.RawMessage            `json:"tools,omitempty"`
 	ToolConfig         *ToolConfig                `json:"toolConfig,omitempty"`
 	SystemInstructions *GeminiChatContent         `json:"systemInstruction,omitempty"`
@@ -28,6 +29,7 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 	type Alias GeminiChatRequest
 	var aux struct {
 		Alias
+		OutputConfigSnake      json.RawMessage    `json:"output_config,omitempty"`
 		SystemInstructionSnake *GeminiChatContent `json:"system_instruction,omitempty"`
 		ContinuationTokenSnake json.RawMessage    `json:"continuation_token,omitempty"`
 	}
@@ -38,6 +40,9 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 
 	*r = GeminiChatRequest(aux.Alias)
 
+	if aux.OutputConfigSnake != nil {
+		r.OutputConfig = aux.OutputConfigSnake
+	}
 	if aux.SystemInstructionSnake != nil {
 		r.SystemInstructions = aux.SystemInstructionSnake
 	}
@@ -342,6 +347,7 @@ type GeminiPart struct {
 	// Optional. Media resolution for the input media.
 	MediaResolution     json.RawMessage                `json:"mediaResolution,omitempty"`
 	MediaProcessing     json.RawMessage                `json:"mediaProcessing,omitempty"`
+	ImageMetadata       json.RawMessage                `json:"imageMetadata,omitempty"`
 	VideoMetadata       json.RawMessage                `json:"videoMetadata,omitempty"`
 	FileData            *GeminiFileData                `json:"fileData,omitempty"`
 	ExecutableCode      *GeminiPartExecutableCode      `json:"executableCode,omitempty"`
@@ -355,6 +361,7 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	var aux struct {
 		Alias
 		InlineDataSnake      *GeminiInlineData `json:"inline_data,omitempty"`
+		ImageMetadataSnake   json.RawMessage   `json:"image_metadata,omitempty"`
 		MediaProcessingSnake json.RawMessage   `json:"media_processing,omitempty"`
 	}
 
@@ -373,6 +380,9 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	}
 	if aux.MediaProcessingSnake != nil {
 		p.MediaProcessing = aux.MediaProcessingSnake
+	}
+	if aux.ImageMetadataSnake != nil {
+		p.ImageMetadata = aux.ImageMetadataSnake
 	}
 	// Other fields like Text, FunctionCall etc. are already populated via aux.Alias
 
