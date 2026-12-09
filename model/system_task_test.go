@@ -1,9 +1,11 @@
 package model
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testdb"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -373,4 +375,41 @@ func TestSystemTaskUpdatesRequireUnexpiredLock(t *testing.T) {
 	require.NotNil(t, reloaded)
 	assert.Equal(t, SystemTaskStatusRunning, reloaded.Status)
 	assert.Empty(t, reloaded.State)
+}
+
+func TestSystemTaskOwnedNoOpAndLostLease(t *testing.T) {
+	previous := DB
+	t.Cleanup(func() { DB = previous })
+	DB = testdb.AssetOpener(t, filepath.Join(t.TempDir(), "lease.db"))()
+	require.NoError(t, DB.AutoMigrate(&SystemTask{}, &SystemTaskLock{}))
+	const owner = "cleanup-runner"
+	state := testSystemTaskState{Total: 1}
+	task, err := CreateSystemTask(SystemTaskTypeLogCleanup, nil, state)
+	require.NoError(t, err)
+	until := common.GetTimestamp() + 600
+	_, claimed, err := ClaimSystemTask(task.ID, task.Type, owner, until)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	for _, op := range []struct {
+		name string
+		run  func(string) error
+	}{
+		{"state", func(runner string) error { return UpdateSystemTaskState(task.TaskID, runner, state) }},
+		{"renew", func(runner string) error { return RenewSystemTaskLock(task.TaskID, runner, until) }},
+	} {
+		t.Run(op.name, func(t *testing.T) {
+			for range 3 {
+				require.NoError(t, op.run(owner))
+			}
+			require.ErrorIs(t, op.run("other-runner"), ErrSystemTaskLockLost)
+		})
+	}
+	require.NoError(t, DB.Model(&SystemTaskLock{}).Where("task_id = ?", task.TaskID).
+		UpdateColumn("locked_until", common.GetTimestamp()-1).Error)
+	require.ErrorIs(t, UpdateSystemTaskState(task.TaskID, owner, state), ErrSystemTaskLockLost)
+	require.ErrorIs(t, RenewSystemTaskLock(task.TaskID, owner, until), ErrSystemTaskLockLost)
+	var lock SystemTaskLock
+	require.NoError(t, DB.Where("task_id = ?", task.TaskID).Take(&lock).Error)
+	require.Less(t, lock.LockedUntil, common.GetTimestamp())
 }

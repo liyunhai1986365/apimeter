@@ -26,17 +26,17 @@ func YHURL(base, path string) string {
 
 // Decode raw fields with the same case-insensitive matching as TaskSubmitReq.
 // RawMessage also distinguishes missing fields from explicit zero/null values.
-type yhVideoRequestFields struct {
+type seedanceVideoRequestFields struct {
 	Duration json.RawMessage `json:"duration"`
 	Seconds  json.RawMessage `json:"seconds"`
 	Metadata json.RawMessage `json:"metadata"`
 }
 
-func (r yhVideoRequestFields) hasTopLevelDuration() bool {
+func (r seedanceVideoRequestFields) hasTopLevelDuration() bool {
 	return len(r.Duration) > 0 || len(r.Seconds) > 0
 }
 
-func parseYHVideoDuration(raw []byte) (int, error) {
+func parseSeedanceVideoDuration(raw []byte) (int, error) {
 	if gjson.ParseBytes(raw).Type == gjson.String {
 		var text string
 		if err := common.Unmarshal(raw, &text); err != nil {
@@ -51,7 +51,7 @@ func parseYHVideoDuration(raw []byte) (int, error) {
 
 func validateYHVideoTaskRequest(c *gin.Context, info *relaycommon.RelayInfo, action string) *dto.TaskError {
 	return relaycommon.ValidateSeedanceTaskRequestWithNormalizer(c, info, action, func(req *relaycommon.TaskSubmitReq) error {
-		var original yhVideoRequestFields
+		var original seedanceVideoRequestFields
 		if err := common.UnmarshalBodyReusable(c, &original); err != nil {
 			return err
 		}
@@ -64,11 +64,11 @@ func validateYHVideoTaskRequest(c *gin.Context, info *relaycommon.RelayInfo, act
 		if err != nil {
 			return fmt.Errorf("metadata.duration must be an integer")
 		}
-		duration, err := parseYHVideoDuration(raw)
+		duration, err := parseSeedanceVideoDuration(raw)
 		if err != nil {
 			return fmt.Errorf("metadata.duration must be an integer")
 		}
-		req.Duration = duration
+		req.Duration = &duration
 		return nil
 	})
 }
@@ -76,7 +76,7 @@ func validateYHVideoTaskRequest(c *gin.Context, info *relaycommon.RelayInfo, act
 // Restore raw metadata after mapping to retain numeric precision and extensions,
 // while keeping the shared mapping's precedence for known generic fields.
 func mergeYHVideoMetadata(c *gin.Context, req relaycommon.TaskSubmitReq, body []byte) ([]byte, error) {
-	var original yhVideoRequestFields
+	var original seedanceVideoRequestFields
 	if err := common.UnmarshalBodyReusable(c, &original); err != nil {
 		return nil, err
 	}
@@ -112,13 +112,6 @@ func mergeYHVideoMetadata(c *gin.Context, req relaycommon.TaskSubmitReq, body []
 			}
 		}
 		mapped[key] = value
-	}
-	// The shared DTO omits duration=0 on marshal. Restore only an explicitly
-	// supplied integer zero; seconds still wins and null/absent stay omitted.
-	if req.Duration == 0 && strings.TrimSpace(req.Seconds) == "" && len(original.Duration) > 0 && gjson.ParseBytes(original.Duration).Type != gjson.Null {
-		if duration, err := parseYHVideoDuration(original.Duration); err == nil && duration == 0 {
-			mapped["duration"] = json.RawMessage("0")
-		}
 	}
 	return common.Marshal(mapped)
 }

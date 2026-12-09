@@ -160,6 +160,7 @@ test('expired session, late pricing responses and a new login have isolated cach
   const oldQuery = assert.rejects(refresh())
   const oldSuccess = assert.rejects(api.get('/api/pricing'), axios.isCancel)
   const oldFailure = assert.rejects(api.get('/api/late-401'), axios.isCancel)
+  const oldMutation = assert.rejects(api.post('/api/late-401'), axios.isCancel)
   await assert.rejects(api.get('/api/expire'))
   assert.equal(useAuthStore.getState().auth.user, null)
   assert.equal(client.getQueryData(adminKey), undefined)
@@ -172,7 +173,7 @@ test('expired session, late pricing responses and a new login have isolated cach
   } finally {
     release()
   }
-  await Promise.all([oldQuery, oldSuccess, oldFailure])
+  await Promise.all([oldQuery, oldSuccess, oldFailure, oldMutation])
   assert.deepEqual(useAuthStore.getState().auth.user, member)
   assert.deepEqual(client.getQueryData(key()), ['public'])
   assert.equal(client.getQueryData(adminKey), undefined)
@@ -184,6 +185,59 @@ test('expired session, late pricing responses and a new login have isolated cach
   previous = key()
   auth.setUser({ ...member, group: 'vip', role: 10 })
   assert.notDeepEqual(key(), previous)
+})
+
+test('switching between members refreshes manually cached lists, detail and totals', async (t) => {
+  const client = new QueryClient()
+  const stop = bindViewerQueryCache(client)
+  const { auth } = useAuthStore.getState()
+  t.after(() => {
+    stop()
+    client.clear()
+    auth.reset()
+  })
+
+  const member = { id: 8, username: 'first', role: 1, group: 'default' }
+  auth.setUser(member)
+  const keys = [
+    ['logs', 'common', false, false, 1],
+    ['task-log-detail', false, 'sample'],
+    ['usage-logs-stats', false, false, {}],
+  ]
+  for (const key of keys) client.setQueryData(key, 'first account')
+  auth.setUser({ ...member, quota: 100 })
+  for (const key of keys)
+    assert.equal(client.getQueryData(key), 'first account')
+
+  auth.reset()
+  auth.setUser({ ...member, id: 9, username: 'second' })
+  let requests = 0
+  const fetchNext = () => ++requests
+  for (const key of keys) {
+    assert.equal(client.getQueryData(key), undefined)
+    const value = await client.fetchQuery({
+      queryKey: key,
+      staleTime: Infinity,
+      queryFn: fetchNext,
+    })
+    assert.equal(value, requests)
+  }
+  assert.equal(requests, keys.length)
+  // A workspace account can retain its user ID while its data owner changes.
+  auth.setUser({
+    ...member,
+    id: 9,
+    workspace_subaccount: true,
+    parent_user_id: 20,
+  })
+  client.setQueryData(keys[0], 'workspace 20')
+  auth.setUser({
+    ...member,
+    id: 9,
+    workspace_subaccount: true,
+    parent_user_id: 21,
+  })
+  assert.equal(client.getQueryData(keys[0]), undefined)
 })
 
 test('another tab changing account reloads the view, quota updates keep it', (t) => {

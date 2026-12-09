@@ -21,6 +21,7 @@ import (
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
 )
 
@@ -131,6 +132,10 @@ type RelayInfo struct {
 	// 强制预扣全额。用于异步任务（视频/音乐生成等），因为请求返回后任务仍在运行，
 	// 必须在提交前锁定全额。
 	ForcePreConsume bool
+	// WalletUsageRequest uses a request receipt through synchronous relay settlement.
+	WalletUsageRequest bool
+	// DeliverWalletResponse releases the current attempt after its exact charge is durable.
+	DeliverWalletResponse func() `json:"-"`
 	// Billing 是计费会话，封装了预扣费/结算/退款的统一生命周期。
 	// 初始免费组可为 nil；若 auto 重试切换到付费组，会在发送前创建。
 	Billing BillingSettler
@@ -145,7 +150,8 @@ type RelayInfo struct {
 	// SubscriptionPreConsumed is the amount pre-consumed on subscription item (quota units or 1)
 	SubscriptionPreConsumed int64
 	// SubscriptionPostDelta is the post-consume delta applied to amount_used (quota units; can be negative).
-	SubscriptionPostDelta int64
+	SubscriptionPostDelta  int64
+	SubscriptionSettlement *hosttypes.SubscriptionSettlement
 	// SubscriptionPlanId / SubscriptionPlanTitle are used for logging/UI display.
 	SubscriptionPlanId    int
 	SubscriptionPlanTitle string
@@ -218,6 +224,19 @@ type RelayInfo struct {
 	*ResponsesUsageInfo
 	*ChannelMeta
 	*TaskRelayInfo
+}
+
+// SubscriptionUsage also supports older billing paths that only expose a pre-consume snapshot.
+func (info *RelayInfo) SubscriptionUsage() hosttypes.SubscriptionSettlement {
+	if info.SubscriptionSettlement != nil {
+		return *info.SubscriptionSettlement
+	}
+	return hosttypes.SubscriptionSettlement{
+		Consumed: max(info.SubscriptionPreConsumed+info.SubscriptionPostDelta, 0),
+		Used:     max(info.SubscriptionAmountUsedAfterPreConsume+info.SubscriptionPostDelta, 0),
+		Total:    info.SubscriptionAmountTotal,
+		Applied:  info.SubscriptionPostDelta,
+	}
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
@@ -328,7 +347,8 @@ func (info *RelayInfo) ToString() string {
 	fmt.Fprintf(b, "RelayMode: %d, ", info.RelayMode)
 	fmt.Fprintf(b, "IsStream: %t, ", info.IsStream)
 	fmt.Fprintf(b, "IsPlayground: %t, ", info.IsPlayground)
-	fmt.Fprintf(b, "RequestURLPath: %q, ", info.RequestURLPath)
+	requestPath, _, _ := strings.Cut(info.RequestURLPath, "?")
+	fmt.Fprintf(b, "RequestURLPath: %q, ", requestPath)
 	fmt.Fprintf(b, "OriginModelName: %q, ", info.OriginModelName)
 	fmt.Fprintf(b, "CurrentModelName: %q, ", info.CurrentModel())
 	fmt.Fprintf(b, "EstimatePromptTokens: %d, ", info.estimatePromptTokens)
@@ -366,8 +386,8 @@ func (info *RelayInfo) ToString() string {
 	// Channel metadata (mask ApiKey)
 	if info.ChannelMeta != nil {
 		cm := info.ChannelMeta
-		fmt.Fprintf(b, "ChannelMeta{ Type: %d, Id: %d, IsMultiKey: %t, MultiKeyIndex: %d, BaseURL: %q, ApiType: %d, ApiVersion: %q, Organization: %q, CreateTime: %d, UpstreamModelName: %q, IsModelMapped: %t, SupportStreamOptions: %t, ApiKey: ***masked*** }, ",
-			cm.ChannelType, cm.ChannelId, cm.ChannelIsMultiKey, cm.ChannelMultiKeyIndex, cm.ChannelBaseUrl, cm.ApiType, cm.ApiVersion, cm.Organization, cm.ChannelCreateTime, cm.UpstreamModelName, cm.IsModelMapped, cm.SupportStreamOptions)
+		fmt.Fprintf(b, "ChannelMeta{ Type: %d, Id: %d, IsMultiKey: %t, MultiKeyIndex: %d, Host: %q, ApiType: %d, ApiVersion: %q, Organization: %q, CreateTime: %d, UpstreamModelName: %q, IsModelMapped: %t, SupportStreamOptions: %t, ApiKey: ***masked*** }, ",
+			cm.ChannelType, cm.ChannelId, cm.ChannelIsMultiKey, cm.ChannelMultiKeyIndex, SanitizeURLForLog(cm.ChannelBaseUrl), cm.ApiType, cm.ApiVersion, cm.Organization, cm.ChannelCreateTime, cm.UpstreamModelName, cm.IsModelMapped, cm.SupportStreamOptions)
 	}
 
 	// Responses usage info (non-sensitive)
@@ -573,6 +593,7 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 	reqId := common.GetContextKeyString(c, common.RequestIdKey)
 	if reqId == "" {
 		reqId = common.NewRequestId()
+		c.Set(common.RequestIdKey, reqId)
 	}
 	reasoningEffort := ReasoningEffortFromRequest(request)
 	info := &RelayInfo{
@@ -709,7 +730,7 @@ func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Req
 		return nil, errors.New("request is not a AlphaSearchRequest")
 	case types.RelayFormatTask:
 		info = genBaseRelayInfo(c, nil)
-		info.TaskRelayInfo = &TaskRelayInfo{}
+		info.TaskRelayInfo = &TaskRelayInfo{DurableSubmission: true}
 	case types.RelayFormatMjProxy:
 		info = genBaseRelayInfo(c, nil)
 		info.TaskRelayInfo = &TaskRelayInfo{}
@@ -979,8 +1000,14 @@ func (info *RelayInfo) HasSendResponse() bool {
 }
 
 type TaskRelayInfo struct {
-	Action       string
-	OriginTaskID string
+	// DurableSubmission identifies paid submissions handled by the asynchronous task controller.
+	DurableSubmission  bool
+	Action             string
+	OriginTaskID       string
+	OriginTaskKey      string
+	OriginTaskBaseURL  string
+	OriginTaskKeyIndex int
+	InlineVideoResult  *TaskInfo
 	// PublicTaskID 是提交时预生成的 task_xxxx 格式公开 ID，
 	// 供 DoResponse 在返回给客户端时使用（避免暴露上游真实 ID）。
 	PublicTaskID string
@@ -998,6 +1025,24 @@ type TaskRelayInfo struct {
 	// AssetAliases contains handles authorized against the current account.
 	// It prevents legacy alias caches from being used after account rotation.
 	AssetAliases map[string]string
+	TokenStack   *TokenStackVideoOptions
+}
+
+func (info *RelayInfo) IsDurableTaskSubmission() bool {
+	return info != nil && info.TaskRelayInfo != nil && info.DurableSubmission
+}
+
+// TaskSubmitAcceptedKey prevents resubmission after an upstream acknowledgement.
+const TaskSubmitAcceptedKey = "task_submit_upstream_accepted"
+const TaskSubmitReceiptKey = "task_submit_upstream_receipt"
+
+// A gateway timeout or an unclassified server failure may arrive after a paid
+// job was queued. Only a structured routing rejection proves it was not sent.
+func UnconfirmedTaskHTTPStatus(status int, body []byte) bool {
+	if status < 500 {
+		return false
+	}
+	return !gjson.ValidBytes(body) || gjson.GetBytes(body, "error.code").String() != "model_not_found"
 }
 
 type TaskSubmitReq struct {
@@ -1009,7 +1054,7 @@ type TaskSubmitReq struct {
 	Size                  string                 `json:"size,omitempty"`
 	ReferenceImages       []VideoReference       `json:"reference_images,omitempty"`
 	Video                 *VideoReference        `json:"video,omitempty"`
-	Duration              int                    `json:"duration,omitempty"`
+	Duration              *int                   `json:"duration,omitempty"`
 	Seconds               string                 `json:"seconds,omitempty"`
 	InputReference        string                 `json:"input_reference,omitempty"`
 	Metadata              map[string]interface{} `json:"metadata,omitempty"`
@@ -1033,6 +1078,7 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 	aux := &struct {
 		Metadata json.RawMessage `json:"metadata,omitempty"`
 		Duration json.RawMessage `json:"duration,omitempty"`
+		Image    json.RawMessage `json:"image,omitempty"`
 		*Alias
 	}{
 		Alias: (*Alias)(t),
@@ -1042,17 +1088,40 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	if len(aux.Duration) > 0 {
-		var durationInt int
-		if err := common.Unmarshal(aux.Duration, &durationInt); err == nil {
-			t.Duration = durationInt
-		} else {
-			var durationStr string
-			if err := common.Unmarshal(aux.Duration, &durationStr); err == nil && durationStr != "" {
-				if v, err := strconv.Atoi(durationStr); err == nil {
-					t.Duration = v
-				}
+	if len(aux.Image) > 0 {
+		if common.GetJsonType(aux.Image) == "object" {
+			var ref struct {
+				URL      string          `json:"url"`
+				ImageURL string          `json:"image_url"`
+				FileID   json.RawMessage `json:"file_id"`
 			}
+			if err := common.Unmarshal(aux.Image, &ref); err != nil {
+				return err
+			}
+			t.Image = ref.URL
+			if t.Image == "" {
+				t.Image = ref.ImageURL
+			}
+			if len(ref.FileID) != 0 || strings.TrimSpace(t.Image) == "" {
+				return fmt.Errorf("image requires a URL reference")
+			}
+		} else if err := common.Unmarshal(aux.Image, &t.Image); err != nil {
+			return err
+		}
+	}
+
+	if len(aux.Duration) > 0 {
+		var value *dto.StringValue
+		if err := common.Unmarshal(aux.Duration, &value); err != nil {
+			return fmt.Errorf("duration must be an integer: %w", err)
+		}
+		t.Duration = nil
+		if value != nil {
+			duration, err := ParseTaskDuration(string(*value))
+			if err != nil {
+				return err
+			}
+			t.Duration = &duration
 		}
 	}
 
@@ -1084,6 +1153,28 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 	}
 	return nil
 }
+
+// ParseTaskDuration accepts whole seconds in JSON or string form, including 5.0.
+func ParseTaskDuration(text string) (int, error) {
+	if seconds, err := strconv.Atoi(text); err == nil {
+		return seconds, nil
+	}
+	value, err := decimal.NewFromString(text)
+	if err == nil {
+		if value.IsZero() {
+			return 0, nil
+		}
+		// Bound the exponent before expanding it. A nonzero value outside
+		// these limits is either fractional or cannot fit in a Go int.
+		if value.Exponent() <= 19 && int64(value.Exponent()) >= -int64(len(text)) && value.IsInteger() {
+			if seconds, err := strconv.Atoi(value.StringFixed(0)); err == nil {
+				return seconds, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("duration must be an integer")
+}
+
 func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 	metadata := t.Metadata
 	if metadata != nil {
@@ -1100,18 +1191,24 @@ func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 }
 
 type TaskInfo struct {
+	// OfficialTaskID may become available after the provider accepts the job.
+	OfficialTaskID string `json:"-"`
+	// PublicData holds a provider result stripped of supplier-only fields.
+	PublicData []byte `json:"-"`
 	// BillingResponse contains the provider's terminal usage fields without media payloads.
-	BillingResponse  []byte `json:"-"`
-	Code             int    `json:"code"`
-	TaskID           string `json:"task_id"`
-	Status           string `json:"status"`
-	Reason           string `json:"reason,omitempty"`
-	Url              string `json:"url,omitempty"`
-	RemoteUrl        string `json:"remote_url,omitempty"`
-	Progress         string `json:"progress,omitempty"`
-	PromptTokens     int    `json:"prompt_tokens,omitempty"`
-	CompletionTokens int    `json:"completion_tokens,omitempty"` // 用于按倍率计费
-	TotalTokens      int    `json:"total_tokens,omitempty"`      // 用于按倍率计费
+	// TokenUsageReported distinguishes a measured zero from missing provider counters.
+	TokenUsageReported bool   `json:"-"`
+	BillingResponse    []byte `json:"-"`
+	Code               int    `json:"code"`
+	TaskID             string `json:"task_id"`
+	Status             string `json:"status"`
+	Reason             string `json:"reason,omitempty"`
+	Url                string `json:"url,omitempty"`
+	RemoteUrl          string `json:"remote_url,omitempty"`
+	Progress           string `json:"progress,omitempty"`
+	PromptTokens       int    `json:"prompt_tokens,omitempty"`
+	CompletionTokens   int    `json:"completion_tokens,omitempty"` // 用于按倍率计费
+	TotalTokens        int    `json:"total_tokens,omitempty"`      // 用于按倍率计费
 }
 
 func FailTaskInfo(reason string) *TaskInfo {

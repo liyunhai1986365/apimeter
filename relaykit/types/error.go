@@ -96,6 +96,8 @@ type NewAPIError struct {
 	errorCode      ErrorCode
 	StatusCode     int
 	Metadata       json.RawMessage
+	// AdminTransportReason is recorded only in the failed attempt's admin log.
+	AdminTransportReason string `json:"-"`
 }
 
 // Unwrap enables errors.Is / errors.As to work with NewAPIError by exposing the underlying error.

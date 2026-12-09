@@ -18,10 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useViewerQueryKey } from '@/lib/viewer-query'
 import { Gauge, HeartPulse, Timer } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getDashboardPerfMetricsSummary } from '@/features/performance-metrics/api'
 import {
@@ -97,7 +97,10 @@ function successDotClassName(successRate: number): string {
 export function PerformanceOverview() {
   const { t } = useTranslation()
   const metricsQuery = useQuery({
-    queryKey: useViewerQueryKey('dashboard-perf-metrics-summary', PERFORMANCE_WINDOW_HOURS),
+    queryKey: useViewerQueryKey(
+      'dashboard-perf-metrics-summary',
+      PERFORMANCE_WINDOW_HOURS
+    ),
     queryFn: () => getDashboardPerfMetricsSummary(PERFORMANCE_WINDOW_HOURS),
     staleTime: 60 * 1000,
     retry: false,

@@ -58,6 +58,12 @@ func TestBrowserSessionAuthDoesNotRequireNewAPIUserHeader(t *testing.T) {
 		c.JSON(http.StatusOK, gin.H{"id": c.GetInt("id")})
 	})
 
+	playgroundCalls := 0
+	router.POST("/pg/chat/completions", UserAuth(), MatchPlaygroundViewer, func(c *gin.Context) {
+		playgroundCalls++
+		c.Status(http.StatusNoContent)
+	})
+
 	login := httptest.NewRecorder()
 	router.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/login", nil))
 	require.NotEmpty(t, login.Result().Cookies())
@@ -69,4 +75,34 @@ func TestBrowserSessionAuthDoesNotRequireNewAPIUserHeader(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, response.Code)
 	require.Contains(t, response.Body.String(), `"id":42`)
+
+	for _, tc := range []struct {
+		name    string
+		headers []string
+		status  int
+	}{
+		{"missing legacy header", nil, http.StatusNoContent},
+		{"matching tab", []string{"42"}, http.StatusNoContent},
+		{"previous user", []string{"41"}, http.StatusForbidden},
+		{"ambiguous users", []string{"42", "41"}, http.StatusForbidden},
+		{"malformed id", []string{"no user"}, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", nil)
+			req.AddCookie(login.Result().Cookies()[0])
+			for _, user := range tc.headers {
+				req.Header.Add("New-Api-User", user)
+			}
+			before := playgroundCalls
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+			if tc.status == http.StatusForbidden {
+				require.Equal(t, before, playgroundCalls)
+				require.Contains(t, response.Body.String(), `"code":"access_denied"`)
+			} else {
+				require.Equal(t, before+1, playgroundCalls)
+			}
+		})
+	}
 }

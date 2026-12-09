@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"gopkg.in/yaml.v3"
 )
 
@@ -215,7 +216,7 @@ func GetProfile(id string) (*Profile, bool) {
 	if err != nil {
 		return nil, false
 	}
-	profile, ok := profiles[strings.TrimSpace(id)]
+	profile, ok := profiles[relaycommon.CanonicalTaskProfile(strings.TrimSpace(id))]
 	if !ok {
 		return nil, false
 	}
@@ -450,4 +451,27 @@ func loadProfiles() (map[string]*Profile, error) {
 		})
 	})
 	return profilesByID, profilesErr
+}
+
+// NativeTaskReadAction identifies Kling task queries by their paired creation
+// route. Other GET resources (voices, presets, etc.) have their own contracts.
+func (p *Profile) NativeTaskReadAction(r *ResourceConfig) string {
+	if p.ID != "kling-video" {
+		return ""
+	}
+	switch r.ID {
+	case "turbo_tasks_query", "turbo_tasks_cursor":
+		return "kling-turbo"
+	}
+	if r.Public.Method != "GET" {
+		return ""
+	}
+	path := strings.TrimSuffix(r.Public.Path, "/{id}")
+	for i := range p.Resources {
+		create := &p.Resources[i]
+		if create.AsyncTask.Enabled && create.Public.Path == path {
+			return create.AsyncTask.Action
+		}
+	}
+	return ""
 }

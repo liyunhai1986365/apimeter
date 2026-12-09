@@ -3,6 +3,8 @@ package model
 import (
 	"fmt"
 	"strings"
+
+	"github.com/tidwall/gjson"
 )
 
 func billingLogAmount(log Log) (lineType string, amount int64, ok bool) {
@@ -12,6 +14,9 @@ func billingLogAmount(log Log) (lineType string, amount int64, ok bool) {
 	case LogTypeConsume:
 		return AccountLedgerEntryTypeConsume, -int64(log.Quota), true
 	case LogTypeRefund:
+		if gjson.Get(log.Other, "reservation_only").Bool() {
+			return "", 0, false
+		}
 		return AccountLedgerEntryTypeRefund, int64(log.Quota), true
 	case LogTypeManage:
 		if log.Quota == 0 {

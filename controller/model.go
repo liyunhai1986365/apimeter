@@ -325,7 +325,7 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	return modelListGroups{
 		userGroup:   userGroup,
 		tokenGroup:  tokenGroup,
-		ownerGroups: []string{group},
+		ownerGroups: []string{service.FixedRoutingGroup(c, group)},
 	}, nil
 }
 

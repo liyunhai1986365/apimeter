@@ -2,6 +2,7 @@ package sora
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
@@ -22,6 +23,48 @@ func nativeXAI(info *relaycommon.RelayInfo) bool {
 	return err == nil && (info.ChannelBaseUrl == "" || strings.EqualFold(u.Hostname(), "api.x.ai"))
 }
 
+func xaiVideoDuration(req relaycommon.TaskSubmitReq, action string) (int, error) {
+	if action == "video_edit" {
+		// Edits inherit the input length and reserve the maximum billable duration.
+		return 9, nil
+	}
+	if action == "video_extension" {
+		return taskcommon.VideoDuration(&req, 6, 2, 10)
+	}
+	return taskcommon.VideoDuration(&req, 8, 1, 15)
+}
+
+// Read the selected metadata field before its JSON number is rounded to a float64.
+func applyXAIMetadataDuration(c *gin.Context, req *relaycommon.TaskSubmitReq) error {
+	if req.Duration != nil || req.Seconds != "" || (req.Metadata["duration"] == nil && req.Metadata["seconds"] == nil) {
+		return nil
+	}
+	var body struct {
+		Metadata json.RawMessage `json:"metadata"`
+	}
+	if err := common.UnmarshalBodyReusable(c, &body); err != nil {
+		return err
+	}
+	var fields struct {
+		Duration json.RawMessage `json:"duration"`
+		Seconds  json.RawMessage `json:"seconds"`
+	}
+	// Legacy clients can supply metadata as a JSON-encoded string.
+	if err := common.UnmarshalJsonStr(common.JsonRawMessageToString(body.Metadata), &fields); err != nil {
+		return err
+	}
+	raw := fields.Duration
+	if req.Metadata["duration"] == nil {
+		raw = fields.Seconds
+	}
+	duration, err := relaycommon.ParseTaskDuration(common.JsonRawMessageToString(raw))
+	if err != nil {
+		return err
+	}
+	req.Duration = &duration
+	return nil
+}
+
 func xaiVideoBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
 	req, err := relaycommon.GetTaskRequest(c)
 	if err != nil {
@@ -39,8 +82,7 @@ func xaiVideoBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error
 			body[key] = v
 		}
 	}
-	// Only URL references belong to a relay request. Provider account file IDs
-	// must not be passed through with the channel's credentials.
+	// Account-scoped file IDs and custom voices cannot be used with a shared channel key.
 	for _, key := range []string{"image", "video", "last_frame"} {
 		if v := body[key]; v != nil {
 			ref, err := xaiMedia(v)
@@ -57,17 +99,10 @@ func xaiVideoBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error
 				return nil, fmt.Errorf("%s must be an array", key)
 			}
 			refs := make([]map[string]any, 0, len(items))
-			for _, item := range items {
-				ref, err := xaiMedia(item)
+			for index, item := range items {
+				ref, err := xaiReference(key, item)
 				if err != nil {
-					return nil, err
-				}
-				if key == "keyframes" {
-					if m, ok := item.(map[string]any); ok {
-						if t, exists := m["time"]; exists {
-							ref["time"] = t
-						}
-					}
+					return nil, fmt.Errorf("%s[%d]: %w", key, index, err)
 				}
 				refs = append(refs, ref)
 			}
@@ -80,14 +115,14 @@ func xaiVideoBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error
 		}
 		body = map[string]any{"model": info.UpstreamModelName, "video": body["video"], "prompt": req.Prompt}
 		if info.Action == "video_extension" {
-			d, err := taskcommon.VideoDuration(&req, 6, 2, 10)
+			d, err := xaiVideoDuration(req, info.Action)
 			if err != nil {
 				return nil, err
 			}
 			body["duration"] = d
 		}
 	} else {
-		d, err := taskcommon.VideoDuration(&req, 8, 1, 15)
+		d, err := xaiVideoDuration(req, info.Action)
 		if err != nil {
 			return nil, err
 		}
@@ -137,6 +172,54 @@ func xaiVideoBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error
 	}
 	raw, err := common.Marshal(body)
 	return bytes.NewReader(raw), err
+}
+
+func xaiReference(key string, item any) (map[string]any, error) {
+	obj, _ := item.(map[string]any)
+	if _, privateFile := obj["file_id"]; privateFile {
+		return nil, fmt.Errorf("file_id is not supported")
+	}
+	switch key {
+	case "reference_audios":
+		if raw, present := obj["voice_id"]; present {
+			name, _ := raw.(string)
+			voice := strings.ToLower(strings.TrimSpace(name))
+			if !xaiPresetVoice(voice) {
+				return nil, fmt.Errorf("voice_id must be an xAI preset voice")
+			}
+			return map[string]any{"voice_id": voice}, nil
+		}
+	case "keyframes":
+		source, timestamp := obj["image"], obj["timestamp_s"]
+		if source == nil {
+			// Older clients express a timed frame as {url, time}.
+			source = item
+			if timestamp == nil {
+				timestamp = obj["time"]
+			}
+		}
+		image, err := xaiMedia(source)
+		if err != nil {
+			return nil, err
+		}
+		seconds, valid := timestamp.(float64)
+		if !valid || seconds < 0 {
+			return nil, fmt.Errorf("timestamp_s must be a non-negative number")
+		}
+		return map[string]any{"image": image, "timestamp_s": seconds}, nil
+	}
+	return xaiMedia(item)
+}
+
+// Preset names are shared across xAI accounts. Custom voice IDs are owned by the upstream team.
+func xaiPresetVoice(voice string) bool {
+	switch voice {
+	case "ara", "atlas", "altair", "aurora", "carina", "castor", "celeste", "cosmo", "eve",
+		"helios", "helix", "iris", "kepler", "leo", "liora", "lumen", "luna", "lux",
+		"naksh", "orion", "perseus", "rex", "rigel", "sal", "sirius", "ursa", "zagan", "zenith":
+		return true
+	}
+	return false
 }
 
 func xaiMedia(v any) (map[string]any, error) {

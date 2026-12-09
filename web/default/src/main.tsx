@@ -40,9 +40,9 @@ import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
 import './i18n/config'
+import { bindViewerQueryCache } from './lib/viewer-query'
 // Generated Routes
 import { routeTree } from './routeTree.gen'
-import { bindViewerQueryCache } from './lib/viewer-query'
 // Styles
 import './styles/index.css'
 

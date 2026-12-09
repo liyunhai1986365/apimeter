@@ -17,6 +17,17 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestAssetListPageTransportErrorHidesURL(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "unsupported://example.invalid/page?credential=test-page-key", nil)
+	require.NoError(t, err)
+	_, _, err = readAssetListPage(http.DefaultClient, req)
+	require.EqualError(t, err, "upstream error: do request failed")
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel()
+	_, _, err = readAssetListPage(http.DefaultClient, req.WithContext(ctx))
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func TestAssetListPagesSeparateAuthAndFiltersAndDoNotCache(t *testing.T) {
 	blocked, release := make(chan struct{}), make(chan struct{})
 	var once, releaseOnce sync.Once

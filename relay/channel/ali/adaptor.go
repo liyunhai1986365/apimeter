@@ -234,7 +234,14 @@ func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dt
 func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.EmbeddingRequest) (any, error) {
 	if isMultimodalEmbeddingModel(info.UpstreamModelName) {
 		request.Model = info.UpstreamModelName
-		return convertToMultimodalEmbeddingRequest(request)
+		converted, err := convertToMultimodalEmbeddingRequest(request)
+		if err != nil {
+			return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if c != nil {
+			c.Set(embeddingCountKey, embeddingCount(converted.Model, len(converted.Input.Contents), false))
+		}
+		return converted, nil
 	}
 	return request, nil
 }

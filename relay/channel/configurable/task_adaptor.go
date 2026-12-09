@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ type TaskAdaptor struct {
 	profile            *Profile
 	selectedSubmitPath string
 	selectedFetchResp  *ResponseConfig
+	fetchedTaskID      string
 }
 
 func ExtractNativeModel(c *gin.Context, profile *Profile) (string, error) {
@@ -95,6 +97,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	}
 	if a.profile != nil && IsYHProfile(a.profile.ID) {
 		validate = validateYHVideoTaskRequest
+	}
+	if a.profile != nil && a.profile.ID == relaycommon.TokenStackProfileID {
+		validate = validateTokenStackVideoRequest
 	}
 	if a.profile != nil && relaycommon.IsMagiVideoProfile(a.profile.ID) {
 		validate = validateMagiVideo
@@ -169,6 +174,9 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 				return nil, err
 			}
 		}
+		if profile.ID == relaycommon.TokenStackProfileID {
+			return prepareTokenStackVideo(c, info, body)
+		}
 		return bytes.NewReader(body), nil
 	}
 	req, err := relaycommon.GetTaskRequest(c)
@@ -198,6 +206,9 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		if err != nil {
 			return nil, err
 		}
+	}
+	if profile.ID == relaycommon.TokenStackProfileID {
+		return prepareTokenStackVideo(c, info, data)
 	}
 	return bytes.NewReader(data), nil
 }
@@ -259,21 +270,58 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		return "", nil, service.TaskErrorWrapper(err, "configurable_profile_error", http.StatusBadRequest)
 	}
 	responseBody, err := io.ReadAll(resp.Body)
+	if profile.ID == relaycommon.OfficialMagiProfileID {
+		responseBody, err = sandAcceptedReceipt(resp, responseBody, err, a.selectedSubmitPath)
+	}
 	if err != nil {
 		return "", nil, service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusInternalServerError)
 	}
 	_ = resp.Body.Close()
 
-	idValue := gjson.GetBytes(responseBody, profile.videoSubmit().Response.TaskIDPath)
+	responseConfig := profile.videoSubmit().Response
+	if profile.ID == "kling-video" {
+		for i := range profile.Resources {
+			r := &profile.Resources[i]
+			if r.AsyncTask.Enabled && r.Upstream.Path == a.selectedSubmitPath {
+				responseConfig = r.AsyncTask.Response
+				break
+			}
+		}
+	}
+	idValue := gjson.GetBytes(responseBody, responseConfig.TaskIDPath)
 	officialID := gjson.GetBytes(responseBody, "upstream_task_id")
-	taskID := strings.TrimSpace(idValue.String())
-	if !gjson.ValidBytes(responseBody) || idValue.Type != gjson.String || taskID == "" ||
+	taskID := strings.TrimSpace(idValue.Str)
+	if profile.ID == relaycommon.OfficialMagiProfileID {
+		taskID = idValue.Str
+	}
+	if profile.ID == "kling-video" {
+		id, definiteRejection, receiptErr := KlingSubmitReceipt(responseBody, responseConfig.TaskIDPath)
+		if receiptErr != nil {
+			return id, nil, service.TaskErrorWrapper(receiptErr, "invalid_response", http.StatusBadGateway)
+		}
+		taskID = id
+		if !definiteRejection {
+			info.InlineVideoResult = ParseConfiguredTaskInfo(responseConfig, responseBody)
+		}
+		if definiteRejection {
+			c.Set(relaycommon.TaskSubmitAcceptedKey, false)
+			return "", nil, service.TaskErrorWrapper(errors.New("Kling rejected task submission"), "task_failed", http.StatusBadRequest)
+		}
+	}
+	if !gjson.ValidBytes(responseBody) || taskID == "" ||
 		(officialID.Exists() && (officialID.Type != gjson.String || strings.TrimSpace(officialID.String()) == "")) {
 		taskErr := service.TaskErrorWrapper(fmt.Errorf("upstream task ID must be a non-empty string in a valid JSON response"), "invalid_response", http.StatusBadGateway)
 		if a.isNativeSubmitRequest(c) && profile.videoNative().Submit.Response.Passthrough {
 			taskErr.RawBody = responseBody
 		}
 		return "", nil, taskErr
+	}
+	if profile.ID == relaycommon.TokenStackProfileID {
+		// Only the creation receipt belongs in the public task record.
+		responseBody, err = BuildVolcengineVideoTaskCreateResponse(taskID)
+		if err != nil {
+			return "", nil, service.TaskErrorWrapper(err, "invalid_response", http.StatusBadGateway)
+		}
 	}
 
 	if profile.ID == relaycommon.OfficialMagiProfileID && isSandSubmitPath(c.Request.URL.Path) {
@@ -317,7 +365,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		if err != nil {
 			return "", nil, service.TaskErrorWrapper(err, "build_openai_video_response_failed", http.StatusInternalServerError)
 		}
-		if relaycommon.IsMagiVideoProfile(profile.ID) {
+		if relaycommon.IsMagiVideoProfile(profile.ID) || profile.ID == relaycommon.TokenStackProfileID {
 			c.Set(NativeTaskSubmitResponseKey, ovBody)
 		} else {
 			c.Data(http.StatusOK, "application/json", ovBody)
@@ -369,6 +417,7 @@ func (a *TaskAdaptor) fetchTask(ctx context.Context, baseUrl, key string, body m
 	if taskID == "" {
 		return nil, fmt.Errorf("invalid task_id")
 	}
+	a.fetchedTaskID = taskID
 	fetch := profile.videoFetch()
 	path := fetch.Path
 	a.selectedFetchResp = nil
@@ -379,7 +428,11 @@ func (a *TaskAdaptor) fetchTask(ctx context.Context, baseUrl, key string, body m
 			break
 		}
 	}
-	url := joinURL(baseUrl, strings.ReplaceAll(path, "{task_id}", taskID))
+	pathID := taskID
+	if profile.ID == relaycommon.OfficialMagiProfileID {
+		pathID = url.PathEscape(taskID)
+	}
+	url := joinURL(baseUrl, strings.ReplaceAll(path, "{task_id}", pathID))
 	if profile.ID == "seedance-yh" {
 		url = YHURL(baseUrl, strings.ReplaceAll(path, "{task_id}", taskID))
 	}
@@ -429,13 +482,24 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		}
 	}
 	resp := a.fetchResponseConfig()
+	if profile.ID == "kling-video" && a.fetchedTaskID != "" {
+		if err := relaycommon.ValidateKlingQueryReceipt(respBody, a.fetchedTaskID, resp.TaskIDPath == "data.0.id"); err != nil {
+			return nil, err
+		}
+	}
 	result := ParseConfiguredTaskInfo(resp, respBody)
+	if profile.ID == relaycommon.OfficialMagiProfileID {
+		result.TaskID = gjson.GetBytes(respBody, "id").Str
+	}
 	if profile.ID == "seedance-yh" && result.Status != model.TaskStatusFailure {
 		result.Reason = ""
 	}
 	if relaycommon.IsSeedanceVideoProfile(profile.ID) {
 		result.TaskID = firstJSONString(respBody, configuredTaskIDPath(resp, respBody))
 		result.Status = mapStatus(resp.StatusMap, firstJSONString(respBody, configuredTaskStatusPath(resp, respBody)))
+	}
+	if profile.ID == relaycommon.TokenStackProfileID {
+		return parseTokenStackResult(respBody, result)
 	}
 	return result, nil
 }
@@ -467,6 +531,12 @@ func (a *TaskAdaptor) ValidateTaskStatus(body []byte) error {
 func (a *TaskAdaptor) ValidateTaskIdentity(body []byte, info *relaycommon.TaskInfo, upstreamID, officialID string) error {
 	if _, err := a.requireProfile(); err != nil {
 		return err
+	}
+	if a.profile.ID == relaycommon.TokenStackProfileID {
+		if info == nil || officialID != "" && info.OfficialTaskID != officialID {
+			return fmt.Errorf("upstream returned a different official task ID")
+		}
+		return relaycommon.ValidateSeedanceTaskIdentity(body, info, upstreamID, "", "platform_task_id")
 	}
 	return relaycommon.ValidateSeedanceTaskIdentity(body, info, upstreamID, officialID, configuredTaskIDPath(a.fetchResponseConfig(), body))
 }
@@ -508,12 +578,13 @@ func ParseConfiguredTaskInfo(resp ResponseConfig, respBody []byte) *relaycommon.
 			"task.id",
 			"data.task_id",
 		),
-		Status:   status,
-		Reason:   configuredTaskFailureReason(resp, respBody),
-		Url:      firstJSONString(respBody, resp.ResultURLPath, "content.video_url", "data.result_url"),
-		Progress: progressString(gjson.GetBytes(respBody, resp.ProgressPath)),
+		Status:          status,
+		BillingResponse: respBody,
+		Reason:          configuredTaskFailureReason(resp, respBody),
+		Url:             firstJSONString(respBody, resp.ResultURLPath, "content.video_url", "data.result_url"),
+		Progress:        progressString(gjson.GetBytes(respBody, resp.ProgressPath)),
 	}
-	if totalTokens := firstPositiveJSONInt(respBody,
+	if totalTokens, found := firstTaskTokenCount(respBody,
 		resp.TotalTokensPath,
 		"usage.total_tokens",
 		"task.usage.total_tokens",
@@ -522,10 +593,11 @@ func ParseConfiguredTaskInfo(resp ResponseConfig, respBody []byte) *relaycommon.
 		"data.task.metadata.usage.total_tokens",
 		"data.data.task.usage.total_tokens",
 		"data.data.task.metadata.usage.total_tokens",
-	); totalTokens > 0 {
+	); found {
+		info.TokenUsageReported = true
 		info.TotalTokens = totalTokens
 	}
-	if completionTokens := firstPositiveJSONInt(respBody,
+	if completionTokens, found := firstTaskTokenCount(respBody,
 		resp.CompletionTokensPath,
 		"usage.completion_tokens",
 		"task.usage.completion_tokens",
@@ -534,7 +606,8 @@ func ParseConfiguredTaskInfo(resp ResponseConfig, respBody []byte) *relaycommon.
 		"data.task.metadata.usage.completion_tokens",
 		"data.data.task.usage.completion_tokens",
 		"data.data.task.metadata.usage.completion_tokens",
-	); completionTokens > 0 {
+	); found {
+		info.TokenUsageReported = true
 		info.CompletionTokens = completionTokens
 		if info.TotalTokens == 0 {
 			info.TotalTokens = completionTokens
@@ -680,21 +753,25 @@ func firstJSONString(data []byte, paths ...string) string {
 	return ""
 }
 
-func firstPositiveJSONInt(data []byte, paths ...string) int {
+func firstTaskTokenCount(data []byte, paths ...string) (int, bool) {
+	hasZero := false
 	for _, path := range paths {
 		path = strings.TrimSpace(path)
 		if path == "" {
 			continue
 		}
-		result := gjson.GetBytes(data, path)
-		if !result.Exists() {
+		v := gjson.GetBytes(data, path)
+		if v.Type != gjson.Number && v.Type != gjson.String {
 			continue
 		}
-		if value := int(result.Int()); value > 0 {
-			return value
+		if count, err := strconv.Atoi(v.String()); err == nil {
+			if count > 0 {
+				return count, true
+			}
+			hasZero = hasZero || count == 0
 		}
 	}
-	return 0
+	return 0, hasZero
 }
 
 func profileForTask(task *model.Task) *Profile {
@@ -1175,7 +1252,17 @@ func (a *TaskAdaptor) selectVideoSubmitPath(req relaycommon.TaskSubmitReq, info 
 	if err != nil {
 		return ""
 	}
-	return selectEndpointPath(a.profile.videoSubmit(), source, info)
+	path := selectEndpointPath(a.profile.videoSubmit(), source, info)
+	if a.profile.ID == "kling-video" {
+		for i := range a.profile.Resources {
+			r := &a.profile.Resources[i]
+			if r.AsyncTask.Enabled && r.Upstream.Path == path {
+				info.Action = r.AsyncTask.Action
+				break
+			}
+		}
+	}
+	return path
 }
 
 func taskRequestSource(req relaycommon.TaskSubmitReq) (map[string]any, error) {
@@ -1824,4 +1911,32 @@ func buildKlingJWT(apiKey string) (string, error) {
 	})
 	token.Header["typ"] = "JWT"
 	return token.SignedString([]byte(secretKey))
+}
+
+// Kling returns both string handles and exact integer IDs. A business rejection
+// accompanied by an ID cannot establish whether the task was accepted.
+func KlingSubmitReceipt(body []byte, path string) (string, bool, error) {
+	value := gjson.GetBytes(body, path)
+	id := klingTaskID(value)
+	code := gjson.GetBytes(body, "code")
+	if gjson.ValidBytes(body) && code.Type == gjson.Number {
+		if code.Num == 0 && id != "" {
+			return id, false, nil
+		}
+		if code.Num != 0 && (value.Type == gjson.Null || value.Type == gjson.String && strings.TrimSpace(value.Str) == "") {
+			return "", true, nil
+		}
+	}
+	return id, false, errors.New("unconfirmed Kling task receipt")
+}
+func klingTaskID(value gjson.Result) string {
+	switch value.Type {
+	case gjson.String:
+		return strings.TrimSpace(value.Str)
+	case gjson.Number:
+		if value.Raw != "0" && strings.Trim(value.Raw, "0123456789") == "" {
+			return value.Raw
+		}
+	}
+	return ""
 }

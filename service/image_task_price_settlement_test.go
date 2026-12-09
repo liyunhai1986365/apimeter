@@ -76,9 +76,9 @@ func TestImageTaskPricePollingWithIncompleteUsage(t *testing.T) {
 						return body, http.StatusOK, true, nil
 					}
 					ch := &model.Channel{Id: 943, Type: 1, Key: "dummy"}
-					require.NoError(t, updateImageSingleTask(context.Background(), ch, task.TaskID, map[string]*model.Task{task.TaskID: task}))
+					require.NoError(t, updateImageSingleTask(context.Background(), ch, task))
 					// Repeated successful polling must neither refund nor log twice.
-					require.NoError(t, updateImageSingleTask(context.Background(), ch, task.TaskID, map[string]*model.Task{task.TaskID: task}))
+					require.NoError(t, updateImageSingleTask(context.Background(), ch, task))
 					require.Equal(t, model.TaskStatus(model.TaskStatusSuccess), task.Status)
 					require.Equal(t, tc.actual, task.Quota)
 					require.Equal(t, initial-tc.actual, getTokenRemainQuota(t, 942))

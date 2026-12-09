@@ -85,7 +85,13 @@ function viewerChanged(previous: AuthUser | null, next: AuthUser | null) {
   return (
     previous?.id !== next?.id ||
     previous?.role !== next?.role ||
-    previous?.group !== next?.group
+    previous?.group !== next?.group ||
+    (previous?.parent_user_id ?? 0) !== (next?.parent_user_id ?? 0) ||
+    Boolean(previous?.workspace_subaccount) !==
+      Boolean(next?.workspace_subaccount) ||
+    Boolean(previous?.has_agent) !== Boolean(next?.has_agent) ||
+    Boolean(previous?.must_change_password) !==
+      Boolean(next?.must_change_password)
   )
 }
 

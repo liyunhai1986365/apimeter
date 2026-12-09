@@ -234,6 +234,87 @@ func FindScopedAssetBindingsContext(ctx context.Context, channelID, userID int, 
 	return active, err
 }
 
+// AssetPollBindingUnchanged verifies an ordinary detail response against one
+// fresh database snapshot. Aliases, old relationship formats and changes are
+// handled by the regular registration path. The caller's binding is only a hint.
+func AssetPollBindingUnchanged(ctx context.Context, known AssetBinding, checkGroup bool) (bool, error) {
+	if (known.Kind != "asset" && known.Kind != "group") || known.CanonicalID != known.ID || known.ExpiresAt != 0 {
+		return false, nil
+	}
+	kinds := []string{known.Kind}
+	handle := assetBindingKey(known.ID)
+	digests := []string{handle}
+	groupHandle := assetBindingKey(known.GroupID)
+	if checkGroup {
+		kinds = append(kinds, "group")
+		digests = append(digests, groupHandle)
+	}
+	db := DB.WithContext(ctx)
+	owners := assetHandleCandidateQueryScoped(db, kinds, digests, &known)
+	if db.Dialector.Name() == common.DatabaseTypeMySQL {
+		owners = owners.Select("asset_candidates.*")
+	}
+	keys := assetLifecycleKeys(known)
+	identities := assetIdentityStates(db, keys)
+	var rows []ConfigurableResourceState
+	if err := db.Table("(? UNION ALL ?) AS poll_rows", owners, identities).Find(&rows).Error; err != nil {
+		return false, err
+	}
+
+	// Only accept a complete canonical family with the expected direct parent.
+	// Additional parents (including historical aliases) need full traversal.
+	owner := strconv.Itoa(known.UserID)
+	foundHandle, foundGroup, checked := false, false, 0
+	for _, row := range rows {
+		if row.ProfileID == assetBindingLockProfile {
+			if row.Status != ConfigurableResourceStateStatusActive || row.StateValue != assetLifecycleRelated {
+				return false, nil
+			}
+			var metadata assetIdentityMetadata
+			if err := common.UnmarshalJsonStr(row.Metadata, &metadata); err != nil {
+				return false, err
+			}
+			if row.StateKey == keys[0] && known.Kind == "asset" && known.GroupID != "" {
+				if len(metadata.Parents) != 1 || metadata.Parents[0] != known.GroupID {
+					return false, nil
+				}
+			} else if len(metadata.Parents) != 0 {
+				return false, nil
+			}
+			checked++
+			continue
+		}
+		isHandle := row.ResourceID == known.Kind && row.StateKey == handle
+		isGroup := checkGroup && row.ResourceID == "group" && row.StateKey == groupHandle
+		if !isHandle && !isGroup {
+			continue
+		}
+		if row.StateValue != owner || row.Status != ConfigurableResourceStateStatusActive {
+			return false, nil
+		}
+		var stored AssetBinding
+		if err := common.UnmarshalJsonStr(row.Metadata, &stored); err != nil {
+			return false, err
+		}
+		if isHandle {
+			if foundHandle || stored != known {
+				return false, nil
+			}
+			foundHandle = true
+		} else {
+			if foundGroup || stored.ID != known.GroupID || stored.CanonicalID != known.GroupID ||
+				stored.UserID != known.UserID || stored.ChannelID != known.ChannelID || stored.Scope != known.Scope ||
+				stored.Kind != "group" || stored.ExpiresAt != 0 || (stored.Project != "" && stored.Project != known.Project) {
+				return false, nil
+			}
+			foundGroup = true
+		}
+	}
+	// A provider group may have no local ownership row. In that case there is
+	// no project or alias to resolve; its active identity is still required.
+	return foundHandle && checked == len(keys), nil
+}
+
 // Batch global conflict checks for the entire alias set after acquiring its
 // handle mutexes. Claims must still check other channels and account scopes.
 func assetRegistrationStates(db *gorm.DB, bindings []AssetBinding) (map[string][]ConfigurableResourceState, error) {

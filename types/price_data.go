@@ -9,6 +9,17 @@ import (
 
 const OpenAICacheCreation12hMultiplier = 2
 
+// SubscriptionSettlement separates the request charge from changes to the
+// current period. A reset may have already released some or all of its hold.
+type SubscriptionSettlement struct {
+	Replayed    bool // Another settlement already committed for this request.
+	Consumed    int64
+	Uncollected int64 // Delivered usage that exceeded the subscription limit.
+	Applied     int64
+	Used        int64
+	Total       int64
+}
+
 type GroupRatioInfo struct {
 	GroupRatio        float64
 	GroupSpecialRatio float64
@@ -46,8 +57,9 @@ type PriceData struct {
 	AudioCompletionRatio float64
 	OtherRatios          map[string]float64
 	UsePrice             bool
-	Quota                int // 按次计费的最终额度（MJ / Task）
-	QuotaToPreConsume    int // 按量计费的预消耗额度
+	Quota                int  // 按次计费的最终额度（MJ / Task）
+	QuotaToPreConsume    int  // 按量计费的预消耗额度
+	PreConsumePerSecond  bool `json:"-"` // The configured video hold is a rate, separate from the expression's total.
 	GroupRatioInfo       GroupRatioInfo
 }
 

@@ -18,7 +18,7 @@ import (
 // is skipped there; SQLite's single-writer model makes one of two conflicting
 // transactions fail instead of both committing.
 func lockForUpdate(tx *gorm.DB) *gorm.DB {
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+	if tx.Dialector.Name() == common.DatabaseTypeSQLite {
 		return tx
 	}
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"})
@@ -28,7 +28,7 @@ func lockForUpdate(tx *gorm.DB) *gorm.DB {
 // serializing one another. GORM's MySQL 5.7 dialect emits LOCK IN SHARE MODE;
 // PostgreSQL and MySQL 8 use FOR SHARE. SQLite keeps its write reservation.
 func lockForShare(tx *gorm.DB) *gorm.DB {
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+	if tx.Dialector.Name() == common.DatabaseTypeSQLite {
 		return tx
 	}
 	return tx.Clauses(clause.Locking{Strength: "SHARE"})

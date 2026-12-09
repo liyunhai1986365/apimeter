@@ -121,9 +121,13 @@ func CreateSystemTask(taskType string, payload any, state any) (*SystemTask, err
 	return task, nil
 }
 
+func scheduledSystemTasks(db *gorm.DB) *gorm.DB {
+	return db.Model(&SystemTask{}).Where("type NOT IN ?", []string{SystemTaskTypeSubmissionRecovery, systemTaskTypeSubmissionPayload})
+}
+
 func GetSystemTaskByTaskID(taskID string) (*SystemTask, error) {
 	var task SystemTask
-	if err := DB.Where("task_id = ?", taskID).First(&task).Error; err != nil {
+	if err := scheduledSystemTasks(DB).Where("task_id = ?", taskID).First(&task).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
@@ -186,7 +190,7 @@ func ListSystemTasks(limit int) ([]*SystemTask, error) {
 		limit = 100
 	}
 	var tasks []*SystemTask
-	err := DB.Order("id desc").Limit(limit).Find(&tasks).Error
+	err := scheduledSystemTasks(DB).Order("id desc").Limit(limit).Find(&tasks).Error
 	return tasks, err
 }
 
@@ -202,12 +206,12 @@ func ListSystemTasksPage(startIdx int, pageSize int) ([]*SystemTask, int64, erro
 	}
 
 	var total int64
-	if err := DB.Model(&SystemTask{}).Count(&total).Error; err != nil {
+	if err := scheduledSystemTasks(DB).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
 	var tasks []*SystemTask
-	err := DB.Order("id desc").Limit(pageSize).Offset(startIdx).Find(&tasks).Error
+	err := scheduledSystemTasks(DB).Order("id desc").Limit(pageSize).Offset(startIdx).Find(&tasks).Error
 	return tasks, total, err
 }
 
@@ -330,43 +334,42 @@ func acquireSystemTaskLock(taskType string, taskID string, lockedBy string, now 
 	return true, existing.TaskID, nil
 }
 
+// MySQL normally reports changed rows, so repeating an identical progress
+// update or heartbeat in the same second can legitimately affect zero rows.
+func updateOwnedSystemTask(owned *gorm.DB, values map[string]any) error {
+	return owned.Transaction(func(tx *gorm.DB) error {
+		result := tx.Session(&gorm.Session{}).Updates(values)
+		if result.Error != nil || result.RowsAffected > 0 {
+			return result.Error
+		}
+		var matches int64
+		if err := tx.Where(values).Count(&matches).Error; err != nil {
+			return err
+		}
+		if matches == 0 {
+			return ErrSystemTaskLockLost
+		}
+		return nil
+	})
+}
+
 func UpdateSystemTaskState(taskID string, lockedBy string, state any) error {
 	stateText, err := marshalSystemTaskJSON(state)
 	if err != nil {
 		return err
 	}
 	now := common.GetTimestamp()
-	result := DB.Model(&SystemTask{}).
+	owned := DB.Model(&SystemTask{}).
 		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
-		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
-		Updates(map[string]any{
-			"state":      stateText,
-			"updated_at": now,
-		})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return ErrSystemTaskLockLost
-	}
-	return nil
+		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now)
+	return updateOwnedSystemTask(owned, map[string]any{"state": stateText, "updated_at": now})
 }
 
 func RenewSystemTaskLock(taskID string, lockedBy string, lockUntil int64) error {
 	now := common.GetTimestamp()
-	result := DB.Model(&SystemTaskLock{}).
-		Where("task_id = ? AND locked_by = ? AND locked_until >= ?", taskID, lockedBy, now).
-		Updates(map[string]any{
-			"locked_until": lockUntil,
-			"updated_at":   now,
-		})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return ErrSystemTaskLockLost
-	}
-	return nil
+	owned := DB.Model(&SystemTaskLock{}).
+		Where("task_id = ? AND locked_by = ? AND locked_until >= ?", taskID, lockedBy, now)
+	return updateOwnedSystemTask(owned, map[string]any{"locked_until": lockUntil, "updated_at": now})
 }
 
 func MarkSystemTaskLeaseExpired(taskID string) error {

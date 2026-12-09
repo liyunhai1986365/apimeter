@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -15,7 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	agentservice "github.com/QuantumNous/new-api/service/agent"
 	"github.com/QuantumNous/new-api/service/authz"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-contrib/sessions"
@@ -120,6 +120,17 @@ func UserAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		authHelper(c, common.RoleCommonUser)
 	}
+}
+
+// MatchPlaygroundViewer binds a submitted conversation to the page that rendered it.
+// The browser can switch its session cookie before another tab sees the login change.
+func MatchPlaygroundViewer(c *gin.Context) {
+	viewers := c.Request.Header.Values("New-Api-User")
+	if len(viewers) > 0 && (len(viewers) != 1 || viewers[0] != strconv.Itoa(c.GetInt("id"))) {
+		abortWithOpenAiMessage(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgAuthUserIdMismatch), types.ErrorCodeAccessDenied)
+		return
+	}
+	c.Next()
 }
 
 // BrowserSessionAuth authenticates top-level browser navigations using the
@@ -576,63 +587,38 @@ func TokenAuth() func(c *gin.Context) {
 		if tokenGroup == "" {
 			tokenGroup = service.AutoGroupName
 		}
-		checkUserGroup := userGroup
-		if tokenGroup != "" {
-			if tokenGroup != "auto" {
-				checkGroup := tokenGroup
-				if agentGroup, ok := agentservice.ResolveGroupFromRequest(c, tokenGroup); ok {
-					checkGroup = agentGroup.SystemGroupName
-					if !agentservice.UserCanSeeGroup(agentCtx, userGroup, agentGroup.GroupName) {
-						abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("无权访问 %s 分组", tokenGroup))
-						return
-					}
-				}
-				if model.IsUserOwnedProviderGroup(checkGroup) {
-					ok, err := model.UserOwnsProviderGroup(token.UserId, checkGroup)
-					if err != nil {
-						common.SysLog(fmt.Sprintf("TokenAuth UserOwnsProviderGroup error for user %d: %v", token.UserId, err))
-						abortWithOpenAiMessage(c, http.StatusInternalServerError,
-							common.TranslateMessage(c, i18n.MsgDatabaseError))
-						return
-					}
-					if !ok {
-						abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("无权访问 %s 分组", tokenGroup))
-						return
-					}
-					userGroup = tokenGroup
-					common.SetContextKey(c, constant.ContextKeyUsingGroup, userGroup)
-					err = SetupContextForToken(c, token, parts...)
-					if err != nil {
-						return
-					}
-					c.Next()
-					return
-				}
-				// check common.UserUsableGroups[userGroup]
-				if agentCtx != nil {
-					if !agentservice.UserCanSeeGroup(agentCtx, userGroup, checkGroup) {
-						abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("无权访问 %s 分组", tokenGroup))
-						return
-					}
-				} else {
-					if _, ok := service.GetUserUsableGroups(checkUserGroup)[checkGroup]; !ok {
-						abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("无权访问 %s 分组", tokenGroup))
-						return
-					}
-				}
-				// check group in common.GroupRatio
-				if !ratio_setting.ContainsGroupRatio(checkGroup) {
-					abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("分组 %s 已被弃用", tokenGroup))
-					return
-				}
-			}
-			userGroup = tokenGroup
-		}
-		common.SetContextKey(c, constant.ContextKeyUsingGroup, userGroup)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, tokenGroup)
 
 		err = SetupContextForToken(c, token, parts...)
 		if err != nil {
 			return
+		}
+		// The stored group is the first configured entry of an ordered policy.
+		// SetupContextForToken validates the entire list against current permissions.
+		if _, ordered := service.AuthorizedOrderedTokenGroups(c, tokenGroup, userGroup); tokenGroup != service.AutoGroupName && !ordered {
+			checkGroup := tokenGroup
+			if group, ok := agentservice.ResolveGroupFromRequest(c, tokenGroup); ok {
+				if !agentservice.UserCanSeeGroup(agentCtx, userGroup, tokenGroup) {
+					abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("无权访问 %s 分组", tokenGroup))
+					return
+				}
+				checkGroup = group.SystemGroupName
+			}
+			if model.IsUserOwnedProviderGroup(checkGroup) {
+				owned, err := model.UserOwnsProviderGroup(token.UserId, checkGroup)
+				if err != nil {
+					common.SysLog(fmt.Sprintf("TokenAuth UserOwnsProviderGroup error for user %d: %v", token.UserId, err))
+					abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
+					return
+				}
+				if !owned {
+					abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("无权访问 %s 分组", tokenGroup))
+					return
+				}
+			} else if err := service.ValidateExplicitTokenGroupForUserWithAgent(tokenGroup, userGroup, token.UserId, agentCtx); err != nil {
+				abortWithOpenAiMessage(c, http.StatusForbidden, err.Error())
+				return
+			}
 		}
 		c.Next()
 	}
@@ -662,12 +648,6 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenGroup, tokenGroup)
 	common.SetContextKey(c, constant.ContextKeyTokenGroupPolicy, token.GroupPolicy)
-	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-	if groups, ordered := service.AuthorizedOrderedTokenGroups(c, tokenGroup, userGroup); ordered && len(groups) == 0 {
-		err := errors.New(i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
-		abortWithOpenAiMessage(c, http.StatusForbidden, err.Error(), types.ErrorCodeAccessDenied)
-		return err
-	}
 	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, token.CrossGroupRetry)
 	common.SetContextKey(c, constant.ContextKeyTokenBillingSource, token.BillingSource)
 	common.SetContextKey(c, constant.ContextKeyTokenSubscriptionPlanId, token.SubscriptionPlanId)
@@ -681,6 +661,12 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 		} else if len(autoGroups) > 0 {
 			common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, autoGroups)
 		}
+	}
+	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+	if groups, ordered := service.AuthorizedOrderedTokenGroups(c, tokenGroup, userGroup); ordered && len(groups) == 0 {
+		err := errors.New(i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
+		abortWithOpenAiMessage(c, http.StatusForbidden, err.Error(), types.ErrorCodeAccessDenied)
+		return err
 	}
 	if len(parts) > 1 {
 		if model.IsAdmin(token.UserId) {

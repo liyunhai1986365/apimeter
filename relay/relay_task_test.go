@@ -29,9 +29,10 @@ func TestApplyTaskOtherRatiosAppliesSeedanceTieredExprSecondsPreConsumeQuota(t *
 			BillingMode: "tiered_expr",
 		},
 		PriceData: types.PriceData{
-			Quota: 250000,
+			Quota: 250000, QuotaToPreConsume: 250000, PreConsumePerSecond: true,
 			OtherRatios: map[string]float64{
 				"seconds": 5,
+				"size":    2,
 			},
 		},
 	}
@@ -810,7 +811,7 @@ func setupRelayTaskTestDB(t *testing.T) {
 	originalRedisEnabled := common.RedisEnabled
 	db, err := gorm.Open(sqlite.Open("file:"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Channel{}, &model.User{}, &model.Token{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.SystemTask{}, &model.Channel{}, &model.User{}, &model.Token{}, &model.Log{}, &model.BillingUsageItem{}))
 	model.DB = db
 	model.LOG_DB = db
 	common.UsingSQLite = true

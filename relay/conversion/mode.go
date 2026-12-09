@@ -38,6 +38,10 @@ func ModeFromRelay(format types.RelayFormat, relayMode int) RequestMode {
 		switch relayMode {
 		case constant.RelayModeChatCompletions:
 			return RequestModeOpenAIChat
+		case constant.RelayModeResponses:
+			return RequestModeOpenAIResponses
+		case constant.RelayModeResponsesCompact:
+			return RequestModeOpenAIResponsesCompact
 		}
 	case types.RelayFormatOpenAIImage:
 		switch relayMode {

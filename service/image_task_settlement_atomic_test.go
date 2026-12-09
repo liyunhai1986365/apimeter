@@ -98,7 +98,10 @@ func TestScheduledImageSettlementAfterSubscriptionLimit(t *testing.T) {
 				}
 				require.Equal(t, 1, winners)
 			} else {
-				RunTaskPollingOnce(t.Context(), nil)
+				// Both pending tasks get a turn, with one row per page.
+				for range 2 {
+					RunTaskPollingOnce(t.Context(), nil)
+				}
 			}
 			failed := load(first.ID)
 			require.EqualValues(t, model.TaskStatusFailure, failed.Status)
@@ -113,13 +116,15 @@ func TestScheduledImageSettlementAfterSubscriptionLimit(t *testing.T) {
 			require.Equal(t, "failed", public.State)
 			require.Equal(t, "insufficient_subscription_quota", public.Error["code"])
 			require.EqualValues(t, 70000, getSubscriptionUsed(t, subID))
-			require.Equal(t, 70000, getTokenRemainQuota(t, tokenID))
-			require.Equal(t, 70000, getUserQuota(t, userID))
+			if parallel {
+				require.NotNil(t, load(next.ID).PrivateData.PendingImageSettlement)
+				require.Equal(t, 70000, getTokenRemainQuota(t, tokenID))
+				require.Equal(t, 70000, getUserQuota(t, userID))
+			}
 			var refunds []model.Log
 			require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", userID, model.LogTypeRefund).Find(&refunds).Error)
 			require.Len(t, refunds, 1)
 			require.Equal(t, reserved, refunds[0].Quota)
-			require.NotNil(t, load(next.ID).PrivateData.PendingImageSettlement)
 			RunTaskPollingOnce(t.Context(), nil)
 			RunTaskPollingOnce(t.Context(), nil)
 			completed := load(next.ID)

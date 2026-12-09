@@ -2,10 +2,14 @@ package model
 
 import (
 	"bytes"
+	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,10 +18,20 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
 )
 
 type TaskStatus string
+
+// A historical NULL status and an empty status both scan into an empty TaskStatus.
+func taskStatusIs(q *gorm.DB, status TaskStatus) *gorm.DB {
+	if status == "" {
+		return q.Where("status = '' OR status IS NULL")
+	}
+	return q.Where("status = ?", status)
+}
 
 func (t TaskStatus) ToVideoStatus() string {
 	var status string
@@ -46,6 +60,19 @@ const (
 	TaskStatusUnknown               = "UNKNOWN"
 )
 
+const VideoSettlementRetrySeconds = 60
+
+func (t *Task) AwaitingBilling() bool {
+	return t.PrivateData.SubmissionPending || t.PrivateData.PendingVideoSettlement != nil
+}
+
+func filterTaskStatus(query *gorm.DB, status string) *gorm.DB {
+	if status == "" {
+		return query
+	}
+	return taskStatusIs(query, TaskStatus(status))
+}
+
 // TaskRefundLegacyCutoff separates tasks created before timeout refunds were
 // introduced. Those legacy tasks are failed without an automatic refund.
 const TaskRefundLegacyCutoff int64 = 1771718400 // 2026-02-22 00:00:00 UTC
@@ -63,7 +90,7 @@ type Task struct {
 	TokenName  string                `json:"token_name" gorm:"index;default:''"`
 	Quota      int                   `json:"quota"`
 	Action     string                `json:"action" gorm:"type:varchar(40);index"` // 任务类型, song, lyrics, description-mode
-	Status     TaskStatus            `json:"status" gorm:"type:varchar(20);index"` // 任务状态
+	Status     TaskStatus            `json:"status" gorm:"type:varchar(20);index"`
 	FailReason string                `json:"fail_reason"`
 	SubmitTime int64                 `json:"submit_time" gorm:"index"`
 	StartTime  int64                 `json:"start_time" gorm:"index"`
@@ -113,11 +140,18 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
-	MagiProfileID  string `json:"magi_profile_id,omitempty"`
-	SandArk        bool   `json:"sand_ark,omitempty"`
-	SeedanceDraft  bool   `json:"seedance_draft,omitempty"`
-	YHServiceTier  string `json:"yh_service_tier,omitempty"`
-	OfficialTaskID string `json:"official_task_id,omitempty"` // 火山原始 ID；中转供应商查询仍使用 UpstreamTaskID
+	SubmissionPending  bool                                `json:"submission_pending,omitempty"`
+	KlingCreatedMillis int64                               `json:"kling_created_ms,omitempty"`
+	KlingExternalID    string                              `json:"kling_external_id,omitempty"`
+	SubmissionBaseURL  string                              `json:"submission_base_url,omitempty"`
+	TokenStack         *commonRelay.TokenStackVideoOptions `json:"tokenstack,omitempty"`
+	TokenStackBaseURL  string                              `json:"tokenstack_base_url,omitempty"`
+	MagiProfileID      string                              `json:"magi_profile_id,omitempty"`
+	SandBaseURL        string                              `json:"sand_base_url,omitempty"`
+	SandArk            bool                                `json:"sand_ark,omitempty"`
+	SeedanceDraft      bool                                `json:"seedance_draft,omitempty"`
+	YHServiceTier      string                              `json:"yh_service_tier,omitempty"`
+	OfficialTaskID     string                              `json:"official_task_id,omitempty"` // 火山原始 ID；中转供应商查询仍使用 UpstreamTaskID
 
 	Key                    string           `json:"key,omitempty"`
 	UpstreamTaskID         string           `json:"upstream_task_id,omitempty"` // 上游真实 task ID
@@ -125,12 +159,31 @@ type TaskPrivateData struct {
 	AsyncImage             bool             `json:"async_image,omitempty"`      // 是否为异步图片任务
 	ImageQuotaReceipts     *[]string        `json:"image_quota_receipts,omitempty"`
 	PendingImageSettlement *ImageSettlement `json:"pending_image_settlement,omitempty"`
+	PendingVideoSettlement *VideoSettlement `json:"pending_video_settlement,omitempty"`
 	// 计费上下文：用于异步退款/差额结算（轮询阶段读取）
-	BillingSource  string              `json:"billing_source,omitempty"`  // "wallet" 或 "subscription"
-	SubscriptionId int                 `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
-	TokenId        int                 `json:"token_id,omitempty"`        // 令牌 ID，用于令牌额度退款
-	NodeName       string              `json:"node_name,omitempty"`       // 发起任务的节点名，轮询结算阶段据此归属日志而非最后查询节点
-	BillingContext *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
+	BillingSource    string              `json:"billing_source,omitempty"` // "wallet" 或 "subscription"
+	SubscriptionHold *SubscriptionHold   `json:"subscription_hold,omitempty"`
+	SubscriptionId   int                 `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
+	TokenId          int                 `json:"token_id,omitempty"`        // 令牌 ID，用于令牌额度退款
+	NodeName         string              `json:"node_name,omitempty"`       // 发起任务的节点名，轮询结算阶段据此归属日志而非最后查询节点
+	BillingContext   *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
+}
+
+func (t *Task) SubscriptionReservation() *SubscriptionHold {
+	return t.subscriptionReservation(t.Quota)
+}
+
+func (t *Task) subscriptionReservation(previous int) *SubscriptionHold {
+	if hold := t.PrivateData.SubscriptionHold; hold != nil {
+		return hold
+	}
+	at := t.SubmitTime
+	if at == 0 {
+		at = t.CreatedAt
+	}
+	// Older tasks predate the period snapshot. Attribute their original
+	// reservation to submission, before delayed settlement or polling.
+	return &SubscriptionHold{Period: at, Quota: previous}
 }
 
 // ImageSettlement holds a completed upstream result privately until its
@@ -141,6 +194,33 @@ type ImageSettlement struct {
 	Tiered    *billingexpr.TieredResult `json:"tiered,omitempty"`
 	Data      json.RawMessage           `json:"data,omitempty"`
 	ResultURL string                    `json:"result_url,omitempty"`
+}
+
+// VideoSettlement freezes a delivered result and its price while the original
+// subscription has insufficient capacity for the final debit.
+type VideoSettlement struct {
+	Failed    bool            `json:"failed,omitempty"`
+	Quota     int             `json:"quota"`
+	Reason    string          `json:"reason"`
+	Other     map[string]any  `json:"other,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
+	ResultURL string          `json:"result_url,omitempty"`
+}
+
+const videoFundingFailure = "original billing account no longer exists"
+
+func (t *Task) VideoBillingFailed() bool {
+	return t.Status == TaskStatusFailure && t.FailReason == videoFundingFailure
+}
+
+// FailVideoBilling discards the undeliverable result when the original account is gone.
+func (t *Task) FailVideoBilling() {
+	t.PrivateData.SubmissionPending = false
+	t.Status, t.Progress, t.FailReason = TaskStatusFailure, "100%", videoFundingFailure
+	t.Data, t.PrivateData.ResultURL, t.PrivateData.PendingVideoSettlement = nil, "", nil
+	if t.FinishTime == 0 {
+		t.FinishTime = common.GetTimestamp()
+	}
 }
 
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
@@ -178,6 +258,23 @@ func (t *Task) GetUpstreamTaskID() string {
 	return t.TaskID
 }
 
+func (t *Task) VideoBaseURL(fallback string) string {
+	if t.PrivateData.MagiProfileID == commonRelay.OfficialMagiProfileID && t.PrivateData.SandBaseURL != "" {
+		return t.PrivateData.SandBaseURL
+	}
+	if t.PrivateData.SubmissionBaseURL != "" {
+		return t.PrivateData.SubmissionBaseURL
+	}
+	return fallback
+}
+
+func (t *Task) ReloadByID() (*Task, bool, error) {
+	var saved Task
+	err := DB.Where("id = ? AND user_id = ?", t.ID, t.UserId).Take(&saved).Error
+	exists, err := RecordExist(err)
+	return &saved, exists, err
+}
+
 func (t *Task) AllowsVideoToken(tokenID int) bool {
 	if t.PrivateData.MagiProfileID != commonRelay.OfficialMagiProfileID {
 		return true
@@ -209,9 +306,34 @@ func (t *Task) GetOfficialTaskID() string {
 	return ""
 }
 
+func (t *Task) IsNativeXAIVideo() bool {
+	return string(t.Platform) == strconv.Itoa(constant.ChannelTypeXai) && strings.HasPrefix(t.PrivateData.UpstreamTaskID, "xai:")
+}
+
+const XAIVideoModerationNotice = "The generated video was blocked by content moderation."
+
+// The saved poll response also identifies moderated results written by older
+// versions that put a proxy URL in private_data even though there was no video.
+func (t *Task) XAIVideoModerated() bool {
+	return t.Status == TaskStatusSuccess && t.IsNativeXAIVideo() &&
+		gjson.GetBytes(t.Data, "status").Str == "done" && gjson.GetBytes(t.Data, "video.respect_moderation").Type == gjson.False
+}
+
+// Hide a blocked artifact in provider data as well as the normalized URL,
+// including old tasks read through the dashboard.
+func (t *Task) HideModeratedVideo() {
+	if t.XAIVideoModerated() {
+		t.PrivateData.ResultURL, t.FailReason = "", XAIVideoModerationNotice
+		t.Data, _ = sjson.DeleteBytes(t.Data, "video.url")
+	}
+}
+
 // GetResultURL 获取任务结果 URL（视频地址等）
 // 新数据存在 PrivateData.ResultURL 中；旧数据回退到 FailReason（历史兼容）
 func (t *Task) GetResultURL() string {
+	if t.VideoBillingFailed() || t.XAIVideoModerated() || (t.Status == TaskStatusFailure && t.IsNativeXAIVideo()) {
+		return ""
+	}
 	if t.PrivateData.ResultURL != "" {
 		return t.PrivateData.ResultURL
 	}
@@ -340,25 +462,44 @@ func BackfillTaskTokenFields() error {
 	}).Error
 }
 
+// SubmissionKey resolves the account that owns the upstream task. Legacy
+// multi-account rows without an account snapshot cannot be attributed safely.
+func (t *Task) SubmissionKey(ch *Channel) (string, error) {
+	if t != nil && t.PrivateData.Key != "" {
+		return t.PrivateData.Key, nil
+	}
+	if ch == nil {
+		return "", errors.New("original task channel unavailable")
+	}
+	if !ch.ChannelInfo.IsMultiKey {
+		return ch.Key, nil
+	}
+	keys := ch.GetKeys()
+	if len(keys) == 1 {
+		return keys[0], nil
+	}
+	return "", errors.New("original credential unknown for legacy multi-key task")
+}
+
 func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) *Task {
 	properties := Properties{}
 	privateData := TaskPrivateData{}
 	if relayInfo != nil && relayInfo.ChannelMeta != nil {
-		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVolcEngine ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeDoubaoVideo ||
-			(relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeConfigurable && relayInfo.ChannelMeta.ChannelSetting.Protocol != nil &&
-				(commonRelay.IsSeedanceVideoProfile(relayInfo.ChannelMeta.ChannelSetting.Protocol.ProfileID) ||
-					commonRelay.IsMagiVideoProfile(relayInfo.ChannelMeta.ChannelSetting.Protocol.ProfileID))) {
-			privateData.Key = relayInfo.ChannelMeta.ApiKey
-		}
+		privateData.Key = relayInfo.ChannelMeta.ApiKey
+		privateData.SubmissionBaseURL = strings.TrimRight(relayInfo.ChannelBaseUrl, "/")
 		if relayInfo.UpstreamModelName != "" {
 			properties.UpstreamModelName = relayInfo.UpstreamModelName
 		}
+		if relayInfo.TaskRelayInfo != nil && relayInfo.TokenStack != nil {
+			privateData.TokenStack = relayInfo.TokenStack
+			privateData.TokenStackBaseURL = strings.TrimRight(relayInfo.ChannelBaseUrl, "/")
+		}
 		if relayInfo.ChannelType == constant.ChannelTypeConfigurable && relayInfo.ChannelSetting.Protocol != nil &&
 			commonRelay.IsMagiVideoProfile(relayInfo.ChannelSetting.Protocol.ProfileID) {
-			privateData.MagiProfileID = relayInfo.ChannelSetting.Protocol.ProfileID
+			privateData.MagiProfileID = commonRelay.CanonicalTaskProfile(relayInfo.ChannelSetting.Protocol.ProfileID)
+			if privateData.MagiProfileID == commonRelay.OfficialMagiProfileID {
+				privateData.SandBaseURL = sandReceiptBaseURL(relayInfo.ChannelBaseUrl)
+			}
 		}
 		if relayInfo.OriginModelName != "" {
 			properties.OriginModelName = relayInfo.OriginModelName
@@ -403,9 +544,7 @@ func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQ
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
-	if queryParams.Status != "" {
-		query = query.Where("status = ?", queryParams.Status)
-	}
+	query = filterTaskStatus(query, queryParams.Status)
 	if queryParams.Platform != "" {
 		query = query.Where("platform = ?", queryParams.Platform)
 	}
@@ -457,9 +596,7 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
-	if queryParams.Status != "" {
-		query = query.Where("status = ?", queryParams.Status)
-	}
+	query = filterTaskStatus(query, queryParams.Status)
 	if queryParams.StartTimestamp != 0 {
 		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
 	}
@@ -479,19 +616,75 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	return tasks
 }
 
+// Marker values are generated by this gateway. Historical tasks without
+// private data and explicit false/null both have no work pending.
+func pendingTaskField(db *gorm.DB, field string) string {
+	isFlag := field == "submission_pending"
+	switch db.Dialector.Name() {
+	case "postgres":
+		if isFlag {
+			return "COALESCE(private_data ->> 'submission_pending', 'false') = 'true'"
+		}
+		return "COALESCE(json_typeof(private_data -> '" + field + "'), 'null') = 'object'"
+	case "sqlite":
+		kind := "object"
+		if isFlag {
+			kind = "true"
+		}
+		return "COALESCE(CASE WHEN json_valid(private_data) THEN json_type(private_data, '$." + field + "') END, 'null') = '" + kind + "'"
+	default:
+		if isFlag {
+			return "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(private_data, '$.submission_pending')), 'false') = 'true'"
+		}
+		return "COALESCE(JSON_TYPE(JSON_EXTRACT(private_data, '$." + field + "')), 'NULL') = 'OBJECT'"
+	}
+}
+
+// Clear just the members owned by this charge. A conditional UPDATE preserves
+// provider fields and releases the task in the same transaction as its quota.
+func completeSubmissionTaskTx(tx *gorm.DB, charge *TaskSubmissionCharge) error {
+	var patch string
+	var args []any
+	if tx.Dialector.Name() == "postgres" {
+		patch = "(private_data::jsonb - 'submission_pending')"
+	} else {
+		patch = "JSON_REMOVE(private_data, '$.submission_pending')"
+	}
+	if charge.SubscriptionHold != nil {
+		hold, err := common.Marshal(charge.SubscriptionHold)
+		if err != nil {
+			return err
+		}
+		args = []any{string(hold)}
+		switch tx.Dialector.Name() {
+		case "postgres":
+			patch = "jsonb_set(" + patch + ", '{subscription_hold}', CAST(? AS jsonb))"
+		case "mysql":
+			patch = "JSON_SET(" + patch + ", '$.subscription_hold', JSON_EXTRACT(?, '$'))"
+		default:
+			patch = "json_set(" + patch + ", '$.subscription_hold', json(?))"
+		}
+	}
+	if tx.Dialector.Name() == "postgres" {
+		patch = "(" + patch + ")::json"
+	}
+	result := tx.Model(&Task{}).Where("id = ?", charge.TaskRowID).Where(pendingTaskField(tx, "submission_pending")).UpdateColumns(map[string]any{
+		"status": charge.Status, "private_data": gorm.Expr(patch, args...), "image_base64_version": gorm.Expr("image_base64_version + 1"),
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return errors.New("pending task charge lost its task")
+	}
+	return nil
+}
+
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	query := DB.Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
-		Where("submit_time < ?", cutoffUnix)
-	// Already delivered images belong to settlement retries. Exclude them
-	// before LIMIT so a backlog cannot hide other tasks from the timeout sweep.
-	switch DB.Dialector.Name() {
-	case "postgres":
-		query = query.Where("(private_data ->> 'pending_image_settlement') IS NULL")
-	case "mysql":
-		query = query.Where("COALESCE(JSON_TYPE(JSON_EXTRACT(private_data, '$.pending_image_settlement')), 'NULL') <> 'OBJECT'")
-	case "sqlite":
-		query = query.Where("CASE WHEN json_valid(private_data) THEN json_type(private_data, '$.pending_image_settlement') END IS NOT 'object'")
+	query := DB.Where("status NOT IN ? AND submit_time < ?", []string{TaskStatusFailure, TaskStatusSuccess}, cutoffUnix)
+	for _, field := range []string{"submission_pending", "pending_video_settlement", "pending_image_settlement"} {
+		query = query.Where("NOT (" + pendingTaskField(DB, field) + ")")
 	}
 	err := query.
 		Order("submit_time").
@@ -503,14 +696,74 @@ func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	return tasks
 }
 
+func unfinishedSyncTasks(db *gorm.DB) *gorm.DB {
+	return db.Model(&Task{}).Where("status IS NULL OR status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
+		Where("NOT ("+pendingTaskField(db, "submission_pending")+")").
+		Where("NOT ("+pendingTaskField(db, "pending_video_settlement")+") OR updated_at IS NULL OR updated_at <= ?", common.GetTimestamp()-VideoSettlementRetrySeconds)
+}
+
 func GetAllUnFinishSyncTasks(limit int) []*Task {
+	// Sort candidate IDs and timestamps first; fetch complete rows by primary
+	// key for the selected page. Both stages share one database snapshot.
+	page := unfinishedSyncTasks(DB).Select("id, updated_at").Order("updated_at, id").Limit(limit)
 	var tasks []*Task
-	var err error
-	err = DB.Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
-	if err != nil {
+	if err := DB.Model(&Task{}).Select("tasks.*").Joins("JOIN (?) AS page ON page.id = tasks.id", page).
+		Order("page.updated_at, page.id").Find(&tasks).Error; err != nil {
 		return nil
 	}
 	return tasks
+}
+
+// TaskPollCursor visits a fixed range of primary keys before wrapping. A
+// stuck row and a stream of new inserts cannot starve the rest of the queue.
+type TaskPollCursor struct {
+	mu         sync.Mutex
+	db         *gorm.DB
+	after, end int64
+}
+
+func (cursor *TaskPollCursor) Next(ctx context.Context, limit int) ([]*Task, error) {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	if limit <= 0 {
+		return nil, nil
+	}
+	db := DB.WithContext(ctx)
+	if cursor.db != DB || cursor.after == cursor.end {
+		if err := db.Model(&Task{}).Select("COALESCE(MAX(id), 0)").Scan(&cursor.end).Error; err != nil {
+			return nil, err
+		}
+		cursor.db, cursor.after = DB, 0
+	}
+	var tasks []*Task
+	page := unfinishedSyncTasks(db).Select("id").Where("id > ? AND id <= ?", cursor.after, cursor.end).Order("id").Limit(limit)
+	err := db.Model(&Task{}).Select("tasks.*").Joins("JOIN (?) AS page ON page.id = tasks.id", page).Order("tasks.id").Find(&tasks).Error
+	if err == nil {
+		if len(tasks) < limit {
+			cursor.after = cursor.end
+		} else {
+			cursor.after = tasks[len(tasks)-1].ID
+		}
+	}
+	return tasks, err
+}
+
+// ClaimVideoSettlementRetry also spaces failed attempts across workers and
+// client polls. A process restart leaves the stored delivery ready for retry.
+func (t *Task) ClaimVideoSettlementRetry(ctx context.Context) (bool, error) {
+	now := common.GetTimestamp()
+	cutoff := now - VideoSettlementRetrySeconds
+	if t.UpdatedAt > cutoff {
+		return false, nil
+	}
+	res := DB.WithContext(ctx).Model(&Task{}).Where("status = ?", TaskStatusInProgress).
+		Where("NOT ("+pendingTaskField(DB, "submission_pending")+") AND ("+pendingTaskField(DB, "pending_video_settlement")+")").
+		Where("id = ? AND image_base64_version = ? AND (updated_at IS NULL OR updated_at <= ?)", t.ID, t.ImageBase64Version, cutoff).
+		UpdateColumn("updated_at", now)
+	if res.RowsAffected > 0 {
+		t.UpdatedAt = now
+	}
+	return res.RowsAffected > 0, res.Error
 }
 
 func GetByOnlyTaskId(taskId string) (*Task, bool, error) {
@@ -593,17 +846,58 @@ func (Task *Task) Insert() error {
 }
 
 type taskSnapshot struct {
-	Status     TaskStatus
-	Progress   string
-	StartTime  int64
-	FinishTime int64
-	FailReason string
-	ResultURL  string
-	Data       json.RawMessage
+	OfficialTaskID string
+	Status         TaskStatus
+	Progress       string
+	StartTime      int64
+	FinishTime     int64
+	FailReason     string
+	ResultURL      string
+	Data           json.RawMessage
+}
+
+// ApplyVideoIdentity runs only after the adaptor has verified this response
+// against the saved provider task ID. Return the payload safe for task logs.
+func (t *Task) ApplyVideoIdentity(info *commonRelay.TaskInfo, raw []byte) []byte {
+	if info.OfficialTaskID != "" {
+		t.PrivateData.OfficialTaskID = info.OfficialTaskID
+	}
+	if info.PublicData != nil {
+		return info.PublicData
+	}
+	return raw
+}
+
+func (t *Task) ValidateVideoIdentity(adaptor any, raw []byte, info *commonRelay.TaskInfo) error {
+	if err := commonRelay.ValidateSeedanceTaskIdentityForAdaptor(adaptor, raw, info, t.GetUpstreamTaskID(), t.PrivateData.OfficialTaskID); err != nil {
+		return err
+	}
+	if t.PrivateData.TokenStack != nil && info != nil && info.Status == TaskStatusSuccess {
+		if info.Url == "" {
+			return errors.New("completed TokenStack task is missing its video URL")
+		}
+		if !strings.HasPrefix(t.Properties.UpstreamModelName, "tx-seedance-") &&
+			(info.TotalTokens <= 0 || info.CompletionTokens > info.TotalTokens) {
+			return errors.New("completed TokenStack task has incomplete or inconsistent token usage")
+		}
+	}
+	return nil
+}
+
+func (t *Task) MatchesTokenStackChannel(ch *Channel) bool {
+	if t.PrivateData.TokenStack == nil {
+		return true
+	}
+	if ch == nil || ch.Id != t.ChannelId || ch.Type != constant.ChannelTypeConfigurable {
+		return false
+	}
+	protocol := ch.GetSetting().Protocol
+	return protocol != nil && protocol.ProfileID == commonRelay.TokenStackProfileID &&
+		(t.PrivateData.TokenStackBaseURL == "" || t.PrivateData.TokenStackBaseURL == strings.TrimRight(ch.GetBaseURL(), "/"))
 }
 
 func (s taskSnapshot) Equal(other taskSnapshot) bool {
-	return s.Status == other.Status &&
+	return s.OfficialTaskID == other.OfficialTaskID && s.Status == other.Status &&
 		s.Progress == other.Progress &&
 		s.StartTime == other.StartTime &&
 		s.FinishTime == other.FinishTime &&
@@ -614,13 +908,14 @@ func (s taskSnapshot) Equal(other taskSnapshot) bool {
 
 func (t *Task) Snapshot() taskSnapshot {
 	return taskSnapshot{
-		Status:     t.Status,
-		Progress:   t.Progress,
-		StartTime:  t.StartTime,
-		FinishTime: t.FinishTime,
-		FailReason: t.FailReason,
-		ResultURL:  t.PrivateData.ResultURL,
-		Data:       t.Data,
+		OfficialTaskID: t.PrivateData.OfficialTaskID,
+		Status:         t.Status,
+		Progress:       t.Progress,
+		StartTime:      t.StartTime,
+		FinishTime:     t.FinishTime,
+		FailReason:     t.FailReason,
+		ResultURL:      t.PrivateData.ResultURL,
+		Data:           t.Data,
 	}
 }
 
@@ -639,6 +934,103 @@ func (t *Task) UpdateQuota() error {
 	return DB.Model(t).Update("quota", t.Quota).Error
 }
 
+// MarkCostSettled merges the log acknowledgement into the current row. Polls
+// that still hold the preceding revision must reload before publishing a result.
+func (t *Task) MarkCostSettled() error {
+	t.PrivateData.BillingContext.CostSettled = true
+	if t.ID == 0 {
+		return nil
+	}
+	var patch string
+	switch DB.Dialector.Name() {
+	case "sqlite":
+		patch = "json_set(CAST(private_data AS TEXT), '$.billing_context.cost_settled', json('true'))"
+	case "mysql":
+		patch = "JSON_SET(private_data, '$.billing_context.cost_settled', JSON_EXTRACT('true', '$'))"
+	case "postgres":
+		patch = "jsonb_set(private_data::jsonb, '{billing_context,cost_settled}', 'true'::jsonb)::json"
+	default:
+		return fmt.Errorf("unsupported task database %q", DB.Dialector.Name())
+	}
+	result := DB.Model(&Task{}).Where("id = ?", t.ID).UpdateColumns(map[string]any{
+		"private_data": gorm.Expr(patch), "image_base64_version": gorm.Expr("image_base64_version + 1"),
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	t.ImageBase64Version++
+	return nil
+}
+
+// RefreshTokenStackResult publishes a verified terminal receipt without another
+// billing transition. observedURL is the URL saved before the HTTP query began.
+func (t *Task) RefreshTokenStackResult(ctx context.Context, info *commonRelay.TaskInfo, observedURL string) error {
+	db := DB.WithContext(ctx)
+	// The HTTP call can outlive a concurrent refresh. Even when its receipt
+	// proposes no change, return the media and ID of the committed revision.
+	var changed Task
+	if err := db.Where("id = ? AND image_base64_version <> ?", t.ID, t.ImageBase64Version).Limit(1).Find(&changed).Error; err != nil {
+		return err
+	}
+	if changed.ID != 0 {
+		*t = changed
+	}
+	for t.imageTerminal() && string(t.Status) == info.Status && !t.ImageContentExpired(common.GetTimestamp()) {
+		knownID := t.PrivateData.OfficialTaskID
+		if knownID != "" && info.OfficialTaskID != knownID {
+			if info.OfficialTaskID == "" {
+				return nil // A concurrent query already learned the ID.
+			}
+			return errors.New("upstream returned a different official task ID")
+		}
+		newID := knownID == "" && info.OfficialTaskID != ""
+		currentURL := t.PrivateData.ResultURL
+		replaceURL := t.Status == TaskStatusSuccess && currentURL != info.Url && !strings.HasPrefix(info.Url, "data:")
+		newerURL := replaceURL && currentURL != observedURL
+		if !newID && (!replaceURL || newerURL) {
+			if !newerURL {
+				t.Data = info.PublicData
+			}
+			return nil
+		}
+
+		next := *t
+		next.Data = next.ApplyVideoIdentity(info, info.PublicData)
+		if newerURL {
+			// Keep the winning poll's media and metadata while adding this ID.
+			body, err := sjson.SetBytes(t.Data, "id", info.OfficialTaskID)
+			if err != nil {
+				return err
+			}
+			next.Data, err = sjson.SetBytes(body, "volc_task_id", info.OfficialTaskID)
+			if err != nil {
+				return err
+			}
+		} else if replaceURL {
+			next.PrivateData.ResultURL = info.Url
+		}
+		row := taskStatusIs(db.Where("id = ?", t.ID), t.Status).Omit("updated_at").
+			Select("data", "private_data", "image_base64_version", "image_base64_state", "image_expires_at", "image_base64_cleared_at", "image_has_url")
+		won, err := next.updateWithImageVersion(row)
+		if err != nil {
+			return err
+		}
+		if won {
+			*t = next
+			return nil
+		}
+		var latest Task
+		if err := db.First(&latest, t.ID).Error; err != nil {
+			return err
+		}
+		*t = latest
+	}
+	return nil
+}
+
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
 // Returns (true, nil) if this caller won the update, (false, nil) if
 // another process already moved the task out of fromStatus or changed its image
@@ -651,7 +1043,7 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 	if t.ID == 0 {
 		return false, gorm.ErrMissingWhereClause
 	}
-	return t.updateWithImageVersion(DB.Where("id = ? AND status = ?", t.ID, fromStatus))
+	return t.updateWithImageVersion(taskStatusIs(DB.Where("id = ?", t.ID), fromStatus))
 }
 
 // TaskBulkUpdate performs an unconditional bulk UPDATE by upstream task_id strings.
@@ -715,9 +1107,7 @@ func TaskCountAllTasks(queryParams SyncTaskQueryParams) int64 {
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
-	if queryParams.Status != "" {
-		query = query.Where("status = ?", queryParams.Status)
-	}
+	query = filterTaskStatus(query, queryParams.Status)
 	if queryParams.StartTimestamp != 0 {
 		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
 	}
@@ -739,9 +1129,7 @@ func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
-	if queryParams.Status != "" {
-		query = query.Where("status = ?", queryParams.Status)
-	}
+	query = filterTaskStatus(query, queryParams.Status)
 	if queryParams.Platform != "" {
 		query = query.Where("platform = ?", queryParams.Platform)
 	}
@@ -762,16 +1150,20 @@ func (t *Task) ToOpenAIVideo() *dto.OpenAIVideo {
 	openAIVideo.SetProgressStr(t.Progress)
 	openAIVideo.CreatedAt = t.CreatedAt
 	openAIVideo.CompletedAt = t.UpdatedAt
-	openAIVideo.SetMetadata("url", t.GetResultURL())
+	if t.Status == TaskStatusFailure {
+		openAIVideo.Error = &dto.OpenAIVideoError{Code: "task_failed", Message: t.FailReason}
+	} else if t.XAIVideoModerated() {
+		openAIVideo.Error = &dto.OpenAIVideoError{Code: "moderation_blocked", Message: XAIVideoModerationNotice}
+	} else if t.Status == TaskStatusSuccess {
+		if url := t.GetResultURL(); url != "" {
+			openAIVideo.SetMetadata("url", url)
+		}
+	}
 	return openAIVideo
 }
 
 // HasUnfinishedSyncTasks checks if there are any unfinished async tasks
 func HasUnfinishedSyncTasks() bool {
-	var count int64
-	DB.Model(&Task{}).
-		Where("status IN ?", []string{"NOT_START", "SUBMITTED", "IN_PROGRESS", "QUEUED"}).
-		Limit(1).
-		Count(&count)
-	return count > 0
+	var task Task
+	return unfinishedSyncTasks(DB).Select("id").Limit(1).Find(&task).RowsAffected > 0
 }

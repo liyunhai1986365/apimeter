@@ -23,6 +23,16 @@ func CloseResponseBodyGracefully(httpResponse *http.Response) {
 	}
 }
 
+// CaptureUpstreamRequestID replaces the previous response ID, including when the
+// current provider supplies no ID. Accept native provider and gateway headers.
+func CaptureUpstreamRequestID(c *gin.Context, header http.Header) {
+	id := header.Get(common.RequestIdKey)
+	if id == "" {
+		id = header.Get("X-Request-Id")
+	}
+	c.Set(common.UpstreamRequestIdKey, id)
+}
+
 // ShouldCopyUpstreamHeader checks whether a given upstream response header
 // should be copied to the client response. It returns false for Content-Length
 // (managed separately) and X-Oneapi-Request-Id (to preserve the local instance

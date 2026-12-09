@@ -67,17 +67,14 @@ func runSubscriptionQuotaResetOnce() {
 			break
 		}
 	}
+	var scan model.SubscriptionResetScan
 	for {
-		n, err := model.ResetDueSubscriptions(subscriptionResetBatchSize)
+		scanned, n, err := scan.NextBatch(subscriptionResetBatchSize)
 		if err != nil {
-			logger.LogWarn(ctx, fmt.Sprintf("subscription quota reset task failed: %v", err))
-			return
-		}
-		if n == 0 {
-			break
+			logger.LogWarn(ctx, fmt.Sprintf("subscription quota reset: %v", err))
 		}
 		totalReset += n
-		if n < subscriptionResetBatchSize {
+		if scanned < subscriptionResetBatchSize {
 			break
 		}
 	}

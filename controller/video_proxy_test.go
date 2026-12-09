@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -51,9 +52,10 @@ func TestGeminiVideoResultCredentialScope(t *testing.T) {
 		{base + "/file", true}, {"https://cdn.example/file?signed=1", false},
 		{"https://provider.example:8443/file", false}, {"http://provider.example/file", false},
 	} {
-		task := &model.Task{}
+		const operation = "models/veo/operations/owned"
+		task := &model.Task{PrivateData: model.TaskPrivateData{UpstreamTaskID: taskcommon.EncodeLocalTaskID(operation)}}
 		var err error
-		task.Data, err = common.Marshal(map[string]string{"uri": tc.uri})
+		task.Data, err = common.Marshal(map[string]string{"name": operation, "uri": tc.uri})
 		require.NoError(t, err)
 		result, err := getGeminiVideoURL(&model.Channel{}, task, "secret")
 		require.NoError(t, err)

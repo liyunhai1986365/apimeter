@@ -18,7 +18,19 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { formatTokenCount } from './format'
+import { formatBillingSource, formatTokenCount } from './format'
+
+test('billing source labels distinguish wallet and subscription rows', () => {
+  const labels: Record<string, string> = {
+    Wallet: '钱包',
+    Subscription: '订阅',
+  }
+  const t = (key: string) => labels[key] ?? key
+  assert.equal(formatBillingSource('wallet', t), '钱包')
+  assert.equal(formatBillingSource('subscription', t), '订阅')
+  assert.equal(formatBillingSource('new-source', t), 'new-source')
+  assert.equal(formatBillingSource('', t), '-')
+})
 
 describe('formatTokenCount', () => {
   test('keeps values below one million unabridged', () => {

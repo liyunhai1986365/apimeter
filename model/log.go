@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -139,7 +140,7 @@ func formatUserLogs(logs []*Log, startIdx int) {
 		otherMap, _ = common.StrToMap(logs[i].Other)
 		if otherMap != nil {
 			// Remove admin-only debug fields.
-			for _, field := range []string{"channel", "channel_id", "channel_name", "channel_type", "admin_info", "audit_info", "retry_route_event_ids", "reject_reason", "stream_status"} {
+			for _, field := range []string{"channel", "channel_id", "channel_name", "channel_type", "admin_info", "audit_info", "retry_route_event_ids", "retry_recovered", "reject_reason", "stream_status"} {
 				delete(otherMap, field)
 			}
 			stripChannelCostFields(otherMap)
@@ -150,8 +151,10 @@ func formatUserLogs(logs []*Log, startIdx int) {
 }
 
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
-	tx := LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId)
-	err = excludeSupersededRetryErrors(tx).Order("id desc").Limit(common.MaxRecentItems).Find(&logs).Error
+	tx := LOG_DB.Model(&Log{}).Scopes(withoutLogIDMarker).Where("token_id = ?", tokenId)
+	err = readVisibleLogs(tx, LogTypeUnknown, func(visible *gorm.DB) error {
+		return visible.Order("id desc").Limit(common.MaxRecentItems).Find(&logs).Error
+	})
 	formatUserLogs(logs, 0)
 	return logs, err
 }
@@ -320,6 +323,9 @@ func CreateErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
+	if local, _ := other["local_error"].(bool); local {
+		upstreamRequestId = ""
+	}
 	otherStr := common.MapToJsonStr(other)
 	needRecordIp := true
 	if settingMap, err := GetUserSetting(userId, false); err == nil {
@@ -371,9 +377,9 @@ type RecordConsumeLogParams struct {
 	Other            map[string]interface{} `json:"other"`
 }
 
-func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) int {
+func PrepareConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) *Log {
 	if !common.LogConsumeEnabled && !params.Force {
-		return 0
+		return nil
 	}
 	logger.LogInfo(c, fmt.Sprintf("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
 	username := c.GetString("username")
@@ -404,7 +410,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if settingMap, err := GetUserSetting(userId, false); err == nil {
 		needRecordIp = settingMap.RecordIpLogEnabled()
 	}
-	log := &Log{
+	return &Log{
 		UserId:           userId,
 		Username:         username,
 		CreatedAt:        common.GetTimestamp(),
@@ -433,35 +439,55 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
 	}
-	logDB := LOG_DB
-	if err := logDB.Create(log).Error; err != nil {
+}
+
+func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) int {
+	log := PrepareConsumeLog(c, userId, params)
+	if log == nil {
+		return 0
+	}
+	db := LOG_DB
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(log).Error; err != nil {
+			return err
+		}
+		return projectFundingLog(tx, log)
+	})
+	if err != nil {
 		logger.LogError(c, "failed to record log: "+err.Error())
 		return 0
 	}
+	ConsumeLogCommitted(c, log)
+	return log.Id
+}
+
+// ConsumeLogCommitted publishes usage metrics after the containing transaction commits.
+func ConsumeLogCommitted(c *gin.Context, log *Log) {
+	if log == nil {
+		return
+	}
+	if c != nil && log.RequestId != "" && log.UserId == common.GetContextKeyInt(c, constant.ContextKeyUserId) {
+		c.Set(lastConsumeLogIDKey, log.Id)
+	}
 	if common.DataExportEnabled {
 		gopool.Go(func() {
+			quota, _ := platformLogAmount(log.Quota, log.Other)
 			LogQuotaData(QuotaDataLogParams{
-				UserID:           userId,
-				Username:         username,
-				ModelName:        params.ModelName,
-				Quota:            params.Quota,
-				CreatedAt:        common.GetTimestamp(),
-				TokenUsed:        params.InputTokens + params.CompletionTokens,
-				CacheReadTokens:  params.CacheReadTokens,
-				CacheWriteTokens: params.CacheWriteTokens,
-				TokenID:          params.TokenId,
-				UseGroup:         params.Group,
-				ChannelID:        params.ChannelId,
+				UserID:           log.UserId,
+				Username:         log.Username,
+				ModelName:        log.ModelName,
+				Quota:            quota,
+				CreatedAt:        log.CreatedAt,
+				TokenUsed:        log.InputTokens + log.CompletionTokens,
+				CacheReadTokens:  log.CacheReadTokens,
+				CacheWriteTokens: log.CacheWriteTokens,
+				TokenID:          log.TokenId,
+				UseGroup:         log.Group,
+				ChannelID:        log.ChannelId,
 				NodeName:         common.NodeName,
 			})
 		})
 	}
-	gopool.Go(func() {
-		if _, err := recordBillingUsageConsumeLog(logDB, log.Id); err != nil {
-			common.SysLog("failed to record billing usage consume log: " + err.Error())
-		}
-	})
-	return log.Id
 }
 
 type RecordTaskBillingLogParams struct {
@@ -479,9 +505,9 @@ type RecordTaskBillingLogParams struct {
 	Other            map[string]interface{}
 }
 
-func RecordTaskBillingLog(params RecordTaskBillingLogParams) int {
+func PrepareTaskBillingLog(params RecordTaskBillingLogParams) *Log {
 	if params.LogType == LogTypeConsume && !common.LogConsumeEnabled && !params.Force {
-		return 0
+		return nil
 	}
 	username, _ := GetUsernameById(params.UserId, false)
 	tokenName := ""
@@ -490,7 +516,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) int {
 			tokenName = token.Name
 		}
 	}
-	log := &Log{
+	return &Log{
 		UserId:           params.UserId,
 		Username:         username,
 		CreatedAt:        common.GetTimestamp(),
@@ -506,26 +532,24 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) int {
 		Group:            params.Group,
 		Other:            common.MapToJsonStr(params.Other),
 	}
-	err := LOG_DB.Create(log).Error
+}
+
+func RecordTaskBillingLog(params RecordTaskBillingLogParams) int {
+	log := PrepareTaskBillingLog(params)
+	if log == nil {
+		return 0
+	}
+	err := LOG_DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(log).Error; err != nil {
+			return err
+		}
+		return projectFundingLog(tx, log)
+	})
 	if err != nil {
 		common.SysLog("failed to record task billing log: " + err.Error())
 		return 0
 	}
 	return log.Id
-}
-
-func excludeSupersededRetryErrors(tx *gorm.DB) *gorm.DB {
-	// Resolve the request's final outcome across the whole retry chain, not just
-	// inside the outer query's time/model/channel/type display filters.
-	newer := LOG_DB.Table("logs AS newer").Select("1")
-	newer = newer.
-		Where("newer.type IN ?", []int{LogTypeConsume, LogTypeError}).
-		Where("newer.request_id = logs.request_id").
-		Where("newer.user_id = logs.user_id").
-		Where("newer.id > logs.id").
-		Limit(1)
-
-	return tx.Where("NOT (logs.type = ? AND logs.request_id <> '' AND EXISTS (?))", LogTypeError, newer)
 }
 
 func buildAllLogsQuery(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, requestId string, upstreamRequestId string, workspace string) (*gorm.DB, error) {
@@ -534,7 +558,7 @@ func buildAllLogsQuery(logType int, startTimestamp int64, endTimestamp int64, mo
 		return nil, err
 	}
 	prefix := "logs."
-	tx := applyTokenIDFilter(LOG_DB.Model(&Log{}), prefix, tokenIDs, tokenIDsResolved)
+	tx := applyTokenIDFilter(LOG_DB.Model(&Log{}).Scopes(withoutLogIDMarker), prefix, tokenIDs, tokenIDsResolved)
 	if logType != LogTypeUnknown {
 		tx = tx.Where(prefix+"type = ?", logType)
 	}
@@ -688,7 +712,7 @@ func buildUserLogsQuery(userId int, logType int, startTimestamp int64, endTimest
 		return nil, err
 	}
 	prefix := "logs."
-	tx := LOG_DB.Model(&Log{}).Where(prefix+"user_id = ?", userId)
+	tx := LOG_DB.Model(&Log{}).Scopes(withoutLogIDMarker).Where(prefix+"user_id = ?", userId)
 	tx = applyTokenIDFilter(tx, prefix, tokenIDs, tokenIDsResolved)
 	if logType != LogTypeUnknown {
 		tx = tx.Where(prefix+"type = ?", logType)
@@ -714,7 +738,7 @@ func buildUserLogsQuery(userId int, logType int, startTimestamp int64, endTimest
 	if group != "" {
 		tx = tx.Where(prefix+logGroupCol+" = ?", group)
 	}
-	return excludeSupersededRetryErrors(tx), nil
+	return tx, nil
 }
 
 func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, upstreamRequestId string, workspace string, allowedWorkspaceIds []int) (logs []*Log, total int64, err error) {
@@ -722,12 +746,12 @@ func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 	if err != nil {
 		return nil, 0, err
 	}
-	err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
-	if err != nil {
-		common.SysError("failed to count user logs: " + err.Error())
-		return nil, 0, errors.New("查询日志失败")
-	}
-	err = tx.Order("logs.id desc").Limit(num).Offset(startIdx).Find(&logs).Error
+	err = readVisibleLogs(tx, logType, func(visible *gorm.DB) error {
+		if err := visible.Session(&gorm.Session{}).Limit(logSearchCountLimit).Count(&total).Error; err != nil {
+			return err
+		}
+		return visible.Order("logs.id desc").Limit(num).Offset(startIdx).Find(&logs).Error
+	})
 	if err != nil {
 		common.SysError("failed to search user logs: " + err.Error())
 		return nil, 0, errors.New("查询日志失败")
@@ -745,7 +769,9 @@ func GetUserLogsByCursor(userId int, logType int, startTimestamp int64, endTimes
 	if cursor > 0 {
 		tx = tx.Where("logs.id < ?", cursor)
 	}
-	err = tx.Order("logs.id desc").Limit(num + 1).Find(&logs).Error
+	err = readVisibleLogs(tx, logType, func(visible *gorm.DB) error {
+		return visible.Order("logs.id desc").Limit(num + 1).Find(&logs).Error
+	})
 	if err != nil {
 		common.SysError("failed to search user logs by cursor: " + err.Error())
 		return nil, 0, false, errors.New("查询日志失败")
@@ -798,6 +824,28 @@ type SubscriptionKeyUsageStats struct {
 	Points        []SubscriptionKeyUsagePoint `json:"points"`
 }
 
+// The gateway serializes this top-level billing source into consume logs.
+// Only personal-provider candidates need JSON inspection in aggregate queries.
+func platformLogQuotaSQL(db *gorm.DB) string {
+	var source string
+	switch db.Dialector.Name() {
+	case "mysql":
+		source = "CASE WHEN JSON_VALID(other) THEN JSON_UNQUOTE(JSON_EXTRACT(other, '$.billing_source')) END"
+	case "sqlite":
+		source = "CASE WHEN json_valid(other) THEN json_extract(other, '$.billing_source') END"
+	case "postgres":
+		if postgresCanValidateLogJSON(db) {
+			source = "CASE WHEN pg_input_is_valid(other, 'jsonb') THEN other::jsonb ->> 'billing_source' END"
+		} else {
+			// Old PostgreSQL cannot safely cast malformed legacy log text.
+			source = `substring(other from '"billing_source"[[:space:]]*:[[:space:]]*"([^"]*)"')`
+		}
+	default:
+		return "quota"
+	}
+	return "CASE WHEN other LIKE '%user!_owned!_provider%' ESCAPE '!' THEN CASE WHEN (" + source + ") = '" + BillingSourceUserProvider + "' THEN 0 ELSE quota END ELSE quota END"
+}
+
 type subscriptionUsageLogRow struct {
 	CreatedAt        int64
 	Quota            int
@@ -839,7 +887,7 @@ func GetSubscriptionKeyUsageStats(userId int, tokenId int, days int, now time.Ti
 
 	var rows []subscriptionUsageLogRow
 	if err := LOG_DB.Model(&Log{}).
-		Select("created_at", "quota", "prompt_tokens", "completion_tokens").
+		Select("created_at, "+platformLogQuotaSQL(LOG_DB)+" AS quota, prompt_tokens, completion_tokens").
 		Where("user_id = ? AND token_id = ? AND type = ? AND created_at >= ? AND created_at <= ?", userId, tokenId, LogTypeConsume, start.Unix(), end.Unix()).
 		Find(&rows).Error; err != nil {
 		return stats, err
@@ -896,10 +944,19 @@ const (
 	TaskCostUnavailable = "unavailable"
 )
 
+// Personal-provider consume logs keep the provider estimate for the owner's
+// dashboard. Platform financial reports use zero for both the charge and cost.
+func platformLogAmount(quota int, rawOther string) (int, map[string]any) {
+	other, _ := common.StrToMap(rawOther)
+	if shouldSkipPlatformBillingSource(billingSourceFromLogOther(other)) {
+		return 0, nil
+	}
+	return quota, other
+}
+
 // logProfitContribution uses realized task revenue independently of the balance
 // delta in Log.Quota. In particular, a refund can carry positive final profit.
-func logProfitContribution(logType, quota int, otherText string) (revenue, base, cost, profit, requests int) {
-	other, _ := common.StrToMap(otherText)
+func logProfitContribution(logType, quota int, other map[string]any) (revenue, base, cost, profit, requests int) {
 	switch other["task_cost_state"] {
 	case TaskCostPending, TaskCostUnavailable:
 		return
@@ -909,12 +966,12 @@ func logProfitContribution(logType, quota int, otherText string) (revenue, base,
 			return
 		}
 		revenue = common.QuotaRound(actual)
-		base, cost, profit = logCostSnapshot(revenue, otherText)
+		base, cost, profit = logCostSnapshot(revenue, other)
 		requests = 1
 		return
 	}
 	sign := usageStatSign(logType)
-	base, cost, profit = logCostSnapshot(quota, otherText)
+	base, cost, profit = logCostSnapshot(quota, other)
 	if logType == LogTypeConsume {
 		_, adjustment := other["pre_consumed_quota"]
 		if !adjustment {
@@ -924,8 +981,7 @@ func logProfitContribution(logType, quota int, otherText string) (revenue, base,
 	return sign * quota, sign * base, sign * cost, sign * profit, requests
 }
 
-func logCostSnapshot(quota int, otherText string) (baseQuota int, costQuota int, profitQuota int) {
-	other, _ := common.StrToMap(otherText)
+func logCostSnapshot(quota int, other map[string]any) (baseQuota int, costQuota int, profitQuota int) {
 	if base, ok := logOtherNumber(other, "cost_base_quota"); ok {
 		baseQuota = int(math.Round(base))
 	} else {
@@ -1059,9 +1115,9 @@ func sumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 		return stat, errors.New("查询统计数据失败")
 	}
 	for _, row := range costRows {
-		sign := usageStatSign(row.Type)
-		_, baseQuota, costQuota, profitQuota, _ := logProfitContribution(row.Type, row.Quota, row.Other)
-		stat.Quota += sign * row.Quota
+		quota, other := platformLogAmount(row.Quota, row.Other)
+		_, baseQuota, costQuota, profitQuota, _ := logProfitContribution(row.Type, quota, other)
+		stat.Quota += usageStatSign(row.Type) * quota
 		stat.BaseQuota += baseQuota
 		stat.CostQuota += costQuota
 		stat.ProfitQuota += profitQuota
@@ -1126,7 +1182,8 @@ func SumModelProfitStats(logType int, startTimestamp int64, endTimestamp int64, 
 
 	itemByModel := make(map[string]*ModelProfitStat)
 	for _, row := range rows {
-		revenue, baseQuota, costQuota, profitQuota, requests := logProfitContribution(row.Type, row.Quota, row.Other)
+		quota, other := platformLogAmount(row.Quota, row.Other)
+		revenue, baseQuota, costQuota, profitQuota, requests := logProfitContribution(row.Type, quota, other)
 		if revenue == 0 && baseQuota == 0 && costQuota == 0 && profitQuota == 0 && requests == 0 {
 			continue
 		}
@@ -1173,11 +1230,11 @@ func GetQuotaDatesFromLogs(startTime int64, endTime int64, username string, toke
 	tx := LOG_DB.Table("logs").
 		Select(
 			fmt.Sprintf("model_name, %s as use_group, sum(CASE WHEN type = ? OR (type = ? AND other LIKE ? AND content <> ?) THEN 0 ELSE 1 END) as count, "+
-				"sum(CASE WHEN type = ? THEN -quota ELSE quota END) as quota, "+
+				"sum((CASE WHEN type = ? THEN -1 ELSE 1 END) * (%s)) as quota, "+
 				"sum(CASE WHEN input_tokens > 0 THEN input_tokens ELSE prompt_tokens END) + sum(completion_tokens) as token_used, "+
 				"sum(cache_read_tokens) as cache_read_tokens, "+
 				"sum(cache_write_tokens) as cache_write_tokens, "+
-				"sum(cache_read_tokens) + sum(cache_write_tokens) as cache_token_used, %s as created_at", groupCol, bucketExpr),
+				"sum(cache_read_tokens) + sum(cache_write_tokens) as cache_token_used, %s as created_at", groupCol, platformLogQuotaSQL(LOG_DB), bucketExpr),
 			LogTypeRefund,
 			LogTypeConsume,
 			`%"pre_consumed_quota"%`,
@@ -1353,11 +1410,11 @@ func GetUsageDimensionTrendsFromLogs(startTime int64, endTime int64, username st
 	tx := LOG_DB.Table("logs").
 		Select(
 			fmt.Sprintf("token_id, token_name, sum(CASE WHEN type = ? OR (type = ? AND other LIKE ? AND content <> ?) THEN 0 ELSE 1 END) as count, "+
-				"sum(CASE WHEN type = ? THEN -quota ELSE quota END) as quota, "+
+				"sum((CASE WHEN type = ? THEN -1 ELSE 1 END) * (%s)) as quota, "+
 				"sum(CASE WHEN input_tokens > 0 THEN input_tokens ELSE prompt_tokens END) + sum(completion_tokens) as token_used, "+
 				"sum(cache_read_tokens) as cache_read_tokens, "+
 				"sum(cache_write_tokens) as cache_write_tokens, "+
-				"sum(cache_read_tokens) + sum(cache_write_tokens) as cache_token_used, %s as created_at", bucketExpr),
+				"sum(cache_read_tokens) + sum(cache_write_tokens) as cache_token_used, %s as created_at", platformLogQuotaSQL(LOG_DB), bucketExpr),
 			LogTypeRefund,
 			LogTypeConsume,
 			`%"pre_consumed_quota"%`,
@@ -1466,34 +1523,80 @@ func SumUsedToken(logType int, startTimestamp int64, endTimestamp int64, modelNa
 }
 
 func DeleteOldLog(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
-	var total int64 = 0
-
+	if limit <= 0 {
+		limit = 100
+	}
+	var total int64
 	for {
-		if nil != ctx.Err() {
-			return total, ctx.Err()
-		}
-
-		result := LOG_DB.Where("created_at < ?", targetTimestamp).Limit(limit).Delete(&Log{})
-		if nil != result.Error {
-			return total, result.Error
-		}
-
-		total += result.RowsAffected
-
-		if result.RowsAffected < int64(limit) {
-			break
+		count, err := DeleteOldLogBatch(ctx, targetTimestamp, limit)
+		total += count
+		if err != nil || count < int64(limit) {
+			return total, err
 		}
 	}
-
-	return total, nil
 }
 
 func CountOldLog(ctx context.Context, targetTimestamp int64) (int64, error) {
 	var total int64
-	if err := LOG_DB.WithContext(ctx).Model(&Log{}).Where("created_at < ?", targetTimestamp).Count(&total).Error; err != nil {
+	tx := LOG_DB.WithContext(ctx)
+	if err := deletableOldLogs(tx, targetTimestamp).Count(&total).Error; err != nil {
 		return 0, err
 	}
-	return total, nil
+	providerCount, err := scanOldProviderLogs(tx, targetTimestamp, -1, nil)
+	return total + providerCount, err
+}
+
+func archivalBillingItem(tx *gorm.DB) *gorm.DB {
+	return matchingBillingItem(tx).Where("NOT (" + settlementSnapshotSQL + ") OR " + zeroRequestsSQL + " OR " + oneRequestSQL + " OR price_snapshot IS NULL")
+}
+
+// A user-owned provider has no platform posting by design. Only a valid
+// top-level funding source makes an otherwise unarchived log deletable.
+// Parsing in Go also accepts escaped JSON on older databases and leaves
+// malformed legacy records available for billing review.
+func scanOldProviderLogs(tx *gorm.DB, cutoff int64, limit int, collect func(int)) (int64, error) {
+	query := tx.Model(&Log{}).Where("created_at < ? AND user_id > 0 AND type IN ?", cutoff, []int{LogTypeConsume, LogTypeRefund}).
+		Where("other LIKE ? ESCAPE '!' OR other LIKE ? ESCAPE '!'", "%user!_owned!_provider%", `%\u%`).
+		Where("NOT EXISTS (?)", archivalBillingItem(tx))
+	if collect != nil {
+		query = lockForUpdate(query)
+	}
+	var count int64
+	var cursor int
+	for limit != 0 {
+		var rows []Log
+		if err := query.Session(&gorm.Session{}).Select("id, other").Where("id > ?", cursor).Order("id").Limit(256).Find(&rows).Error; err != nil {
+			return count, err
+		}
+		for i := range rows {
+			other, err := common.StrToMap(rows[i].Other)
+			if err != nil || !shouldSkipPlatformBillingSource(billingSourceFromLogOther(other)) {
+				continue
+			}
+			count++
+			if collect != nil {
+				collect(rows[i].Id)
+			}
+			if limit > 0 {
+				limit--
+				if limit == 0 {
+					break
+				}
+			}
+		}
+		if len(rows) < 256 {
+			break
+		}
+		cursor = rows[len(rows)-1].Id
+	}
+	return count, nil
+}
+
+// A historical ID collision can leave a raw event as the only evidence for
+// its request. Leave that source in place when removing unrelated old logs.
+func deletableOldLogs(tx *gorm.DB, targetTimestamp int64) *gorm.DB {
+	return tx.Model(&Log{}).Where("created_at < ?", targetTimestamp).
+		Where("user_id <= 0 OR type NOT IN ? OR EXISTS (?)", []int{LogTypeConsume, LogTypeRefund}, archivalBillingItem(tx))
 }
 
 func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
@@ -1504,10 +1607,27 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 		return 0, ctx.Err()
 	}
 
-	result := LOG_DB.WithContext(ctx).Where("created_at < ?", targetTimestamp).Limit(limit).Delete(&Log{})
-	if nil != result.Error {
-		return 0, result.Error
+	var count int64
+	err := LOG_DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ids []int
+		if err := lockForUpdate(deletableOldLogs(tx, targetTimestamp)).Order("id").Limit(limit).Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if _, err := scanOldProviderLogs(tx, targetTimestamp, limit-len(ids), func(id int) { ids = append(ids, id) }); err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		result := tx.Where("id IN ?", ids).Delete(&Log{})
+		if result.Error != nil {
+			return result.Error
+		}
+		count = result.RowsAffected
+		return keepArchivedLogID(tx, slices.Max(ids))
+	})
+	if err != nil {
+		return 0, err
 	}
-
-	return result.RowsAffected, nil
+	return count, nil
 }

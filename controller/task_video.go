@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -55,6 +54,8 @@ func updateVideoTaskAll(ctx context.Context, platform constant.TaskPlatform, cha
 	info := &relaycommon.RelayInfo{}
 	info.ChannelMeta = &relaycommon.ChannelMeta{
 		ChannelBaseUrl: cacheGetChannel.GetBaseURL(),
+		ChannelType:    cacheGetChannel.Type,
+		ChannelSetting: cacheGetChannel.GetSetting(),
 	}
 	info.ApiKey = cacheGetChannel.Key
 	adaptor.Init(info)
@@ -78,26 +79,37 @@ func updateVideoSingleTask(ctx context.Context, adaptor channel.TaskAdaptor, cha
 		logger.LogError(ctx, fmt.Sprintf("Task %s not found in taskM", taskId))
 		return fmt.Errorf("task %s not found", taskId)
 	}
-	key := channel.Key
-
-	privateData := task.PrivateData
-	if privateData.Key != "" {
-		key = privateData.Key
+	if task.ChannelId != channel.Id || !task.MatchesTokenStackChannel(channel) {
+		return fmt.Errorf("original video channel unavailable")
+	}
+	if task.AwaitingBilling() || task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+		return nil
+	}
+	baseURL = task.VideoBaseURL(baseURL)
+	key, err := task.SubmissionKey(channel)
+	if err != nil {
+		return err
 	}
 	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
-		"task_id": taskId,
+		"task_id": task.GetUpstreamTaskID(),
 		"action":  task.Action,
 	}, proxy)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return fmt.Errorf("fetchTask failed for task %s: %w", taskId, err)
 	}
-	//if resp.StatusCode != http.StatusOK {
-	//return fmt.Errorf("get Video Task status code: %d", resp.StatusCode)
-	//}
+	if resp == nil || resp.Body == nil {
+		return fmt.Errorf("empty upstream video response")
+	}
 	defer resp.Body.Close()
-	responseBody, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("upstream video query unavailable (HTTP %d)", resp.StatusCode)
+	}
+	responseBody, err := service.ReadVideoTaskResponse(resp.Body, channel.Type, task.GetUpstreamTaskID())
 	if err != nil {
-		return fmt.Errorf("readAll failed for task %s: %w", taskId, err)
+		return fmt.Errorf("read video task response for %s: %w", taskId, err)
 	}
 
 	if isSeedanceTaskChannel(channel) {
@@ -111,10 +123,10 @@ func updateVideoSingleTask(ctx context.Context, adaptor channel.TaskAdaptor, cha
 		if parseErr != nil || result == nil {
 			return fmt.Errorf("invalid Seedance task response")
 		}
-		if identityErr := relaycommon.ValidateSeedanceTaskIdentityForAdaptor(adaptor, responseBody, result, task.GetUpstreamTaskID(), task.PrivateData.OfficialTaskID); identityErr != nil {
+		if identityErr := task.ValidateVideoIdentity(adaptor, responseBody, result); identityErr != nil {
 			return identityErr
 		}
-		task.Data = responseBody
+		task.Data = task.ApplyVideoIdentity(result, responseBody)
 		return updateSeedanceVideoTask(ctx, adaptor, task, result)
 	}
 
@@ -123,7 +135,15 @@ func updateVideoSingleTask(ctx context.Context, adaptor channel.TaskAdaptor, cha
 	taskResult := &relaycommon.TaskInfo{}
 	// try parse as New API response format
 	var responseItems dto.TaskResponse[model.Task]
-	if err = common.Unmarshal(responseBody, &responseItems); err == nil && responseItems.IsSuccess() {
+	if service.IsKlingVideoPollingChannel(channel) {
+		if err := service.ValidateKlingVideoPoll(channel, task, responseBody); err != nil {
+			return err
+		}
+		if taskResult, err = adaptor.ParseTaskResult(responseBody); err != nil {
+			return err
+		}
+		task.Data = redactVideoResponseBody(responseBody)
+	} else if !service.UsesNativeVideoReceipt(channel.Type, task.GetUpstreamTaskID()) && common.Unmarshal(responseBody, &responseItems) == nil && responseItems.IsSuccess() {
 		logger.LogDebug(ctx, "UpdateVideoSingleTask parsed as new api response format: %+v", responseItems)
 		t := responseItems.Data
 		taskResult.TaskID = t.TaskID
@@ -166,19 +186,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor channel.TaskAdaptor, cha
 			task.FinishTime = now
 		}
 		if !(len(taskResult.Url) > 5 && taskResult.Url[:5] == "data:") {
-			task.FailReason = taskResult.Url
+			task.PrivateData.ResultURL = taskResult.Url
 		}
 
-		// 如果配置了表达式计费，优先按冻结的表达式和请求上下文重新计费。
-		if service.RecalculateTaskQuotaByTieredExpr(ctx, task, taskResult) {
-			break
-		}
-		// 如果返回了 total_tokens 并且配置了模型倍率(非固定价格),则按提交时冻结的计费上下文重新计费
-		if taskResult.TotalTokens > 0 {
-			service.RecalculateTaskQuotaByTokens(ctx, task, taskResult.TotalTokens)
-		} else {
-			service.RecalculateTaskQuota(ctx, task, task.Quota, "任务完成，按预扣额度结算")
-		}
 	case model.TaskStatusFailure:
 		logger.LogJson(ctx, fmt.Sprintf("Task %s failed", taskId), task)
 		task.Status = model.TaskStatusFailure
@@ -195,15 +205,8 @@ func updateVideoSingleTask(ctx context.Context, adaptor channel.TaskAdaptor, cha
 	if taskResult.Progress != "" {
 		task.Progress = taskResult.Progress
 	}
-	if task.Status == model.TaskStatusFailure {
-		_, err := service.PersistPolledTask(ctx, task, preStatus)
-		return err
-	}
-	if err := task.Update(); err != nil {
-		common.SysLog("UpdateVideoTask task error: " + err.Error())
-	}
-
-	return nil
+	_, err = service.PersistVideoTaskResult(ctx, adaptor, task, preStatus, taskResult)
+	return err
 }
 
 func redactVideoResponseBody(body []byte) []byte {
@@ -279,12 +282,6 @@ func updateSeedanceVideoTask(ctx context.Context, adaptor channel.TaskAdaptor, t
 	if task.Status == model.TaskStatusFailure {
 		task.FailReason = result.Reason
 	}
-	won, err := service.PersistPolledTask(ctx, task, previous)
-	if err != nil || !won {
-		return err
-	}
-	if task.Status == model.TaskStatusSuccess {
-		service.SettleTaskBillingOnComplete(ctx, adaptor, task, result)
-	}
-	return nil
+	_, err := service.PersistVideoTaskResult(ctx, adaptor, task, previous, result)
+	return err
 }

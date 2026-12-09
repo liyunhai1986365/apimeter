@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -231,4 +232,40 @@ func TestGetTokenAutoGroupsReturnsFullFilteredGlobalOrderAndLimit(t *testing.T) 
 	require.NoError(t, common.Unmarshal(response.Data, &data))
 	assert.Equal(t, []string{"vip", "default"}, data.Groups)
 	assert.Equal(t, 1, data.MaxCount)
+}
+
+func TestAgentAutoGroupEditorAndSavedKey(t *testing.T) {
+	configureTokenAutoGroupsTest(t, "2", `["default","vip"]`)
+	user := setupTokenAutoGroupsControllerTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.AgentUser{}))
+	require.NoError(t, model.DB.Create(&model.AgentUser{AgentId: 9, UserId: user.Id, Status: model.AgentUserStatusEnabled, Group: "member"}).Error)
+	agent := &types.AgentContext{AgentID: 9, Groups: map[string]types.AgentGroup{
+		"public": {GroupName: "public", SystemGroupName: "default", Visible: true, Available: true},
+		"gold":   {GroupName: "gold", SystemGroupName: "vip", Available: true},
+		"hidden": {GroupName: "hidden", SystemGroupName: "vip", Available: true},
+	}, UserGroups: map[string]types.AgentUserGroup{"member": {VisibleGroups: []string{"gold"}}}}
+	ctx, recorder := newTokenAutoGroupsAuthenticatedContext(t, http.MethodGet, "/api/token/auto-groups", nil, user.Id)
+	common.SetContextKey(ctx, constant.ContextKeyAgentContext, agent)
+	GetTokenAutoGroups(ctx)
+	response := decodeAPIResponse(t, recorder)
+	require.True(t, response.Success, response.Message)
+	var list struct{ Groups []string }
+	require.NoError(t, common.Unmarshal(response.Data, &list))
+	require.Equal(t, []string{"gold", "public"}, list.Groups)
+	for _, name := range []string{"gold", "vip", "hidden"} {
+		body := baseAutoTokenRequest("auto-" + name)
+		body["auto_groups"] = []string{name}
+		ctx, recorder = newTokenAutoGroupsAuthenticatedContext(t, http.MethodPost, "/api/token/", body, user.Id)
+		common.SetContextKey(ctx, constant.ContextKeyAgentContext, agent)
+		AddToken(ctx)
+		response = decodeAPIResponse(t, recorder)
+		require.Equal(t, name != "hidden", response.Success, response.Message)
+		if response.Success {
+			var token model.Token
+			require.NoError(t, model.DB.Where("name = ?", "auto-"+name).First(&token).Error)
+			stored, err := token.GetAutoGroups()
+			require.NoError(t, err)
+			require.Equal(t, []string{name}, stored)
+		}
+	}
 }

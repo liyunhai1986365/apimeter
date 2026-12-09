@@ -34,6 +34,7 @@ var ErrInsufficientWalletQuota = errors.New("wallet quota insufficient")
 
 type WalletFunding struct {
 	userId   int
+	durable  bool
 	consumed int // 实际预扣的用户额度
 }
 
@@ -43,14 +44,18 @@ func (w *WalletFunding) PreConsume(amount int) error {
 	if amount <= 0 {
 		return nil
 	}
-	reserved, err := model.TryReserveUserQuota(w.userId, amount)
+	reserve := model.TryReserveUserQuota
+	if w.durable {
+		reserve = model.TryReserveTaskUserQuota
+	}
+	reserved, err := reserve(w.userId, amount)
 	if err != nil {
 		return err
 	}
 	if !reserved {
 		return ErrInsufficientWalletQuota
 	}
-	w.consumed = amount
+	w.consumed += amount
 	return nil
 }
 
@@ -99,6 +104,7 @@ type SubscriptionFunding struct {
 	userSubscriptionId int
 	subscriptionId     int
 	preConsumed        int64
+	hold               model.SubscriptionHold
 	// 以下字段在 PreConsume 成功后填充，供 RelayInfo 同步使用
 	AmountTotal     int64
 	AmountUsedAfter int64
@@ -120,8 +126,14 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 	if err != nil {
 		return err
 	}
+	s.setReservation(res)
+	return nil
+}
+
+func (s *SubscriptionFunding) setReservation(res *model.SubscriptionPreConsumeResult) {
 	s.subscriptionId = res.UserSubscriptionId
 	s.preConsumed = res.PreConsumed
+	s.hold = res.Hold
 	s.AmountTotal = res.AmountTotal
 	s.AmountUsedAfter = res.AmountUsedAfter
 	// 获取订阅计划信息
@@ -129,7 +141,6 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 		s.PlanId = planInfo.PlanId
 		s.PlanTitle = planInfo.PlanTitle
 	}
-	return nil
 }
 
 func (s *SubscriptionFunding) Settle(delta int) error {

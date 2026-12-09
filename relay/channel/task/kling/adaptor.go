@@ -212,6 +212,7 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, req
 
 // DoResponse handles upstream response, returns taskID etc.
 func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (taskID string, taskData []byte, taskErr *taskdto.TaskError) {
+	kling4 := info.UpstreamModelName == "kling-4.0"
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		taskErr = service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusInternalServerError)
@@ -224,13 +225,21 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		taskErr = service.TaskErrorWrapper(err, "unmarshal_response_failed", http.StatusInternalServerError)
 		return
 	}
-	if kResp.Code != 0 {
-		taskErr = service.TaskErrorWrapperLocal(fmt.Errorf("%s", kResp.Message), "task_failed", http.StatusBadRequest)
-		return
+	id := strings.TrimSpace(kResp.Data.TaskId)
+	if kling4 {
+		receipt := gjson.GetBytes(responseBody, "data.id")
+		id = ""
+		if receipt.Type == gjson.String || receipt.Type == gjson.Number {
+			id = strings.TrimSpace(receipt.String())
+		}
 	}
-	id := kResp.Data.TaskId
-	if info.UpstreamModelName == "kling-4.0" {
-		id = gjson.GetBytes(responseBody, "data.id").String()
+	if kResp.Code != 0 {
+		if id == "" && strings.TrimSpace(kResp.Data.TaskId) == "" && strings.TrimSpace(kResp.TaskId) == "" {
+			c.Set(relaycommon.TaskSubmitAcceptedKey, false)
+		}
+		taskErr = service.TaskErrorWrapper(fmt.Errorf("%s", kResp.Message), "task_failed", http.StatusBadRequest)
+		taskErr.SkipRetry = true
+		return id, nil, taskErr
 	}
 	if id == "" {
 		return "", nil, service.TaskErrorWrapper(fmt.Errorf("missing Kling task id"), "invalid_response", http.StatusBadGateway)
@@ -241,7 +250,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	ov.CreatedAt = time.Now().Unix()
 	ov.Model = info.OriginModelName
 	c.JSON(http.StatusOK, ov)
-	if info.UpstreamModelName == "kling-4.0" {
+	if kling4 {
 		id = "k4:" + id
 	}
 	return id, responseBody, nil
@@ -307,7 +316,7 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 		Prompt:         req.Prompt,
 		Image:          req.Image,
 		Mode:           taskcommon.DefaultString(req.Mode, "std"),
-		Duration:       fmt.Sprintf("%d", taskcommon.DefaultInt(req.Duration, 5)),
+		Duration:       fmt.Sprintf("%d", taskcommon.DefaultInt(lo.FromPtr(req.Duration), 5)),
 		AspectRatio:    a.getAspectRatio(req.Size),
 		ModelName:      info.UpstreamModelName,
 		Model:          info.UpstreamModelName,

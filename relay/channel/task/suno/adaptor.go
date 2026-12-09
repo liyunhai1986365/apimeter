@@ -135,6 +135,9 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 			return
 		}
 		if duomiResponse.Code < 200 || duomiResponse.Code >= 300 {
+			if duomiResponse.Code != 0 && len(extractDuomiSubmitTaskIDs(duomiResponse.Data)) == 0 {
+				c.Set(relaycommon.TaskSubmitAcceptedKey, false)
+			}
 			taskErr = service.TaskErrorWrapper(fmt.Errorf("%s", duomiResponse.Msg), fmt.Sprintf("%d", duomiResponse.Code), http.StatusInternalServerError)
 			return
 		}
@@ -158,6 +161,9 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		return
 	}
 	if !sunoResponse.IsSuccess() {
+		if sunoResponse.Code != "" && sunoResponse.Data == "" {
+			c.Set(relaycommon.TaskSubmitAcceptedKey, false)
+		}
 		taskErr = service.TaskErrorWrapper(fmt.Errorf("%s", sunoResponse.Message), sunoResponse.Code, http.StatusInternalServerError)
 		return
 	}

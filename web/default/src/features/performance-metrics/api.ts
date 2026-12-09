@@ -35,9 +35,12 @@ export async function getPerfMetricsSummary(
 export async function getDashboardPerfMetricsSummary(
   hours = 24
 ): Promise<PerfSummaryAllData> {
-  const res = await api.get<PerfSummaryAllData>('/api/data/perf-metrics/summary', {
-    params: { hours },
-  })
+  const res = await api.get<PerfSummaryAllData>(
+    '/api/data/perf-metrics/summary',
+    {
+      params: { hours },
+    }
+  )
   return res.data
 }
 

@@ -246,6 +246,9 @@ func InitLogDB() (err error) {
 		if err := migrateBillingStatementWorkflow(); err != nil {
 			return err
 		}
+		if err := restoreArchivedLogID(); err != nil {
+			return err
+		}
 		return migrateLogTokenMetrics()
 	}
 	db, err := chooseDB("LOG_SQL_DSN", true)
@@ -268,12 +271,13 @@ func InitLogDB() (err error) {
 		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
 		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
 
-		if !common.IsMasterNode {
-			return nil
+		if common.IsMasterNode {
+			common.SysLog("database migration started")
+			if err := migrateLOGDB(); err != nil {
+				return err
+			}
 		}
-		common.SysLog("database migration started")
-		err = migrateLOGDB()
-		return err
+		return configureLogTransaction(DB, LOG_DB)
 	} else {
 		common.FatalLog(err)
 	}
@@ -589,6 +593,9 @@ func migrateLOGDB() error {
 		return err
 	}
 	if err = migrateBillingStatementWorkflow(); err != nil {
+		return err
+	}
+	if err := restoreArchivedLogID(); err != nil {
 		return err
 	}
 	return migrateLogTokenMetrics()

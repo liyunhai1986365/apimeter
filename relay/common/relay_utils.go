@@ -38,64 +38,12 @@ func GetFullRequestURL(baseURL string, requestURL string, channelType int) strin
 }
 
 func SanitizeURLForLog(rawURL string) string {
-	if rawURL == "" {
-		return rawURL
-	}
-
 	parsedURL, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
+	if err != nil || parsedURL.Host == "" {
+		return ""
 	}
-
-	query := parsedURL.Query()
-	if len(query) == 0 {
-		return rawURL
-	}
-
-	changed := false
-	for key := range query {
-		if isSensitiveURLQueryKey(key) {
-			query.Set(key, "***masked***")
-			changed = true
-		}
-	}
-	if !changed {
-		return rawURL
-	}
-
-	parsedURL.RawQuery = query.Encode()
-	return parsedURL.String()
-}
-
-func isSensitiveURLQueryKey(key string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(key))
-	switch normalized {
-	case "key",
-		"api_key",
-		"api-key",
-		"apikey",
-		"x-api-key",
-		"access_token",
-		"refresh_token",
-		"id_token",
-		"token",
-		"authorization",
-		"auth",
-		"client_secret",
-		"secret",
-		"password",
-		"passwd",
-		"signature",
-		"sig",
-		"awsaccesskeyid",
-		"x-amz-credential",
-		"x-amz-security-token",
-		"x-amz-signature":
-		return true
-	}
-	return strings.Contains(normalized, "token") ||
-		strings.Contains(normalized, "secret") ||
-		strings.Contains(normalized, "signature")
+	// Provider-specific paths and query names can both contain credentials.
+	return parsedURL.Host
 }
 
 func GetAPIVersion(c *gin.Context) string {
@@ -195,7 +143,7 @@ func validateMultipartTaskRequest(c *gin.Context, info *RelayInfo, action string
 
 	if durationStr := formData.Get("seconds"); durationStr != "" {
 		if duration, err := strconv.Atoi(durationStr); err == nil {
-			req.Duration = duration
+			req.Duration = &duration
 		}
 	}
 
@@ -234,7 +182,7 @@ func ValidateMultipartDirect(c *gin.Context, info *RelayInfo) *dto.TaskError {
 	size = req.Size
 	seconds, _ = strconv.Atoi(req.Seconds)
 	if seconds == 0 {
-		seconds = req.Duration
+		seconds = lo.FromPtr(req.Duration)
 	}
 	if req.InputReference != "" {
 		req.Images = []string{req.InputReference}
@@ -303,6 +251,10 @@ func isKnownTaskField(field string) bool {
 
 func ValidateBasicTaskRequest(c *gin.Context, info *RelayInfo, action string) *dto.TaskError {
 	return validateBasicTaskRequest(c, info, action, false, nil)
+}
+
+func ValidateBasicTaskRequestWithNormalizer(c *gin.Context, info *RelayInfo, action string, normalize func(*TaskSubmitReq) error) *dto.TaskError {
+	return validateBasicTaskRequest(c, info, action, false, normalize)
 }
 
 // ValidateSeedanceTaskRequest accepts native content and media-only requests

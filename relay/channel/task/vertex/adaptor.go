@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 
 	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
@@ -141,7 +142,7 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		}
 		return map[string]float64{"seconds": float64(seconds)}
 	}
-	seconds := geminitask.ResolveVeoDuration(req.Metadata, req.Duration, req.Seconds)
+	seconds := geminitask.ResolveVeoDuration(req.Metadata, lo.FromPtr(req.Duration), req.Seconds)
 	resolution := geminitask.ResolveVeoResolution(req.Metadata, req.Size)
 	resRatio := geminitask.VeoResolutionRatio(info.UpstreamModelName, resolution)
 
@@ -181,8 +182,8 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if err := taskcommon.UnmarshalMetadata(req.Metadata, params); err != nil {
 		return nil, fmt.Errorf("unmarshal metadata failed: %w", err)
 	}
-	if params.DurationSeconds == 0 && req.Duration > 0 {
-		params.DurationSeconds = req.Duration
+	if params.DurationSeconds == 0 && req.Duration != nil && *req.Duration > 0 {
+		params.DurationSeconds = *req.Duration
 	}
 	if params.Resolution == "" && req.Size != "" {
 		params.Resolution = geminitask.SizeToVeoResolution(req.Size)
@@ -223,11 +224,11 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		return "", nil, service.TaskErrorWrapper(err, "unmarshal_response_failed", http.StatusInternalServerError)
 	}
 	if strings.HasPrefix(info.UpstreamModelName, "gemini-omni-") {
-		id := gjson.GetBytes(responseBody, "id").String()
-		if id == "" {
+		id := gjson.GetBytes(responseBody, "id")
+		if id.Type != gjson.String || strings.TrimSpace(id.Str) == "" {
 			return "", nil, service.TaskErrorWrapper(fmt.Errorf("missing interaction id"), "invalid_response", http.StatusBadGateway)
 		}
-		s.Name = "interaction:" + id
+		s.Name = "interaction:" + strings.TrimSpace(id.Str)
 	}
 	if strings.TrimSpace(s.Name) == "" {
 		return "", nil, service.TaskErrorWrapper(fmt.Errorf("missing operation name"), "invalid_response", http.StatusInternalServerError)
@@ -317,7 +318,7 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 
 func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, error) {
 	raw := gjson.ParseBytes(respBody)
-	if raw.Get("object").String() == "interaction" || raw.Get("steps").IsArray() || (raw.Get("id").Exists() && raw.Get("status").Exists()) {
+	if taskcommon.IsVertexInteraction(raw) {
 		return omniResult(raw)
 	}
 	var op operationResponse

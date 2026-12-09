@@ -166,3 +166,49 @@ func TestAssetBindingLookupPreservesDistinctOwnersAndScopes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []AssetBinding{second}, found)
 }
+
+func TestAssetPollRechecksOwnershipAndAllParents(t *testing.T) {
+	setupAssetBindingConcurrencyTest(t)
+	ctx := context.Background()
+	group := AssetBinding{ChannelID: 91, UserID: 44, Scope: "account", Kind: "group", ID: "first", CanonicalID: "first", Project: "project"}
+	second := group
+	second.ID, second.CanonicalID = "second", "second"
+	asset := group
+	asset.Kind, asset.ID, asset.CanonicalID, asset.GroupID = "asset", "asset", "asset", group.ID
+	require.NoError(t, SaveAssetBindings([]AssetBinding{group, second, asset}))
+	check := func(binding AssetBinding, want bool) {
+		t.Helper()
+		current, err := AssetPollBindingUnchanged(ctx, binding, true)
+		require.NoError(t, err)
+		require.Equal(t, want, current)
+	}
+	check(asset, true)
+	foreign := asset
+	foreign.UserID++
+	check(foreign, false)
+	foreign = asset
+	foreign.Scope = "other-account"
+	check(foreign, false)
+	stale := asset
+	stale.Project = "other-project"
+	check(stale, false)
+	implicit := asset
+	implicit.ID, implicit.CanonicalID, implicit.GroupID = "implicit", "implicit", "provider-group"
+	require.NoError(t, SaveAssetBindings([]AssetBinding{implicit}))
+	check(implicit, true)
+	implicitParent := group
+	implicitParent.ID, implicitParent.CanonicalID = implicit.GroupID, implicit.GroupID
+	require.NoError(t, InvalidateAssetBindings(implicitParent, true))
+	check(implicit, false)
+	// A second alias gives the same canonical asset another parent. Even a
+	// poll that only mentions the first parent must observe the other's deletion.
+	alias := asset
+	alias.ID, alias.GroupID = "alias", second.ID
+	require.NoError(t, SaveAssetBindings([]AssetBinding{alias}))
+	check(asset, false)
+	require.NoError(t, InvalidateAssetBindings(second, true))
+	check(asset, false)
+	found, err := FindAssetBindings(asset.UserID, asset.Kind, asset.ID)
+	require.NoError(t, err)
+	require.Empty(t, found)
+}

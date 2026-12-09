@@ -193,15 +193,10 @@ func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.Rela
 		return nil, errors.New("input is required")
 	}
 
-	// Reject every non-string item rather than silently dropping part of a batch.
-	if items, ok := request.Input.([]any); ok {
-		for _, item := range items {
-			if _, ok := item.(string); !ok {
-				return nil, types.NewErrorWithStatusCode(errors.New("gemini embedding conversion accepts only plain text input"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-			}
-		}
+	inputs, err := request.PlainTextInput()
+	if err != nil {
+		return nil, err
 	}
-	inputs := request.ParseInput()
 	if len(inputs) == 0 {
 		return nil, errors.New("input is empty")
 	}

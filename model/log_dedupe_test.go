@@ -1,12 +1,14 @@
 package model
 
 import (
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,6 +57,102 @@ func TestRetryLogVisibilityWithRequestAndModelFilters(t *testing.T) {
 	require.Empty(t, logs)
 }
 
+func TestRecoveredRetryVisibilityWithLegacyLogRows(t *testing.T) {
+	truncateTables(t)
+	const req = "req-no-consumption"
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{Id: 11, UserId: 1001, TokenId: 10, Type: LogTypeError, RequestId: req, Content: "first failure"},
+		{Id: 12, UserId: 1001, TokenId: 10, Type: LogTypeError, RequestId: req, Content: "second failure", Other: `{"status_code":503,"admin_info":{"channel":7},"external_id":9007199254740993}`},
+		{Id: 13, UserId: 1001, TokenId: 10, Type: LogTypeError, RequestId: "other", Content: "legacy final failure"},
+	}).Error)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set(common.RequestIdKey, req)
+	require.NoError(t, MarkRetryErrorRecovered(c, 12))
+	require.NoError(t, MarkRetryErrorRecovered(c, 12))
+
+	admin, total, err := GetAllLogs(LogTypeError, 0, 0, "", "", "", 0, 10, 0, "", req, "")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	require.Equal(t, []string{"second failure", "first failure"}, logContents(admin))
+	var metadata struct {
+		Recovered  bool           `json:"retry_recovered"`
+		Status     int            `json:"status_code"`
+		AdminInfo  map[string]int `json:"admin_info"`
+		ExternalID int64          `json:"external_id"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(admin[0].Other, &metadata))
+	require.True(t, metadata.Recovered)
+	require.Equal(t, 503, metadata.Status)
+	require.Equal(t, map[string]int{"channel": 7}, metadata.AdminInfo)
+	require.EqualValues(t, 9007199254740993, metadata.ExternalID)
+	require.Empty(t, admin[1].Other)
+	user, err := GetLogByTokenId(10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"legacy final failure"}, logContents(user))
+	page, _, _, err := GetUserLogsByCursor(1001, LogTypeError, 0, 0, "", "", 12, 10, "", req, "", "", nil)
+	require.NoError(t, err)
+	require.Empty(t, page, "the recovered attempt is outside the page but still supersedes its predecessor")
+}
+
+func TestUserLogRecoveryMarkerOnlyHidesTopLevelBooleanOnErrors(t *testing.T) {
+	truncateTables(t)
+	values := []string{
+		"", "null", "not json", `{"retry_recovered":true, broken}`, "{}",
+		`{"retry_recovered":false}`, `{"retry_recovered":"true"}`, `{"retry_recovered":1}`,
+		`{"retry_recovered":[true]}`, `{"admin_info":{"retry_recovered":true}}`,
+		`{"retry_recovered":false,"RETRY_RECOVERED":true}`,
+	}
+	for i, other := range values {
+		require.NoError(t, LOG_DB.Create(&Log{Id: i + 1, UserId: 1001, TokenId: 10, Type: LogTypeError, Other: other, Content: "visible failure"}).Error)
+	}
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{Id: 20, UserId: 1001, TokenId: 10, Type: LogTypeError, Other: `{ "status_code":503, "retry_recovered" : true }`, Content: "hidden failure"},
+		{Id: 21, UserId: 1001, TokenId: 10, Type: LogTypeConsume, Other: `{"retry_recovered":true}`, Content: "visible consume"},
+		{Id: 22, UserId: 1001, TokenId: 10, Type: LogTypeError, Content: "legacy NULL"},
+	}).Error)
+	require.NoError(t, LOG_DB.Model(&Log{}).Where("id = ?", 22).UpdateColumn("other", nil).Error)
+
+	page, total, err := GetUserLogs(1001, LogTypeUnknown, 0, 0, "", "", 0, 3, "", "", "", "", nil)
+	require.NoError(t, err)
+	require.EqualValues(t, len(values)+2, total)
+	require.Equal(t, []string{"legacy NULL", "visible consume", "visible failure"}, logContents(page))
+	require.NotContains(t, page[1].Other, "retry_recovered")
+	page, cursor, more, err := GetUserLogsByCursor(1001, LogTypeError, 0, 0, "", "", 22, 1, "", "", "", "", nil)
+	require.NoError(t, err)
+	require.True(t, more)
+	require.Equal(t, len(values), cursor)
+	require.Equal(t, []string{"visible failure"}, logContents(page))
+}
+
+func TestRecoveredRetrySkipsUpdateAfterMatchingConsumeLog(t *testing.T) {
+	truncateTables(t)
+	const req = "recovered-and-billed"
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{Id: 1, UserId: 1001, Type: LogTypeError, RequestId: req, Other: `{"status_code":503}`},
+		{Id: 2, UserId: 1001, Type: LogTypeConsume, RequestId: req},
+	}).Error)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set(common.RequestIdKey, req)
+	c.Set(lastConsumeLogIDKey, 2)
+	require.NoError(t, MarkRetryErrorRecovered(c, 1))
+	var saved Log
+	require.NoError(t, LOG_DB.First(&saved, 1).Error)
+	require.JSONEq(t, `{"status_code":503}`, saved.Other)
+}
+
+func TestRecoveredRetryInitializesEmptyMetadata(t *testing.T) {
+	truncateTables(t)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	for i, other := range []any{nil, "", "  null  ", "{}"} {
+		log := Log{Id: i + 1, UserId: 1001, Type: LogTypeError}
+		require.NoError(t, LOG_DB.Create(&log).Error)
+		require.NoError(t, LOG_DB.Model(&log).UpdateColumn("other", other).Error)
+		require.NoError(t, MarkRetryErrorRecovered(c, log.Id))
+		require.NoError(t, LOG_DB.First(&log, log.Id).Error)
+		require.JSONEq(t, `{"retry_recovered":true}`, log.Other)
+	}
+}
+
 func TestRetryLogVisibilityWhenRetryUltimatelyFails(t *testing.T) {
 	truncateTables(t)
 
@@ -78,6 +176,33 @@ func TestRetryLogVisibilityWhenRetryUltimatelyFails(t *testing.T) {
 	logs, err = GetLogByTokenId(10)
 	require.NoError(t, err)
 	require.Equal(t, []string{"last error"}, logContents(logs))
+}
+
+func TestViolationFeePreservesFinalErrorForUserAndToken(t *testing.T) {
+	truncateTables(t)
+	const requestID = "charged-failed-request"
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{Id: 310, UserId: 1001, TokenId: 10, Type: LogTypeError, RequestId: requestID, Content: "first attempt"},
+		{Id: 311, UserId: 1001, TokenId: 10, Type: LogTypeError, RequestId: requestID, Content: "terminal rejection"},
+		{Id: 312, UserId: 1001, TokenId: 10, Type: LogTypeConsume, RequestId: requestID, Other: `{"violation_fee":true}`, Content: "Violation fee charged"},
+	}).Error)
+
+	admin, count, err := GetAllLogs(LogTypeError, 0, 0, "", "", "", 0, 10, 0, "", requestID, "")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, count)
+	require.Equal(t, []string{"terminal rejection", "first attempt"}, logContents(admin))
+
+	user, count, err := GetUserLogs(1001, LogTypeError, 0, 0, "", "", 0, 10, "", requestID, "", "", nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count)
+	require.Equal(t, []string{"terminal rejection"}, logContents(user))
+	byKey, err := GetLogByTokenId(10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"Violation fee charged", "terminal rejection"}, logContents(byKey))
+	page, _, more, err := GetUserLogsByCursor(1001, LogTypeUnknown, 0, 0, "", "", 312, 1, "", requestID, "", "", nil)
+	require.NoError(t, err)
+	require.False(t, more)
+	require.Equal(t, []string{"terminal rejection"}, logContents(page))
 }
 
 func TestGetAllLogsCursorIncludesRetriesAndReturnsStableNextCursor(t *testing.T) {

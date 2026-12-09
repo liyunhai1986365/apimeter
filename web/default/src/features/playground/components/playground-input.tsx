@@ -60,7 +60,7 @@ import { PlaygroundParameterPanel } from './playground-parameter-panel'
 
 interface PlaygroundInputProps {
   config: PlaygroundConfig
-  onSubmit: (text: string) => void
+  onSubmit: (text: string) => boolean
   onStop?: () => void
   disabled?: boolean
   isGenerating?: boolean
@@ -116,9 +116,10 @@ export function PlaygroundInput({
   const isGroupSelectDisabled = disabled || groups.length === 0
 
   const handleSubmit = (message: PromptInputMessage) => {
-    if (!message.text?.trim() || disabled) return
-    onSubmit(message.text)
-    setText('')
+    if (!message.text?.trim() || disabled || !onSubmit(message.text))
+      return false
+    setText((draft) => (draft === message.text ? '' : draft))
+    return true
   }
 
   const handleFileAction = (action: string) => {

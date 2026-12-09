@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/shopspring/decimal"
+	"github.com/tidwall/gjson"
 
 	"github.com/gin-gonic/gin"
 )
@@ -31,11 +32,11 @@ func HasCSAMViolationMarker(err *types.NewAPIError) bool {
 	if err == nil {
 		return false
 	}
-	if strings.Contains(err.Error(), CSAMViolationMarker) || strings.Contains(err.Error(), ContentViolatesUsageMarker) {
-		return true
-	}
-	msg := err.ToOpenAIError().Message
-	return strings.Contains(msg, CSAMViolationMarker) || strings.Contains(err.Error(), ContentViolatesUsageMarker)
+	return hasViolationMarker(err.Error()) || hasViolationMarker(err.ToOpenAIError().Message)
+}
+
+func hasViolationMarker(message string) bool {
+	return strings.Contains(message, CSAMViolationMarker) || strings.Contains(message, ContentViolatesUsageMarker)
 }
 
 func WrapAsViolationFeeGrokCSAM(err *types.NewAPIError) *types.NewAPIError {
@@ -98,26 +99,46 @@ func calcViolationFeeQuota(amount, groupRatio float64) int {
 	return common.QuotaFromDecimal(quota)
 }
 
+func grokViolationFee(groupRatio float64) (int, float64) {
+	settings := model_setting.GetGrokSettings()
+	if !settings.ViolationDeductionEnabled {
+		return 0, 0
+	}
+	return calcViolationFeeQuota(settings.ViolationDeductionAmount, groupRatio), settings.ViolationDeductionAmount
+}
+
+func xaiVideoFailureFee(task *model.Task) *videoTaskAdjustment {
+	bc := task.PrivateData.BillingContext
+	if task.Status != model.TaskStatusFailure || !task.IsNativeXAIVideo() || bc == nil ||
+		task.PrivateData.BillingSource == BillingSourceUserOwnedProvider || !hasViolationMarker(task.FailReason) {
+		return nil
+	}
+	ticks := gjson.GetBytes(task.Data, "usage.cost_in_usd_ticks")
+	if gjson.GetBytes(task.Data, "status").Str != "failed" || !(ticks.Float() > 0) {
+		return nil
+	}
+	quota, amount := grokViolationFee(bc.GroupRatio)
+	if quota == 0 {
+		return nil
+	}
+	return &videoTaskAdjustment{
+		quota: quota, reason: task.FailReason,
+		other: map[string]any{"violation_fee": true, "violation_fee_code": string(types.ErrorCodeViolationFeeGrokCSAM), "fee_quota": quota, "base_amount": amount},
+	}
+}
+
 // ChargeViolationFeeIfNeeded charges an additional fee after the normal flow finishes (including refund).
 // It uses Grok fee settings as the fee policy.
 func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, apiErr *types.NewAPIError) bool {
 	if ctx == nil || relayInfo == nil || apiErr == nil {
 		return false
 	}
-	//if relayInfo.IsPlayground {
-	//	return false
-	//}
-	if !shouldChargeViolationFee(apiErr) {
-		return false
-	}
-
-	settings := model_setting.GetGrokSettings()
-	if settings == nil || !settings.ViolationDeductionEnabled {
+	if relayInfo.BillingSource == BillingSourceUserOwnedProvider || !shouldChargeViolationFee(apiErr) {
 		return false
 	}
 
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
-	feeQuota := calcViolationFeeQuota(settings.ViolationDeductionAmount, groupRatio)
+	feeQuota, amount := grokViolationFee(groupRatio)
 	if feeQuota <= 0 {
 		return false
 	}
@@ -138,7 +159,7 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		"violation_fee":        true,
 		"violation_fee_code":   string(types.ErrorCodeViolationFeeGrokCSAM),
 		"fee_quota":            feeQuota,
-		"base_amount":          settings.ViolationDeductionAmount,
+		"base_amount":          amount,
 		"group_ratio":          groupRatio,
 		"status_code":          apiErr.StatusCode,
 		"upstream_error_type":  oai.Type,

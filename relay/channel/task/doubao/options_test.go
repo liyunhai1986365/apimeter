@@ -107,7 +107,7 @@ func TestSeedanceEstimateUsesForwardedSizeAndMedia(t *testing.T) {
 		{[]any{map[string]any{"type": "text", "text": "ignore shortcut video"}}, 51.0 / 46.0},
 	} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Set("task_request", relaycommon.TaskSubmitReq{Size: "1080p", Duration: 5, Metadata: map[string]any{"resolution": "720p", "content": tc.content, "video_url": "asset://video"}})
+		c.Set("task_request", relaycommon.TaskSubmitReq{Size: "1080p", Duration: common.GetPointer(5), Metadata: map[string]any{"resolution": "720p", "content": tc.content, "video_url": "asset://video"}})
 		ratios := (&TaskAdaptor{}).EstimateBilling(c, &relaycommon.RelayInfo{OriginModelName: "doubao-seedance-2-0-260128"})
 		require.InDelta(t, tc.wantRatio, ratios["video_input"], 0.00001)
 	}

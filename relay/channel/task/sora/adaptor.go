@@ -23,6 +23,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
+	"github.com/samber/lo"
 	"github.com/tidwall/sjson"
 )
 
@@ -108,6 +109,12 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		case "video_extension":
 			info.Action = "video_extension"
 		}
+		if info.Action != "video_edit" {
+			if err := applyXAIMetadataDuration(c, &req); err != nil {
+				return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
+			}
+			c.Set("task_request", req)
+		}
 	}
 	return nil
 }
@@ -124,14 +131,7 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		return nil
 	}
 	if nativeXAI(info) && isGrokVideoRequest(info) {
-		fallback := 8
-		if info.Action == "video_extension" {
-			fallback = 6
-		}
-		if info.Action == "video_edit" {
-			return map[string]float64{"seconds": 9}
-		}
-		n, err := taskcommon.VideoDuration(&req, fallback, 1, 15)
+		n, err := xaiVideoDuration(req, info.Action)
 		if err != nil {
 			return nil
 		}
@@ -140,7 +140,7 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 
 	seconds, _ := strconv.Atoi(req.Seconds)
 	if seconds == 0 {
-		seconds = req.Duration
+		seconds = lo.FromPtr(req.Duration)
 	}
 	if seconds <= 0 {
 		seconds = 4
@@ -173,7 +173,7 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 		return base + "/v1/videos/generations", nil
 	}
 	if info.Action == constant.TaskActionRemix {
-		return fmt.Sprintf("%s/v1/videos/%s/remix", a.baseURL, info.OriginTaskID), nil
+		return fmt.Sprintf("%s/v1/videos/%s/remix", a.baseURL, url.PathEscape(info.OriginTaskID)), nil
 	}
 	return fmt.Sprintf("%s/v1/videos", a.baseURL), nil
 }
@@ -283,6 +283,7 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, req
 
 // DoResponse handles upstream response, returns taskID etc.
 func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (taskID string, taskData []byte, taskErr *dto.TaskError) {
+	nativeGrok := nativeXAI(info) && isGrokVideoRequest(info)
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		taskErr = service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusInternalServerError)
@@ -298,12 +299,12 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	}
 
 	upstreamID := dResp.ID
-	if nativeXAI(info) && isGrokVideoRequest(info) {
-		id := gjson.GetBytes(responseBody, "request_id").String()
-		if id == "" {
+	if nativeGrok {
+		id := gjson.GetBytes(responseBody, "request_id")
+		if id.Type != gjson.String || strings.TrimSpace(id.Str) == "" {
 			return "", nil, service.TaskErrorWrapper(fmt.Errorf("missing xAI request_id"), "invalid_response", http.StatusBadGateway)
 		}
-		upstreamID = "xai:" + id
+		upstreamID = "xai:" + id.Str
 		dResp.Status = "queued"
 		dResp.Model = info.OriginModelName
 	}

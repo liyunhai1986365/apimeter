@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { type FormEvent, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useViewerQueryKey } from '@/lib/viewer-query'
 import {
   BadgePercent,
   Building2,
@@ -31,6 +30,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { formatCompactNumber, formatLogQuota } from '@/lib/format'
 import { formatGroupDiscount } from '@/lib/group-discount'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { useGroupDiscountLabels } from '@/hooks/use-group-discount-labels'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'

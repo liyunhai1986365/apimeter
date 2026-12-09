@@ -1,22 +1,27 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
@@ -426,6 +431,125 @@ func TestRecordRelayErrorLogHonorsDisabledConfigAndNoRecordOption(t *testing.T) 
 	var count int64
 	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeError).Count(&count).Error)
 	require.Zero(t, count)
+}
+
+func TestRelayTransportReasonIsPerFailureAndAdminOnly(t *testing.T) {
+	db := openRelayRetryEventTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}))
+	previous := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = previous })
+	require.NoError(t, db.Create(&model.User{Id: 1, Username: "alice", Setting: "{}"}).Error)
+
+	service.InitHttpClient()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	const requestID = "req-transport-cancel-timeout"
+	c.Set(common.RequestIdKey, requestID)
+	c.Set("id", 1)
+	c.Set("channel_id", 115)
+	c.Set("original_model", "grok-4.7")
+	ch := &types.ChannelError{ChannelId: 115}
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	for attempt, ctx := range []context.Context{canceled, expired, canceled} {
+		c.Set("relay_retry_index", attempt)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/?key=private-test-value", nil)
+		require.NoError(t, err)
+		_, err = channel.DoRequest(c, req, info)
+		require.Error(t, err)
+		apiErr := types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+		require.Equal(t, "upstream error: do request failed", apiErr.ToOpenAIError().Message)
+		id := service.RecordRelayErrorLog(c, ch, apiErr)
+		require.Positive(t, id)
+		require.Equal(t, id, service.RecordRelayErrorLog(c, ch, apiErr))
+	}
+
+	adminLogs, _, err := model.GetAllLogs(model.LogTypeError, 0, 0, "", "", "", 0, 10, 0, "", requestID, "")
+	require.NoError(t, err)
+	require.Len(t, adminLogs, 3)
+	for i, reason := range []string{"Request canceled (context canceled)", "Upstream request timed out", "Request canceled (context canceled)"} {
+		var other struct {
+			AdminInfo map[string]interface{} `json:"admin_info"`
+		}
+		require.NoError(t, common.UnmarshalJsonStr(adminLogs[i].Other, &other))
+		require.Equal(t, reason, other.AdminInfo["upstream_transport_reason"])
+		require.NotContains(t, adminLogs[i].Other, "private-test-value")
+	}
+	userLogs, _, err := model.GetUserLogs(1, model.LogTypeError, 0, 0, "", "", 0, 10, "", requestID, "", "", nil)
+	require.NoError(t, err)
+	require.Len(t, userLogs, 1)
+	require.Equal(t, "status_code=500, upstream error: do request failed", userLogs[0].Content)
+	require.NotContains(t, userLogs[0].Other, "upstream_transport_reason")
+}
+
+func TestRelayHTTPRetryLogVisibility(t *testing.T) {
+	type attempt struct {
+		index, status int
+		fallback      string
+	}
+	for _, tc := range []struct {
+		name     string
+		attempts []attempt
+	}{
+		{"repeated status on the same channel", []attempt{{0, 503, ""}, {1, 429, ""}, {2, 503, ""}}},
+		{"fallback restarts retry index", []attempt{{0, 503, ""}, {0, 503, "backup-model"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openRelayRetryEventTestDB(t)
+			require.NoError(t, db.AutoMigrate(&model.Channel{}))
+			require.NoError(t, db.Create(&model.User{Id: 1, Username: "alice", Setting: "{}"}).Error)
+			previous := constant.ErrorLogEnabled
+			constant.ErrorLogEnabled = true
+			t.Cleanup(func() { constant.ErrorLogEnabled = previous })
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			const requestID = "req-http-retry"
+			c.Set(common.RequestIdKey, requestID)
+			c.Set("id", 1)
+			c.Set("channel_id", 23)
+			var last *types.NewAPIError
+			for _, a := range tc.attempts {
+				c.Set("relay_retry_index", a.index)
+				c.Set("model_fallback_model", a.fallback)
+				last = types.NewOpenAIError(errors.New(http.StatusText(a.status)), types.ErrorCodeBadResponseStatusCode, a.status)
+				processChannelError(c, types.ChannelError{ChannelId: 23}, last)
+			}
+			finalID := service.RecordRelayErrorLog(c, nil, types.NewOpenAIError(errors.New(last.Error()), last.GetErrorCode(), last.StatusCode))
+			require.Positive(t, finalID)
+			// Channel selection advanced the index, but returns the last upstream failure.
+			c.Set("relay_retry_index", tc.attempts[len(tc.attempts)-1].index+1)
+			require.Equal(t, finalID, service.RecordRelayErrorLog(c, nil, last))
+
+			admin, total, err := model.GetAllLogs(model.LogTypeError, 0, 0, "", "", "", 0, 10, 0, "", requestID, "")
+			require.NoError(t, err)
+			require.EqualValues(t, len(tc.attempts), total)
+			require.Len(t, admin, len(tc.attempts))
+			require.Equal(t, finalID, admin[0].Id)
+			for i, row := range admin {
+				a := tc.attempts[len(tc.attempts)-1-i]
+				require.EqualValues(t, a.status, gjson.Get(row.Other, "status_code").Int())
+				require.Equal(t, a.fallback, gjson.Get(row.Other, "admin_info.model_fallback.fallback_model").String())
+			}
+			user, total, err := model.GetUserLogs(1, model.LogTypeUnknown, 0, 0, "", "", 0, 10, "", requestID, "", "", nil)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, total)
+			require.Len(t, user, 1)
+			require.Equal(t, last.ErrorWithStatusCode(), user[0].Content)
+
+			require.NoError(t, db.Create(&model.Log{UserId: 1, RequestId: requestID, Type: model.LogTypeConsume}).Error)
+			user, total, err = model.GetUserLogs(1, model.LogTypeUnknown, 0, 0, "", "", 0, 10, "", requestID, "", "", nil)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, total)
+			require.Len(t, user, 1)
+			require.Equal(t, model.LogTypeConsume, user[0].Type)
+		})
+	}
 }
 
 func TestShouldRetryPolicyCanRouteChannelErrors(t *testing.T) {

@@ -2,6 +2,7 @@ package hailuo
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,6 +13,17 @@ import (
 )
 
 func isH3(name string) bool { return name == "MiniMax-H3" || name == "MiniMax-H3-Max" }
+
+func h3ContentText(items []any) string {
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		text, _ := item["text"].(string)
+		if item["type"] == "text" && strings.TrimSpace(text) != "" {
+			return text
+		}
+	}
+	return ""
+}
 
 func h3Request(req *relaycommon.TaskSubmitReq, name string) (map[string]any, error) {
 	minimum, alternate := 4, "2K"
@@ -77,20 +89,17 @@ func h3Request(req *relaycommon.TaskSubmitReq, name string) (map[string]any, err
 			}
 		}
 	}
-	hasText, media := false, false
+	media := false
 	for _, raw := range content {
 		item, ok := raw.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("invalid content item")
 		}
-		if item["type"] == "text" {
-			t, _ := item["text"].(string)
-			hasText = hasText || strings.TrimSpace(t) != ""
-		} else {
+		if item["type"] != "text" {
 			media = true
 		}
 	}
-	if !hasText {
+	if h3ContentText(content) == "" {
 		if strings.TrimSpace(req.Prompt) == "" {
 			return nil, fmt.Errorf("H3 requires text")
 		}
@@ -110,53 +119,48 @@ func h3Request(req *relaycommon.TaskSubmitReq, name string) (map[string]any, err
 	return out, nil
 }
 
-type h3Envelope struct {
-	Error *struct {
-		Message  string `json:"message"`
-		HTTPCode int    `json:"http_code"`
-	} `json:"error"`
-	Task *struct {
-		Status  string `json:"status"`
-		Content struct {
-			URL string `json:"url"`
-		} `json:"content"`
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	} `json:"task"`
-}
-
 func parseH3(data []byte) (*relaycommon.TaskInfo, bool, error) {
-	var e h3Envelope
-	if err := common.Unmarshal(data, &e); err != nil {
-		return nil, true, err
+	if !gjson.ValidBytes(data) {
+		return nil, true, fmt.Errorf("invalid hailuo task response")
 	}
-	if e.Error != nil && e.Error.Message != "" {
-		if e.Error.HTTPCode >= 500 || e.Error.HTTPCode == 429 || e.Error.HTTPCode == 408 {
-			return nil, true, fmt.Errorf("hailuo: %s", e.Error.Message)
+	raw := gjson.ParseBytes(data)
+	task := taskcommon.H3QueryTask(raw)
+	// A bare task has its own terminal error. Only an envelope-level error
+	// carries the HTTP status of the query itself.
+	if !task.Exists() || raw.Get("task").Exists() {
+		if message := raw.Get("error.message").Str; message != "" {
+			code := raw.Get("error.http_code").String()
+			if code == "" || code == "0" {
+				code = raw.Get("error.code").String()
+			}
+			status, _ := strconv.Atoi(strings.TrimSpace(code))
+			if status >= 500 || status == 429 || status == 408 {
+				return nil, true, fmt.Errorf("hailuo: %s", message)
+			}
+			return relaycommon.FailTaskInfo(message), true, nil
 		}
-		return relaycommon.FailTaskInfo(e.Error.Message), true, nil
 	}
-	if e.Task == nil {
+	if !task.Exists() {
 		return nil, false, nil
 	}
 	r := &relaycommon.TaskInfo{}
-	switch e.Task.Status {
+	status := task.Get("status").Str
+	switch status {
 	case "queued":
 		r.Status = model.TaskStatusQueued
 	case "running":
 		r.Status = model.TaskStatusInProgress
 	case "succeeded":
 		r.Status = model.TaskStatusSuccess
-		if usage := gjson.GetBytes(data, "task.usage"); usage.IsObject() {
-			r.BillingResponse, _ = common.Marshal(map[string]any{"task": map[string]any{"usage": usage.Value(), "resolution": gjson.GetBytes(data, "task.resolution").String()}})
+		if usage := task.Get("usage"); usage.IsObject() {
+			r.BillingResponse, _ = common.Marshal(map[string]any{"task": map[string]any{"usage": usage.Value(), "resolution": task.Get("resolution").Str}})
 		}
-		r.Url = e.Task.Content.URL
+		r.Url = task.Get("content.url").Str
 		r.Progress = "100%"
 	case "cancelled", "failed":
-		return relaycommon.FailTaskInfo(taskcommon.DefaultString(e.Task.Error.Message, e.Task.Status)), true, nil
+		return relaycommon.FailTaskInfo(taskcommon.DefaultString(task.Get("error.message").Str, status)), true, nil
 	default:
-		return nil, true, fmt.Errorf("unknown H3 status %q", e.Task.Status)
+		return nil, true, fmt.Errorf("unknown H3 status %q", status)
 	}
 	return r, true, nil
 }

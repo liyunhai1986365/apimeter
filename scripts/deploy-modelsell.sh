@@ -1518,9 +1518,44 @@ start_and_verify() {
   verify_service_soak "$restart_baseline"
 }
 
+prepare_release_handoff() {
+  local current_release="$1" target="$2" current_help target_help
+  [[ -n "$current_release" && -n "$target" && "$current_release" != "$target" ]] || return 0
+  current_help="$("$current_release/$BINARY_NAME" --help)" || return 1
+  [[ "$current_help" == *--prepare-rollback* ]] || return 0
+  target_help="$("$target/$BINARY_NAME" --help)" || return 1
+  [[ "$target_help" != *--prepare-rollback* ]] || return 0
+  if [[ -n "$PEER_UPSTREAM" ]]; then
+    warn "Legacy handoff needs every writer stopped. Stop peer services and use --manual-rollback with DEPLOY_ROLLBACK_PEERS_STOPPED=true."
+    return 1
+  fi
+  local runtime_pid runtime_cwd
+  local -a handoff_env=()
+  runtime_pid="$(systemctl show "$SERVICE_NAME" -p MainPID --value)" || return 1
+  if [[ ! "$runtime_pid" =~ ^[1-9][0-9]*$ || ! -e "/proc/$runtime_pid/exe" ]]; then
+    warn "No live runtime to verify the database. Resume the current release with its original service configuration before handoff."
+    return 1
+  fi
+  [[ "/proc/$runtime_pid/exe" -ef "$current_release/$BINARY_NAME" ]] || { warn "Active binary differs from the release being stopped"; return 1; }
+  runtime_cwd="$(readlink -e "/proc/$runtime_pid/cwd")" || return 1
+  mapfile -d '' -t handoff_env <"/proc/$runtime_pid/environ" || return 1
+  systemctl stop "$SERVICE_NAME" || return 1
+  if systemctl is-active --quiet "$SERVICE_NAME"; then return 1; fi
+  ensure_app_port_available || return 1
+  if ! (
+    cd "$runtime_cwd" || exit 1
+    printf '%s\0' "${handoff_env[@]}" | env -i /bin/bash -c 'while IFS= read -r -d "" item; do [[ -z "$item" ]] || export "$item"; done; exec "$@"' _ "$current_release/$BINARY_NAME" --prepare-rollback --log-dir "$REMOTE_DIR/logs"
+  ); then
+    warn "Handoff incomplete. The current release and configuration are retained with admission stopped. Retry the manual rollback after settlement."
+    return 1
+  fi
+}
+
 rollback_service() {
-  local previous_target="$1"
+  local previous_target="$1" current_release
   warn "Rolling back service: $SERVICE_NAME"
+  current_release="$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
+  prepare_release_handoff "$current_release" "$previous_target" || return 1
 
   if [[ -n "$ENV_BACKUP" && -f "$ENV_BACKUP" ]]; then
     cp "$ENV_BACKUP" "$REMOTE_DIR/.env"
@@ -1681,6 +1716,7 @@ if [[ "$APPLY_RELEASE" == "1" ]]; then
     warn "Deployment canceled before touching the running release"
     exit 1
   fi
+  prepare_release_handoff "$PREVIOUS_TARGET" "$RELEASE_DIR" || exit 1
   install_runtime_env
   start_service_log_stream
   log "Switching current release: ${PREVIOUS_TARGET:-<none>} -> $RELEASE_DIR"
@@ -1910,7 +1946,9 @@ manual_rollback() {
   [[ "$release_id" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Invalid release id: $release_id"
   require_remote_tools
   log "Manually rollback to release: $release_id"
-  remote_ssh "if [[ -x '$DEPLOY_REMOTE_DIR/bin/rollback-modelsell.sh' ]]; then '$DEPLOY_REMOTE_DIR/bin/rollback-modelsell.sh' --release '$release_id' --yes; else '$DEPLOY_REMOTE_DIR/current/rollback-modelsell.sh' --release '$release_id' --yes; fi"
+  local peers_stopped=false
+  [[ "${DEPLOY_ROLLBACK_PEERS_STOPPED:-false}" != true ]] || peers_stopped=true
+  remote_ssh "export MODELSELL_REMOTE_DIR='$DEPLOY_REMOTE_DIR' MODELSELL_SERVICE_NAME='$DEPLOY_SERVICE_NAME' MODELSELL_BINARY_NAME='$DEPLOY_BINARY_NAME' MODELSELL_APP_PORT='$DEPLOY_APP_PORT' MODELSELL_PEER_UPSTREAM='$DEPLOY_PEER_UPSTREAM' MODELSELL_ROLLBACK_PEERS_STOPPED='$peers_stopped'; if [[ -x '$DEPLOY_REMOTE_DIR/bin/rollback-modelsell.sh' ]]; then '$DEPLOY_REMOTE_DIR/bin/rollback-modelsell.sh' --release '$release_id' --yes; else '$DEPLOY_REMOTE_DIR/current/rollback-modelsell.sh' --release '$release_id' --yes; fi"
 }
 
 manual_status() {

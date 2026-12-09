@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,23 +15,22 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/configurable"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 type assetLookupError struct {
-	status int
-	header http.Header
-	body   []byte
+	channelID int
+	status    int
+	header    http.Header
+	body      []byte
 }
 
 var errAssetLookupFailed = errors.New("asset verification is temporarily unavailable")
-
-func assetLookupFailure(err error) error {
-	common.SysError("verify historical asset: " + err.Error())
-	return errAssetLookupFailed
-}
 
 func (e *assetLookupError) Error() string { return "upstream asset lookup failed" }
 
@@ -43,6 +43,7 @@ func respondAssetLookupError(c *gin.Context, err error) bool {
 	if !errors.As(err, &lookup) {
 		return false
 	}
+	recordAssetHTTPFailure(c, lookup.channelID, lookup.status, lookup.header, lookup.body)
 	for _, name := range []string{"X-Request-Id", "Retry-After"} {
 		if value := lookup.header.Get(name); value != "" {
 			c.Header(name, value)
@@ -170,42 +171,60 @@ func claimLegacyAsset(c *gin.Context, ch *model.Channel, profile *configurable.P
 	if err != nil {
 		return empty, err
 	}
+	transportFailure := func(err error) error {
+		apiErr := channel.NewUpstreamTransportError(c, upstream, err, http.StatusBadGateway)
+		service.RecordRelayErrorLog(c, &types.ChannelError{ChannelId: ch.Id}, apiErr)
+		return errAssetLookupFailed
+	}
 	client, err := service.GetHttpClientWithProxy(ch.GetSetting().Proxy)
 	if err != nil {
-		return empty, assetLookupFailure(err)
+		return empty, transportFailure(err)
 	}
 	if client == nil {
 		client = http.DefaultClient
 	}
 	response, err := client.Do(upstream)
 	if err != nil {
-		return empty, assetLookupFailure(err)
+		return empty, transportFailure(err)
 	}
 	defer response.Body.Close()
 	body, err = io.ReadAll(io.LimitReader(response.Body, (16<<20)+1))
 	if err != nil {
-		return empty, assetLookupFailure(err)
+		return empty, transportFailure(err)
 	}
 	if len(body) > 16<<20 {
 		return empty, fmt.Errorf("upstream asset response exceeds size limit")
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 || !assetResponseSuccessful(body) {
-		return empty, &assetLookupError{status: response.StatusCode, header: response.Header, body: body}
+		return empty, &assetLookupError{channelID: ch.Id, status: response.StatusCode, header: response.Header, body: body}
 	}
-	fields := []string{"Id", "id", "asset_id", "AssetId", "upstream_asset_id"}
+	var ids, taskIDs []string
+	var record gjson.Result
 	if ref.kind == "group" {
-		fields = []string{"Id", "id", "GroupId", "group_id", "upstream_group_id"}
+		record, ids = assetGroupResult(body, profile.ID, false)
+	} else {
+		record, ids, taskIDs, err = assetResultHandles(body)
+		if err != nil {
+			return empty, err
+		}
 	}
-	ids := assetResponseStrings(body, fields...)
-	if len(ids) == 0 {
-		return empty, model.ErrAssetNotOwned // A generic 200/{} is not proof of existence.
+	requestedIDs := ids
+	if ref.kind == "task" {
+		// A supplier can use the same handle for an upload and its asset.
+		if len(taskIDs) == 0 && slices.Contains(ids, ref.id) {
+			taskIDs = []string{ref.id}
+		}
+		requestedIDs = taskIDs
+	}
+	if len(ids) == 0 || !slices.Contains(requestedIDs, ref.id) {
+		return empty, model.ErrAssetNotOwned
 	}
 	kind := ref.kind
 	if kind == "task" {
 		kind = "asset"
 	}
 	binding := model.AssetBinding{ChannelID: ch.Id, UserID: common.GetContextKeyInt(c, constant.ContextKeyUserId), Backend: profile.ID, Scope: scope, Kind: kind, CanonicalID: ids[0], Project: project}
-	if err := applyAssetResponseMetadata(ctx, &binding, body); err != nil {
+	if err := applyAssetResponseMetadata(ctx, &binding, record); err != nil {
 		return empty, err
 	}
 	var bindings []model.AssetBinding
@@ -223,15 +242,10 @@ func claimLegacyAsset(c *gin.Context, ch *model.Channel, profile *configurable.P
 			return empty, err
 		}
 	}
-	if kind == "asset" {
-		for _, id := range assetResponseStrings(body, "task_id", "TaskId") {
-			if err := add("task", id); err != nil {
-				return empty, err
-			}
+	for _, id := range taskIDs {
+		if err := add("task", id); err != nil {
+			return empty, err
 		}
-	}
-	if err := add(ref.kind, ref.id); err != nil {
-		return empty, err
 	}
 	if err := model.ClaimLegacyAssetBindingsContext(ctx, bindings); err != nil {
 		if errors.Is(err, model.ErrAssetNotOwned) {

@@ -70,6 +70,9 @@ func (p *RetryParam) BeginAttempt() bool {
 		p.attempt, p.attemptInitialized = state.attempts, true
 		state.attempts++
 	}
+	// Selection can fail before dispatch. Only a response from this attempt
+	// may supply the upstream request ID for its logs.
+	p.Ctx.Set(common.UpstreamRequestIdKey, "")
 	p.Ctx.Set("relay_retry_index", p.GetAttempt())
 	return true
 }

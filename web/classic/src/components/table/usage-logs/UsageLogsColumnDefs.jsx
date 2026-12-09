@@ -31,6 +31,7 @@ import {
   renderQuota,
   stringToColor,
   getLogOther,
+  isTaskPreConsumeLog,
   renderModelTag,
   renderModelPriceSimple,
   renderTieredModelPriceSimple,
@@ -427,6 +428,15 @@ function renderCompactDetailSummary(summarySegments) {
 function getUsageLogDetailSummary(record, text, billingDisplayMode, t) {
   const other = getLogOther(record.other);
 
+  if (record.type === 5 && other?.admin_info?.upstream_transport_reason) {
+    return {
+      segments: [
+        { text: t(other.admin_info.upstream_transport_reason), tone: 'primary' },
+        { text, tone: 'secondary' },
+      ],
+    };
+  }
+
   if (record.type === 6) {
     return {
       segments: [{ text: t('异步任务退款'), tone: 'primary' }],
@@ -818,15 +828,18 @@ export const getLogsColumns = ({
         }
         const other = getLogOther(record.other);
         const isSubscription = other?.billing_source === 'subscription';
+        const preConsumed = isTaskPreConsumeLog(record, other) && <Tag>{t('预扣')}</Tag>;
         if (isSubscription) {
           // Subscription billed: show only tag (no $0), but keep tooltip for equivalent cost.
           return (
-            <Tooltip content={`${t('由订阅抵扣')}：${renderQuota(text, 6)}`}>
-              <span>{renderBillingTag(record, t)}</span>
+            <Tooltip content={record.type === 6 && other?.subscription_refunded != null
+              ? `${t('套餐实退额度')}：${renderQuota(other.subscription_refunded, 6)}`
+              : `${t('由订阅抵扣')}：${renderQuota(text, 6)}`}>
+              <span>{preConsumed}{renderBillingTag(record, t)}</span>
             </Tooltip>
           );
         }
-        return <>{renderQuota(text, 6)}</>;
+        return <>{preConsumed}{renderQuota(text, 6)}</>;
       },
     },
     {

@@ -279,7 +279,7 @@ func openAIToGenerate(c *gin.Context, r *dto.GeneralOpenAIRequest) (*OllamaGener
 	return gen, nil
 }
 
-func requestOpenAI2Embeddings(r dto.EmbeddingRequest) *OllamaEmbeddingRequest {
+func requestOpenAI2Embeddings(r dto.EmbeddingRequest, input []string) *OllamaEmbeddingRequest {
 	opts := map[string]any{}
 	if r.Temperature != nil {
 		opts["temperature"] = r.Temperature
@@ -300,7 +300,6 @@ func requestOpenAI2Embeddings(r dto.EmbeddingRequest) *OllamaEmbeddingRequest {
 	if r.Dimensions != nil {
 		opts["dimensions"] = dimensions
 	}
-	input := r.ParseInput()
 	if len(input) == 1 {
 		return &OllamaEmbeddingRequest{Model: r.Model, Input: input[0], Options: opts, Dimensions: dimensions}
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
@@ -199,6 +200,9 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	}
 
 	if jResp.Code != 10000 {
+		if gjson.GetBytes(responseBody, "code").Type == gjson.Number && jResp.Data.TaskID == "" {
+			c.Set(relaycommon.TaskSubmitAcceptedKey, false)
+		}
 		taskErr = service.TaskErrorWrapper(fmt.Errorf("%s", jResp.Message), fmt.Sprintf("%d", jResp.Code), http.StatusInternalServerError)
 		return
 	}
@@ -385,7 +389,7 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 		Prompt: req.Prompt,
 	}
 
-	switch req.Duration {
+	switch lo.FromPtr(req.Duration) {
 	case 10:
 		r.Frames = 241 // 24*10+1 = 241
 	default:

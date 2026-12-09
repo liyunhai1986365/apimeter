@@ -1,12 +1,16 @@
 package model
 
 import (
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestBillingV2BackfillCreatesUsageAndAccountLedger(t *testing.T) {
@@ -357,7 +361,7 @@ func TestGenerateMonthlyBillingStatementUsesRawNetUsageAndUTCMonth(t *testing.T)
 
 	// A stale/incomplete projection must not override the retained raw log truth.
 	require.NoError(t, RecordBillingUsageItem(&BillingUsageItem{
-		UserId: 1001, LogId: 7599, ModelName: "stale", BillingMonth: "2026-06",
+		UserId: 1001, LogId: 7501, ModelName: "stale", BillingMonth: "2026-06",
 		BilledAt: june.Unix(), SettlementAmount: 10,
 	}))
 
@@ -380,6 +384,78 @@ func TestGenerateMonthlyBillingStatementUsesRawNetUsageAndUTCMonth(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, int64(300), julyStatement.SettlementAmount)
 	assert.Equal(t, int64(1), julyStatement.RequestCount)
+}
+
+func TestMonthlyBillingSeparatesFundingSources(t *testing.T) {
+	previousDB := LOG_DB
+	LOG_DB = testdb.AssetOpener(t, filepath.Join(t.TempDir(), "billing.db"))()
+	t.Cleanup(func() { LOG_DB = previousDB })
+	require.NoError(t, LOG_DB.AutoMigrate(&Log{}, &BillingUsageItem{}, &AccountLedgerEntry{}, &BillingStatement{},
+		&BillingStatementSummary{}, &BillingStatementAdjustment{}, &BillingStatementEvent{}))
+	const userID = 1001
+	const month = "2026-06"
+	at := time.Date(2026, 6, 12, 12, 0, 0, 0, time.UTC)
+	for _, entry := range []struct {
+		source, mode string
+		kind, amount int
+	}{
+		{BillingSourceWallet, "ratio", LogTypeConsume, 300},
+		{BillingSourceSubscription, "ratio", LogTypeConsume, 500},
+		{BillingSourceWallet, "per-request", LogTypeConsume, 200},
+		{BillingSourceWallet, "ratio", LogTypeRefund, 50},
+		{BillingSourceSubscription, "ratio", LogTypeRefund, 200},
+	} {
+		other := map[string]any{"billing_source": entry.source, "billing_mode": entry.mode, "group_ratio": 1.0}
+		log := Log{UserId: userID, CreatedAt: at.Unix(), ModelName: "video", Group: "vip", Type: entry.kind, Quota: entry.amount, Other: common.MapToJsonStr(other)}
+		require.NoError(t, LOG_DB.Create(&log).Error)
+		if entry.kind == LogTypeConsume {
+			item := billingUsageItemFromLog(&log, other)
+			require.NoError(t, RecordBillingUsageItem(&item))
+		}
+	}
+	t.Run("daily and monthly breakdowns", func(t *testing.T) {
+		for _, period := range []string{BillingStatementPeriodDay, BillingStatementPeriodMonth} {
+			rows, err := GetBillingBreakdownRows(BillingBreakdownQuery{UserId: userID, Month: month, Period: period})
+			require.NoError(t, err)
+			require.Len(t, rows, 2)
+			for _, row := range rows {
+				require.EqualValues(t, 500, row.SettlementAmount)
+			}
+			require.NotEqual(t, rows[0].BillingSource, rows[1].BillingSource)
+		}
+	})
+	check := func(t *testing.T, summaries []BillingStatementSummary) {
+		t.Helper()
+		require.Len(t, summaries, 2)
+		for _, row := range summaries {
+			require.Equal(t, "2026-06 / video / vip / 1", row.DimensionValue)
+			switch row.BillingSource {
+			case BillingSourceWallet:
+				require.EqualValues(t, 450, row.SettlementAmount)
+				require.EqualValues(t, 2, row.RequestCount)
+			case BillingSourceSubscription:
+				require.EqualValues(t, 300, row.SettlementAmount)
+				require.EqualValues(t, 1, row.RequestCount)
+			default:
+				t.Fatalf("unexpected billing source %q", row.BillingSource)
+			}
+		}
+		require.NotEqual(t, summaries[0].BillingSource, summaries[1].BillingSource)
+	}
+	t.Run("raw monthly statement", func(t *testing.T) {
+		statement, summaries, err := GenerateMonthlyBillingStatement(userID, month)
+		require.NoError(t, err)
+		require.EqualValues(t, 750, statement.SettlementAmount)
+		check(t, summaries)
+	})
+	t.Run("scheduled monthly statement with settlement deltas", func(t *testing.T) {
+		result, err := GenerateMonthlyBillingStatementsForMonth(month)
+		require.NoError(t, err)
+		require.Empty(t, result.FailedUsers)
+		summaries, err := GetBillingStatementSummaries("BILL-202606-1001")
+		require.NoError(t, err)
+		check(t, summaries)
+	})
 }
 
 func TestBillingV2BreakdownRowsSeparateSupplierDiscountChanges(t *testing.T) {
@@ -658,7 +734,8 @@ func TestGenerateRecentMonthlyBillingStatementsBackfillsPreviousFullMonth(t *tes
 		Month:  "2026-06",
 	})
 	require.NoError(t, err)
-	assert.Empty(t, juneRows)
+	require.Len(t, juneRows, 1, "retained June consumption is readable independently of the May close")
+	assert.EqualValues(t, 3000, juneRows[0].SettlementAmount)
 }
 
 func TestGenerateMonthlyBillingStatementsForMonthUsesBoundedProjections(t *testing.T) {
@@ -871,4 +948,83 @@ func TestRecordBillingUsageConsumeLogDoesNotExtendLedger(t *testing.T) {
 	var userQuota int
 	require.NoError(t, DB.Model(&User{}).Where("id = ?", 1001).Pluck("quota", &userQuota).Error)
 	assert.Equal(t, 50000, userQuota)
+}
+
+func TestBillingUsageCountSurvivesLogRotation(t *testing.T) {
+	for _, scenario := range []struct {
+		model, content string
+		count          int64
+	}{{"image", "image usage", 1}, {"video", "task settlement", 0}} {
+		for _, generation := range []string{"new", "legacy", "unprojected"} {
+			t.Run(scenario.model+"/"+generation, func(t *testing.T) {
+				previousDB, previousLog := DB, LOG_DB
+				DB = testdb.AssetOpener(t, filepath.Join(t.TempDir(), "billing-rotation.db"))()
+				LOG_DB = DB
+				t.Cleanup(func() { DB, LOG_DB = previousDB, previousLog })
+				require.NoError(t, DB.AutoMigrate(&Log{}, &BillingUsageItem{}, &AccountLedgerEntry{}, &User{}, &Token{}))
+				modelName := scenario.model + "-" + generation
+				params := RecordTaskBillingLogParams{Force: true, UserId: 1917, LogType: LogTypeConsume, ModelName: modelName,
+					Content: scenario.content, Quota: 110, Other: map[string]any{"pre_consumed_quota": 100, "actual_quota": 110, "upstream_counter": int64(9007199254740993)}}
+				id := RecordTaskBillingLog(params)
+				require.Positive(t, id)
+				query := BillingUsageItemQuery{UserId: params.UserId, ModelName: modelName}
+				var log Log
+				require.NoError(t, DB.First(&log, id).Error)
+				checkTotals := func() {
+					t.Helper()
+					totals, err := GetBillingUsageTotals(query)
+					require.NoError(t, err)
+					require.Equal(t, scenario.count, totals.RequestCount)
+					require.EqualValues(t, 110, totals.SettlementAmount)
+				}
+				if generation == "unprojected" {
+					// Simulate the old writer which published only the raw log.
+					require.NoError(t, DB.Where("log_id = ?", id).Delete(&BillingUsageItem{}).Error)
+				} else {
+					created, err := RecordBillingUsageConsumeLog(id)
+					require.NoError(t, err)
+					require.False(t, created, "log ID %d was projected by the original write", id)
+					if generation == "legacy" {
+						require.NoError(t, DB.Model(&BillingUsageItem{}).Where("log_id = ?", id).UpdateColumn("price_snapshot", log.Other).Error)
+					}
+					checkTotals()
+				}
+				n, err := DeleteOldLogBatch(t.Context(), log.CreatedAt+1, 10)
+				require.NoError(t, err)
+				if generation == "new" {
+					require.EqualValues(t, 1, n)
+				} else {
+					require.Zero(t, n, "keep the only remaining source of request classification")
+				}
+				checkTotals()
+				if generation == "unprojected" {
+					var count int64
+					require.NoError(t, DB.Model(&BillingUsageItem{}).Where("log_id = ?", id).Count(&count).Error)
+					require.Zero(t, count, "cleanup must not backfill old events")
+					return
+				}
+				var item BillingUsageItem
+				require.NoError(t, DB.Where("log_id = ?", id).Take(&item).Error)
+				require.Equal(t, "9007199254740993", gjson.Get(item.PriceSnapshot, "upstream_counter").Raw)
+				if generation == "new" {
+					require.Equal(t, strconv.FormatInt(scenario.count, 10), gjson.Get(item.PriceSnapshot, "billing_request_count").Raw)
+				}
+				var ledgerRows int64
+				require.NoError(t, DB.Model(&AccountLedgerEntry{}).Where("log_id = ?", id).Count(&ledgerRows).Error)
+				require.Zero(t, ledgerRows)
+				if generation == "legacy" {
+					require.NoError(t, DB.Delete(&Log{}, id).Error)
+					// An upgrade can also encounter a log that is already gone. A
+					// retained ledger identifies the posting, otherwise only the
+					// baseline convention of one usage item per request is known.
+					require.NoError(t, DB.Model(&item).UpdateColumn("price_snapshot", log.Other).Error)
+					totals, err := GetBillingUsageTotals(query)
+					require.NoError(t, err)
+					require.EqualValues(t, 1, totals.RequestCount)
+					require.NoError(t, RecordAccountLedgerEntry(&AccountLedgerEntry{UserId: params.UserId, LogId: id, Content: scenario.content}))
+					checkTotals()
+				}
+			})
+		}
+	}
 }

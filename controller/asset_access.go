@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -15,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/configurable"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const assetAccessContextKey = "asset_access_request"
@@ -36,6 +39,7 @@ type assetAccessRequest struct {
 	groupID  string
 	input    gjson.Result
 	list     *assetListPagination
+	creation *model.ConfigurableResourceState
 }
 
 // Every asset resource, including inherited profiles, uses this shared policy.
@@ -153,6 +157,40 @@ func assetRequestProject(query url.Values, inputs ...gjson.Result) (string, erro
 	return project, nil
 }
 
+// Ordinary groups are flat. Discard an extra GroupId before both routing
+// and forwarding so it cannot select an existing group or its channel.
+func stripCreateGroupID(c *gin.Context, input gjson.Result) (gjson.Result, error) {
+	isGroupID := func(name string) bool {
+		return strings.EqualFold(name, "GroupId") || strings.EqualFold(name, "group_id")
+	}
+	query := c.Request.URL.Query()
+	for name := range query {
+		if isGroupID(name) {
+			query.Del(name)
+			c.Request.URL.RawQuery = query.Encode()
+		}
+	}
+	body := input.Raw
+	for name := range input.Map() {
+		if isGroupID(name) {
+			var err error
+			body, err = sjson.Delete(body, name)
+			if err != nil {
+				return input, err
+			}
+		}
+	}
+	if body != input.Raw {
+		common.CleanupBodyStorage(c)
+		c.Set(common.KeyRequestBody, nil)
+		c.Request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
+		c.Request.Body, _ = c.Request.GetBody()
+		c.Request.ContentLength = int64(len(body))
+		return gjson.Parse(body), nil
+	}
+	return input, nil
+}
+
 func newAssetAccessRequest(c *gin.Context, resource *configurable.ResourceConfig) (*assetAccessRequest, error) {
 	op, ok := assetResourceOperation(resource.ID)
 	if !ok {
@@ -161,6 +199,12 @@ func newAssetAccessRequest(c *gin.Context, resource *configurable.ResourceConfig
 	input, err := assetRequestInput(c)
 	if err != nil {
 		return nil, err
+	}
+	if resource.ID == "asset_groups_create" {
+		input, err = stripCreateGroupID(c, input)
+		if err != nil {
+			return nil, err
+		}
 	}
 	a := &assetAccessRequest{op: op, input: input}
 	add := func(kind, id string) error {
@@ -478,22 +522,26 @@ func assetResponseSuccessful(body []byte) bool {
 	if !root.IsObject() && !root.IsArray() {
 		return false
 	}
+	return !assetResponseBusinessError(root)
+}
+
+func assetResponseBusinessError(root gjson.Result) bool {
 	for _, path := range []string{"error", "Error", "ResponseMetadata.Error"} {
 		if assetResponseHasError(root.Get(path)) {
-			return false
+			return true
 		}
 	}
 	for _, path := range []string{"success", "Success"} {
 		if value := root.Get(path); value.Exists() && value.Type == gjson.False {
-			return false
+			return true
 		}
 	}
 	for _, path := range []string{"code", "Code"} {
 		if value := root.Get(path); value.Exists() && value.Type != gjson.Null && value.String() != "0" && value.String() != "200" {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func assetResponseHasError(value gjson.Result) bool {
@@ -516,7 +564,7 @@ func assetResponseStrings(body []byte, fields ...string) []string {
 	var result []string
 	for _, root := range []string{"", "Result.", "data.", "result."} {
 		for _, field := range fields {
-			if value := gjson.GetBytes(body, root+field); value.Type == gjson.String && value.String() != "" {
+			if value := gjson.GetBytes(body, root+field); value.Type == gjson.String && value.String() != "" && !slices.Contains(result, value.String()) {
 				result = append(result, value.String())
 			}
 		}
@@ -524,79 +572,206 @@ func assetResponseStrings(body []byte, fields ...string) []string {
 	return result
 }
 
+func assetResultRecords(body []byte, bareIDFields ...string) []gjson.Result {
+	root := gjson.ParseBytes(body)
+	if result := root.Get("Result"); result.Exists() {
+		return []gjson.Result{result}
+	}
+	// A resource can have a data extension with its own unrelated IDs.
+	for _, field := range bareIDFields {
+		if id := root.Get(field); id.Type == gjson.String && id.Str != "" {
+			return []gjson.Result{root}
+		}
+	}
+	var records []gjson.Result
+	for _, field := range []string{"data", "result"} {
+		if nested := root.Get(field); nested.IsObject() {
+			records = append(records, nested)
+		}
+	}
+	return append(records, root)
+}
+
+func assetObjectIDs(record gjson.Result, fields ...string) []string {
+	var ids []string
+	for _, field := range fields {
+		if id := record.Get(field); id.Type == gjson.String && id.Str != "" && !slices.Contains(ids, id.Str) {
+			ids = append(ids, id.Str)
+		}
+	}
+	return ids
+}
+
+func assetRecordHandles(record gjson.Result) (assetID, upstreamID, taskID string, err error) {
+	// Several suppliers use a distinct upstream_asset_id for the original
+	// asset. The other ID spellings identify one resource in this record.
+	record.ForEach(func(key, value gjson.Result) bool {
+		var dest *string
+		switch key.Str {
+		case "Id", "id", "asset_id", "AssetId":
+			dest = &assetID
+		case "upstream_asset_id":
+			dest = &upstreamID
+		case "task_id", "TaskId":
+			dest = &taskID
+		default:
+			return true
+		}
+		if value.Type == gjson.Null || value.Type == gjson.String && value.Str == "" {
+			return true
+		}
+		if value.Type != gjson.String || (*dest != "" && *dest != value.Str) {
+			err = model.ErrAssetNotOwned
+			return false
+		}
+		*dest = value.Str
+		return true
+	})
+	return
+}
+
+func assetResultHandles(body []byte) (gjson.Result, []string, []string, error) {
+	records := assetResultRecords(body, "Id", "id", "asset_id", "AssetId")
+	for _, candidate := range records {
+		assetID, upstreamID, taskID, err := assetRecordHandles(candidate)
+		if err != nil {
+			return candidate, nil, nil, err
+		}
+		var ids, taskIDs []string
+		if assetID != "" {
+			ids = append(ids, assetID)
+		}
+		if upstreamID != "" && upstreamID != assetID {
+			ids = append(ids, upstreamID)
+		}
+		if taskID != "" {
+			taskIDs = []string{taskID}
+		}
+		if len(ids) != 0 || len(taskIDs) != 0 {
+			return candidate, ids, taskIDs, nil
+		}
+	}
+	return records[0], nil, nil, nil
+}
+
+func assetSessionResult(body []byte) (gjson.Result, []string) {
+	fields := []string{"BytedToken", "bytedToken", "byted_token"}
+	records := assetResultRecords(body, fields...)
+	for _, candidate := range records {
+		if tokens := assetObjectIDs(candidate, fields...); len(tokens) != 0 {
+			return candidate, tokens
+		}
+	}
+	return records[0], nil
+}
+
+// An ordinary REST envelope can echo a GroupId outside the created group.
+// A liveness result instead identifies the new group by GroupId.
+func assetGroupResult(body []byte, backend string, exchange bool) (gjson.Result, []string) {
+	primary, fallback := []string{"Id", "id"}, assetGroupIDFields
+	bareIDFields := primary
+	if exchange {
+		primary, fallback = fallback, primary
+		bareIDFields = nil
+	} else if backend == configurable.OfficialAssetBackend {
+		fallback = nil
+	}
+	records := assetResultRecords(body, bareIDFields...)
+	for _, fields := range [][]string{primary, fallback} {
+		for _, record := range records {
+			for _, field := range fields {
+				id := record.Get(field)
+				if id.Type != gjson.String || id.Str == "" {
+					continue
+				}
+				if backend == "seedance-tgxmaas" {
+					alias := record.Get("upstream_group_id")
+					if alias.Type == gjson.String && alias.Str != "" && alias.Str != id.Str {
+						return record, []string{id.Str, alias.Str}
+					}
+				}
+				return record, []string{id.Str}
+			}
+		}
+	}
+	// Pending liveness checks can contain a status without a group ID.
+	return records[0], nil
+}
+
+var assetGroupIDFields = []string{"GroupId", "group_id", "groupId"}
+
 // Only fill missing ownership metadata. Conflicting provider metadata cannot
 // move an existing handle to another project or parent group.
-func applyAssetResponseMetadata(ctx context.Context, binding *model.AssetBinding, body []byte, known ...model.AssetBinding) error {
-	var values []gjson.Result
-	for _, path := range []string{"", "Result", "data", "result"} {
-		value := gjson.ParseBytes(body)
-		if path != "" {
-			value = value.Get(path)
-		}
-		values = append(values, value)
-		project, err := assetRequestProject(nil, value)
-		if err != nil || (project != "" && binding.Project != "" && project != binding.Project) {
-			return model.ErrAssetNotOwned
-		}
-		if project != "" {
-			binding.Project = project
-		}
+func assetResponseGroupIDs(binding *model.AssetBinding, record gjson.Result) ([]string, error) {
+	project, err := assetRequestProject(nil, record)
+	if err != nil || (project != "" && binding.Project != "" && project != binding.Project) {
+		return nil, model.ErrAssetNotOwned
 	}
-	// A provider may repeat the same group at multiple response roots. Resolve
-	// it once per response, within the already authorized channel/account.
-	resolvedGroups := make(map[string][]model.AssetBinding)
-	for _, group := range known {
-		// A nonempty project is immutable. Reuse the exact group handle
-		// verified for this request; missing projects still need a fresh read.
-		// Writes revalidate deletion under the lifecycle locks before saving.
-		if group.Kind == "group" && group.Project != "" && group.ChannelID == binding.ChannelID && group.Scope == binding.Scope && group.UserID == binding.UserID {
-			resolvedGroups[group.ID] = []model.AssetBinding{group}
-		}
+	if project != "" {
+		binding.Project = project
 	}
-	for _, value := range values {
-		if binding.Kind != "asset" && binding.Kind != "task" {
+	if binding.Kind != "asset" && binding.Kind != "task" {
+		return nil, nil
+	}
+	var groups []string
+	for _, field := range assetGroupIDFields {
+		group := record.Get(field)
+		if !group.Exists() || group.Type == gjson.Null || (group.Type == gjson.String && group.Str == "") {
 			continue
 		}
-		for _, field := range []string{"GroupId", "group_id"} {
-			group := value.Get(field)
-			if !group.Exists() || group.Type == gjson.Null || (group.Type == gjson.String && group.String() == "") {
-				continue
-			}
-			if group.Type != gjson.String || !validAssetHandle(group.String()) {
-				return model.ErrAssetNotOwned
-			}
-			id := group.String()
-			// TgxMaas may return the original ID of a group whose authorized
-			// binding uses a supplier-local canonical ID.
-			groups, resolved := resolvedGroups[id]
-			if !resolved {
-				var err error
-				groups, err = model.FindScopedAssetBindingsContext(ctx, binding.ChannelID, binding.UserID, binding.Scope, "group", id)
-				if err != nil {
-					if errors.Is(err, model.ErrAssetRevoked) {
-						return err
-					}
-					common.SysError("read response asset group binding: " + err.Error())
-					return errAssetStateUnavailable
-				}
-				resolvedGroups[id] = groups
-			}
-			for _, owned := range groups {
-				if owned.ChannelID == binding.ChannelID && owned.Scope == binding.Scope {
-					if owned.Project != "" && binding.Project != "" && owned.Project != binding.Project {
-						return model.ErrAssetNotOwned
-					}
-					if binding.Project == "" {
-						binding.Project = owned.Project
-					}
-					id = owned.CanonicalID
-				}
-			}
-			if binding.GroupID != "" && binding.GroupID != id {
-				return model.ErrAssetNotOwned
-			}
-			binding.GroupID = id
+		if group.Type != gjson.String || !validAssetHandle(group.Str) {
+			return nil, model.ErrAssetNotOwned
 		}
+		if !slices.Contains(groups, group.Str) {
+			groups = append(groups, group.Str)
+		}
+	}
+	return groups, nil
+}
+
+func applyAssetResponseMetadata(ctx context.Context, binding *model.AssetBinding, record gjson.Result, known ...model.AssetBinding) error {
+	groups, err := assetResponseGroupIDs(binding, record)
+	if err != nil {
+		return err
+	}
+	return resolveAssetResponseGroups(ctx, binding, groups, known)
+}
+
+func resolveAssetResponseGroups(ctx context.Context, binding *model.AssetBinding, ids []string, known []model.AssetBinding) error {
+	for _, id := range ids {
+		var groups []model.AssetBinding
+		for _, group := range known {
+			if group.Kind == "group" && group.ID == id && group.Project != "" && group.ChannelID == binding.ChannelID && group.Scope == binding.Scope && group.UserID == binding.UserID {
+				groups = []model.AssetBinding{group}
+				break
+			}
+		}
+		if len(groups) == 0 {
+			var err error
+			groups, err = model.FindScopedAssetBindingsContext(ctx, binding.ChannelID, binding.UserID, binding.Scope, "group", id)
+			if err != nil {
+				if errors.Is(err, model.ErrAssetRevoked) {
+					return err
+				}
+				common.SysError("read response asset group binding: " + err.Error())
+				return errAssetStateUnavailable
+			}
+		}
+		for _, owned := range groups {
+			if owned.ChannelID == binding.ChannelID && owned.Scope == binding.Scope {
+				if owned.Project != "" && binding.Project != "" && owned.Project != binding.Project {
+					return model.ErrAssetNotOwned
+				}
+				if binding.Project == "" {
+					binding.Project = owned.Project
+				}
+				id = owned.CanonicalID
+			}
+		}
+		if binding.GroupID != "" && binding.GroupID != id {
+			return model.ErrAssetNotOwned
+		}
+		binding.GroupID = id
 	}
 	return nil
 }
@@ -624,22 +799,31 @@ func rememberAssetResponse(c *gin.Context, resource *configurable.ResourceConfig
 	if a.op.action == "exchange" {
 		kind = "group"
 	}
-	fields := []string{"Id", "id"}
+	var ids, taskIDs []string
+	record := gjson.ParseBytes(body)
 	switch kind {
 	case "session":
-		fields = []string{"BytedToken", "bytedToken", "byted_token"}
+		record, ids = assetSessionResult(body)
 	case "group":
-		fields = append(fields, "GroupId", "group_id", "upstream_group_id")
-	case "asset":
-		fields = append(fields, "asset_id", "AssetId", "upstream_asset_id")
-	}
-	ids := assetResponseStrings(body, fields...)
-	binding := model.AssetBinding{ChannelID: a.channel.Id, UserID: common.GetContextKeyInt(c, constant.ContextKeyUserId), Backend: a.profile.ID, Scope: a.scope, Kind: kind, Project: a.project, GroupID: a.groupID}
-	if configurable.IsYHProfile(a.profile.ID) {
-		binding.GroupType = gjson.GetBytes(body, "GroupType").String()
-		if binding.GroupType == "" {
-			binding.GroupType = gjson.GetBytes(body, "Result.GroupType").String()
+		record, ids = assetGroupResult(body, a.profile.ID, a.op.action == "exchange")
+		if a.op.action == "create" && len(ids) == 0 {
+			return errors.New("asset group creation returned no group ID")
 		}
+	case "asset":
+		var err error
+		record, ids, taskIDs, err = assetResultHandles(body)
+		if err != nil {
+			return err
+		}
+	default:
+		ids = assetResponseStrings(body, "Id", "id")
+	}
+	binding := model.AssetBinding{ChannelID: a.channel.Id, UserID: common.GetContextKeyInt(c, constant.ContextKeyUserId), Backend: a.profile.ID, Scope: a.scope, Kind: kind, Project: a.project}
+	if kind != "group" {
+		binding.GroupID = a.groupID
+	}
+	if configurable.IsYHProfile(a.profile.ID) {
+		binding.GroupType = record.Get("GroupType").String()
 	}
 	if kind == "session" {
 		binding.ExpiresAt = common.GetTimestamp() + 30*60
@@ -647,26 +831,60 @@ func rememberAssetResponse(c *gin.Context, resource *configurable.ResourceConfig
 	if len(ids) > 0 {
 		binding.CanonicalID = ids[0]
 	}
-	if a.op.action == "get" {
-		for _, existing := range a.bindings {
-			if existing.Kind == kind || (kind == "asset" && existing.Kind == "task") {
-				binding.CanonicalID = existing.CanonicalID
-				if existing.GroupID != "" {
-					binding.GroupID = existing.GroupID
-				}
-				break
-			}
-		}
-	}
-	// Queries may abandon alias discovery on cancellation. After a successful
-	// upstream creation, finish recording ownership even if the caller left.
 	ctx := context.Background()
 	if a.op.action == "get" {
 		ctx = c.Request.Context()
 	}
 	ctx, cancel := context.WithTimeout(ctx, model.AssetOperationTimeout)
 	defer cancel()
-	if err := applyAssetResponseMetadata(ctx, &binding, body, a.bindings...); err != nil {
+	if a.op.action == "get" {
+		var canonicalID string
+		for _, existing := range a.bindings {
+			if existing.Kind == kind || (kind == "asset" && existing.Kind == "task") {
+				if canonicalID != "" && canonicalID != existing.CanonicalID {
+					return model.ErrAssetNotOwned
+				}
+				canonicalID = existing.CanonicalID
+				returnedIDs := ids
+				if existing.Kind == "task" {
+					returnedIDs = taskIDs
+				}
+				if len(returnedIDs) > 0 && !slices.Contains(returnedIDs, existing.ID) && !slices.Contains(returnedIDs, existing.CanonicalID) {
+					aliases, err := model.FindScopedAssetBindingsBatchContext(ctx, existing.ChannelID, existing.UserID, existing.Scope, existing.Kind, returnedIDs)
+					if err != nil {
+						return err
+					}
+					if !slices.ContainsFunc(aliases, func(alias model.AssetBinding) bool {
+						return alias.Kind == existing.Kind && alias.CanonicalID == existing.CanonicalID && alias.Backend == existing.Backend
+					}) {
+						return model.ErrAssetNotOwned
+					}
+				}
+				binding.CanonicalID = existing.CanonicalID
+				if existing.GroupID != "" || kind == "group" {
+					binding.GroupID = existing.GroupID
+				}
+			}
+		}
+	}
+	groups, err := assetResponseGroupIDs(&binding, record)
+	if err != nil {
+		return err
+	}
+	if a.op.action == "get" && len(a.bindings) == 1 && len(taskIDs) == 0 && (kind == "asset" || kind == "group") {
+		known := a.bindings[0]
+		sameID := len(ids) == 0 || (len(ids) == 1 && ids[0] == known.ID)
+		sameParent := len(groups) == 0 || (len(groups) == 1 && groups[0] == known.GroupID)
+		if known.Kind == kind && known.UserID == binding.UserID && known.ChannelID == binding.ChannelID &&
+			known.Scope == binding.Scope && sameID && sameParent && binding.GroupID == known.GroupID &&
+			binding.Project == known.Project && (binding.GroupType == "" || binding.GroupType == known.GroupType) {
+			current, err := model.AssetPollBindingUnchanged(ctx, known, len(groups) != 0)
+			if err != nil || current {
+				return err
+			}
+		}
+	}
+	if err := resolveAssetResponseGroups(ctx, &binding, groups, a.bindings); err != nil {
 		return err
 	}
 	var bindings []model.AssetBinding
@@ -678,10 +896,8 @@ func rememberAssetResponse(c *gin.Context, resource *configurable.ResourceConfig
 	for _, id := range ids {
 		add(kind, id)
 	}
-	if kind == "asset" {
-		for _, id := range assetResponseStrings(body, "task_id", "TaskId") {
-			add("task", id)
-		}
+	for _, id := range taskIDs {
+		add("task", id)
 	}
 	if a.op.action == "get" {
 		for _, existing := range a.bindings {
@@ -689,6 +905,9 @@ func rememberAssetResponse(c *gin.Context, resource *configurable.ResourceConfig
 				add(existing.Kind, existing.ID)
 			}
 		}
+	}
+	if a.creation != nil {
+		return model.FinishAssetCreation(ctx, a.creation, bindings)
 	}
 	return model.SaveAssetBindingsContext(ctx, bindings)
 }

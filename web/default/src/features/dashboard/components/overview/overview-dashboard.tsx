@@ -40,11 +40,11 @@ import {
 import { motion, useReducedMotion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '@/stores/auth-store'
-import { useViewerQueryKey } from '@/lib/viewer-query'
 import { getUserModels } from '@/lib/api'
 import { MOTION_TRANSITION } from '@/lib/motion'
 import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/copy-button'
 import {
@@ -466,7 +466,12 @@ export function OverviewDashboard() {
   )
 
   const realKeyQuery = useQuery({
-    queryKey: useViewerQueryKey('dashboard', 'overview', 'token-key', preferredKey?.id),
+    queryKey: useViewerQueryKey(
+      'dashboard',
+      'overview',
+      'token-key',
+      preferredKey?.id
+    ),
     queryFn: async () => {
       if (!preferredKey?.id) return ''
       const result = await fetchTokenKey(preferredKey.id)

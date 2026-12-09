@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -15,6 +16,17 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
+
+// Try the groups authorized for this key in routing order on the owner's channel.
+func assetVideoChannelGroup(ch *model.Channel, groups []string, modelName string) string {
+	channelGroups := ch.GetGroups()
+	for _, group := range groups {
+		if slices.Contains(channelGroups, group) && configurableResourceChannelAbilityEnabled(ch, group, modelName) {
+			return group
+		}
+	}
+	return ""
+}
 
 // Asset URIs must use their owner's original channel even when video model
 // routing would otherwise select a different provider or retry another account.
@@ -89,7 +101,7 @@ func lockAssetVideoChannel(c *gin.Context, info *relaycommon.RelayInfo) error {
 	if tooDeep {
 		return fmt.Errorf("asset reference nesting exceeds 128 levels")
 	}
-	if err := lockYHDraftVideoChannel(c, info, body); err != nil {
+	if err := lockSeedanceDraftVideoChannel(c, info, body); err != nil {
 		return err
 	}
 	if len(ids) == 0 {
@@ -115,15 +127,19 @@ func lockAssetVideoChannel(c *gin.Context, info *relaycommon.RelayInfo) error {
 	project := requestedProject
 	aliases := map[string]string{}
 	protocolFilter := service.BuildProtocolChannelFilter(&service.RetryParam{Ctx: c, ModelName: info.OriginModelName})
-	// Video authentication already ran in Distribute. Asset access only adds
-	// user ownership; the original channel still needs an enabled video model.
-	// Preserve the concrete billing group authorized by the distributor.
-	preferredGroup := common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
-	if preferredGroup == "" {
-		preferredGroup = common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-	}
-	if preferredGroup == "" || preferredGroup == service.AutoGroupName {
+	groups := service.ResourceRoutingGroups(c)
+	if len(groups) == 0 {
 		return model.ErrAssetNotOwned
+	}
+	// Every reference uses the same model. Resolve the group's ability once per channel.
+	byChannel := make(map[int]string)
+	groupFor := func(ch *model.Channel) string {
+		if group, ok := byChannel[ch.Id]; ok {
+			return group
+		}
+		group := assetVideoChannelGroup(ch, groups, info.OriginModelName)
+		byChannel[ch.Id] = group
+		return group
 	}
 	// Resolve known handles first, regardless of media order. A legacy handle
 	// in the same request must be verified on that original channel.
@@ -164,7 +180,7 @@ func lockAssetVideoChannel(c *gin.Context, info *relaycommon.RelayInfo) error {
 				}
 			}
 			if ch.Status != common.ChannelStatusEnabled || (protocolFilter != nil && !protocolFilter(ch)) ||
-				!configurableResourceChannelAbilityEnabled(ch, preferredGroup, info.OriginModelName) {
+				groupFor(ch) == "" {
 				return model.ErrAssetNotOwned
 			}
 			profile, ok := configurable.AssetProfile(ch.GetSetting().Protocol)
@@ -219,21 +235,27 @@ func lockAssetVideoChannel(c *gin.Context, info *relaycommon.RelayInfo) error {
 			if binding.Project != "" && ((requestedProject != "" && requestedProject != binding.Project) || (project != "" && project != binding.Project)) {
 				continue
 			}
-			if !configurableResourceChannelAbilityEnabled(ch, preferredGroup, info.OriginModelName) {
+			group := groupFor(ch)
+			if group == "" {
 				continue
 			}
 			matches++
-			candidate, candidateGroup = ch, preferredGroup
+			candidate, candidateGroup = ch, group
 			candidateProject = binding.Project
 			if profile.ID == "seedance-tgxmaas" || configurable.IsYHProfile(profile.ID) {
 				canonicalID = binding.CanonicalID
 			}
-			if configurable.IsYHProfile(profile.ID) {
-				if configurable.YHURL(assetBaseURL(ch), "/v1/") != configurable.YHURL(ch.GetBaseURL(), "/v1/") {
-					return fmt.Errorf("YH video and asset references require the same upstream endpoint")
+			videoProtocol := ch.GetSetting().Protocol
+			if configurable.IsYHProfile(profile.ID) || (videoProtocol != nil && videoProtocol.ProfileID == relaycommon.TokenStackProfileID) {
+				assetURL, videoURL := strings.TrimRight(assetBaseURL(ch), "/"), strings.TrimRight(ch.GetBaseURL(), "/")
+				if configurable.IsYHProfile(profile.ID) {
+					assetURL, videoURL = configurable.YHURL(assetURL, "/v1/"), configurable.YHURL(videoURL, "/v1/")
+				}
+				if assetURL != videoURL {
+					return fmt.Errorf("video and asset references require the same upstream endpoint")
 				}
 				if ch.ChannelInfo.IsMultiKey {
-					return fmt.Errorf("YH video asset references require a single upstream key")
+					return fmt.Errorf("video asset references require a single upstream key")
 				}
 				if cfg := assetLibrary(ch); cfg != nil && cfg.AuthMode == "api_key" {
 					credentials, err := ch.GetAssetCredentials()
@@ -241,7 +263,7 @@ func lockAssetVideoChannel(c *gin.Context, info *relaycommon.RelayInfo) error {
 						return err
 					}
 					if credentials.APIKey != ch.Key {
-						return fmt.Errorf("YH video and asset references require the same API key")
+						return fmt.Errorf("video and asset references require the same API key")
 					}
 				}
 			}
@@ -263,8 +285,7 @@ func lockAssetVideoChannel(c *gin.Context, info *relaycommon.RelayInfo) error {
 	if locked, ok := info.LockedChannel.(*model.Channel); ok && locked != nil && locked.Id != selected.Id {
 		return fmt.Errorf("task and asset belong to different channels")
 	}
-	common.SetContextKey(c, constant.ContextKeyUsingGroup, selectedGroup)
-	common.SetContextKey(c, constant.ContextKeyAutoGroup, selectedGroup)
+	service.SetResourceRoutingGroup(c, selectedGroup)
 	if apiErr := middleware.SetupContextForSelectedChannel(c, selected, info.OriginModelName); apiErr != nil {
 		return apiErr.Err
 	}

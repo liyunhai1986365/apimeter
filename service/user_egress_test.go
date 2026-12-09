@@ -135,7 +135,7 @@ func TestHistoricalPersonalChannelPollingPreservesTasks(t *testing.T) {
 	ids, tasks := []string{"pending"}, map[string]*model.Task{"pending": task}
 	require.ErrorIs(t, updateSunoTasks(t.Context(), channel, ids, tasks), model.ErrPlatformChannelRequired)
 	require.ErrorIs(t, updateVideoTasks(t.Context(), "video", channel, ids, tasks), model.ErrPlatformChannelRequired)
-	require.ErrorIs(t, updateImageTasks(t.Context(), channel, ids, tasks), model.ErrPlatformChannelRequired)
+	require.ErrorIs(t, updateImageTasks(t.Context(), channel, []*model.Task{task}), model.ErrPlatformChannelRequired)
 	var saved model.Task
 	require.NoError(t, model.DB.First(&saved, task.ID).Error)
 	require.Equal(t, task.Status, saved.Status)

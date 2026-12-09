@@ -99,64 +99,66 @@ func ResolveTokenGroupChain(ctx *gin.Context, tokenGroup string) []string {
 	}
 
 	userGroup := common.GetContextKeyString(ctx, constant.ContextKeyUserGroup)
-	agentCtx, hasAgentCtx := common.GetContextKeyType[*types.AgentContext](ctx, constant.ContextKeyAgentContext)
-	if group, ok := agentservice.ResolveGroupFromRequest(ctx, userGroup); ok {
-		userGroup = group.SystemGroupName
-	}
 	if policy.Type == TokenGroupPolicyTypeRoutingStrategy {
 		cacheKey := "relay_smart_groups:" + userGroup + ":" + raw
 		if cached, exists := ctx.Get(cacheKey); exists {
 			return append([]string(nil), cached.([]string)...)
 		}
-		fallback := GetUserAutoGroup(userGroup)
-		if hasAgentCtx && agentCtx != nil {
-			fallback, _ = agentAutoGroups(agentCtx, userGroup)
+		allowed := GetRequestAutoGroups(ctx, userGroup)
+		rankingGroup := userGroup
+		if group, ok := agentservice.ResolveGroupFromRequest(ctx, userGroup); ok {
+			rankingGroup = group.SystemGroupName
 		}
-		groups := excludePolicyGroups(ResolveRoutingStrategyGroups(policy.Strategy, userGroup, fallback), policy.ExcludedGroups)
+		exclusions := make([]string, 0, len(policy.ExcludedGroups))
+		for _, name := range policy.ExcludedGroups {
+			if group, ok := agentservice.ResolveGroupFromRequest(ctx, name); ok {
+				name = group.SystemGroupName
+			}
+			exclusions = append(exclusions, name)
+		}
+		groups := excludePolicyGroups(ResolveRoutingStrategyGroups(policy.Strategy, rankingGroup, allowed), exclusions)
 		ctx.Set(cacheKey, append([]string(nil), groups...))
 		return groups
 	}
 	if policy.Type != TokenGroupPolicyTypeOrdered {
 		return nil
 	}
-	chain := make([]string, 0, len(policy.Groups))
+	return orderedPolicyGroups(ctx, policy.Groups, userGroup, false)
+}
+
+func orderedPolicyGroups(ctx *gin.Context, names []string, userGroup string, authorize bool) []string {
+	agent, _ := common.GetContextKeyType[*types.AgentContext](ctx, constant.ContextKeyAgentContext)
+	chain := make([]string, 0, len(names))
 	seen := make(map[string]bool)
-	for _, item := range policy.Groups {
-		item = strings.TrimSpace(item)
-		if item == "" {
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" {
 			continue
 		}
-		var expanded []string
-		if item == AutoGroupName {
-			expanded = GetUserAutoGroup(userGroup)
-			if hasAgentCtx && agentCtx != nil {
-				expanded, _ = agentAutoGroups(agentCtx, userGroup)
-			}
-		} else if hasAgentCtx && agentCtx != nil {
-			if group, ok := agentservice.ResolveGroup(agentCtx, item); ok {
-				systemGroup := strings.TrimSpace(group.SystemGroupName)
-				if systemGroup == "" {
-					systemGroup = item
+		if name == AutoGroupName {
+			for _, group := range GetRequestAutoGroups(ctx, userGroup) {
+				if !seen[group] {
+					chain = append(chain, group)
+					seen[group] = true
 				}
-				expanded = []string{systemGroup}
-				common.SetContextKey(ctx, agentPolicyGroupContextKey(systemGroup), group.GroupName)
-			} else {
-				expanded = []string{item}
 			}
-		} else {
-			expanded = []string{item}
+			continue
 		}
-		for _, group := range expanded {
-			group = strings.TrimSpace(group)
-			if group == "" || seen[group] {
-				continue
+		if authorize && ValidateExplicitTokenGroupForUserWithAgent(name, userGroup, ctx.GetInt("id"), agent) != nil {
+			continue
+		}
+		system := name
+		group, alias := agentservice.ResolveGroup(agent, name)
+		if alias && group.SystemGroupName != "" {
+			system = group.SystemGroupName
+		}
+		if !seen[system] {
+			chain = append(chain, system)
+			seen[system] = true
+			if alias {
+				common.SetContextKey(ctx, agentPolicyGroupContextKey(system), name)
 			}
-			seen[group] = true
-			chain = append(chain, group)
 		}
-	}
-	if len(chain) == 0 && strings.TrimSpace(tokenGroup) != "" && tokenGroup != AutoGroupName {
-		return []string{strings.TrimSpace(tokenGroup)}
 	}
 	return chain
 }
@@ -176,27 +178,64 @@ func TokenModelListPolicyGroups(ctx *gin.Context, tokenGroup, userGroup string) 
 	return AuthorizedOrderedTokenGroups(ctx, tokenGroup, userGroup)
 }
 
+// ResourceRoutingGroups resolves the same authorized group names used for model
+// discovery, including an Auto key's snapshot and the agent's public aliases.
+func ResourceRoutingGroups(c *gin.Context) []string {
+	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	if group == "" {
+		group = userGroup
+	}
+	if groups, ok := TokenModelListPolicyGroups(c, group, userGroup); ok {
+		return groups
+	}
+	if group == "" {
+		group = "default"
+	}
+	if group == AutoGroupName {
+		return GetRequestAutoGroups(c, userGroup)
+	}
+	return []string{FixedRoutingGroup(c, group)}
+}
+
+func FixedRoutingGroup(c *gin.Context, group string) string {
+	if alias, ok := agentservice.ResolveGroupFromRequest(c, group); ok && alias.SystemGroupName != "" {
+		common.SetContextKey(c, agentPolicyGroupContextKey(alias.SystemGroupName), alias.GroupName)
+		return alias.SystemGroupName
+	}
+	return group
+}
+
+func SetResourceRoutingGroup(c *gin.Context, systemGroup string) {
+	if systemGroup != "" {
+		SetSelectedAutoGroup(c, systemGroup)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, systemGroup)
+	}
+}
+
+func SetSelectedAutoGroup(c *gin.Context, systemGroup string) {
+	alias := agentPolicyGroupName(c, systemGroup, nil)
+	if alias == "" {
+		if agent, ok := common.GetContextKeyType[*types.AgentContext](c, constant.ContextKeyAgentContext); ok && agent != nil {
+			_, aliases := agentAutoGroups(agent, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+			alias = aliases[systemGroup]
+		}
+	}
+	setSelectedGroupContext(c, systemGroup, alias)
+}
+
 // AuthorizedOrderedTokenGroups takes one permission snapshot per authenticated
 // request. Discovery, affinity and relay retries all use the same ordered list.
 func AuthorizedOrderedTokenGroups(ctx *gin.Context, tokenGroup, userGroup string) ([]string, bool) {
 	if groups, ok := common.GetContextKeyType[[]string](ctx, authorizedOrderedGroupsKey); ok {
 		return groups, true
 	}
-	if !HasMultipleOrderedTokenGroups(common.GetContextKeyString(ctx, constant.ContextKeyTokenGroupPolicy)) {
+	policy, ok, err := parseTokenGroupPolicy(common.GetContextKeyString(ctx, constant.ContextKeyTokenGroupPolicy))
+	if err != nil || !ok || policy.Type != TokenGroupPolicyTypeOrdered || len(policy.Groups) == 0 ||
+		(len(policy.Groups) == 1 && policy.Groups[0] == AutoGroupName) {
 		return nil, false
 	}
-	groups := ResolveTokenGroupChain(ctx, tokenGroup)
-	agentCtx, _ := common.GetContextKeyType[*types.AgentContext](ctx, constant.ContextKeyAgentContext)
-	visible := make([]string, 0, len(groups))
-	for _, group := range groups {
-		name := group
-		if alias := common.GetContextKeyString(ctx, agentPolicyGroupContextKey(group)); alias != "" {
-			name = alias
-		}
-		if ValidateExplicitTokenGroupForUserWithAgent(name, userGroup, ctx.GetInt("id"), agentCtx) == nil {
-			visible = append(visible, group)
-		}
-	}
+	visible := orderedPolicyGroups(ctx, policy.Groups, userGroup, true)
 	common.SetContextKey(ctx, authorizedOrderedGroupsKey, visible)
 	return visible, true
 }

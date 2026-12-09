@@ -93,27 +93,21 @@ export function isViolationFeeLog(other: LogOtherData | null): boolean {
   )
 }
 
-/**
- * Seedance 2 task submit logs use a fixed pre-consume amount before the async
- * task settles. Later adjustment/refund entries carry pre_consumed_quota.
- */
 export function isTaskPreConsumeLog(log: UsageLog): boolean {
   if (log.type !== 2) return false
   const other = parseLogOther(log.other)
-  if (other?.is_task !== true) return false
-  return isSeedance2TaskPreConsumeLog(log, other)
-}
-
-function isSeedance2TaskPreConsumeLog(
-  log: UsageLog,
-  other: LogOtherData
-): boolean {
-  if (other.request_path !== '/api/v3/contents/generations/tasks') {
+  if (
+    other?.is_task !== true ||
+    other.pre_consumed_quota != null ||
+    other.actual_quota != null
+  )
     return false
-  }
-  const modelName = log.model_name?.toLowerCase() ?? ''
+  if (other.task_cost_state != null) return other.task_cost_state === 'pending'
+  // Older Seedance submit logs used the Ark path and had no settlement marker.
+  if (other.model_price != null && other.model_price >= 0) return false
   return (
-    modelName.includes('seedance-2.0') || modelName.includes('seedance-2-0')
+    other.request_path === '/api/v3/contents/generations/tasks' &&
+    /seedance-2[.-]0/i.test(log.model_name)
   )
 }
 

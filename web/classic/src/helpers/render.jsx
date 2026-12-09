@@ -1627,16 +1627,11 @@ function renderPriceSimpleCore({
   return result;
 }
 
-export function renderTaskBillingProcess(other, content) {
-  if (other?.is_task !== true || other.pre_consumed_quota != null) {
-    return renderBillingArticle(
-        [content].filter(Boolean),
-        { showReferenceNote: false },
-    );
+export function renderTaskBillingProcess(preConsumed, content) {
+  if (!preConsumed) {
+    return renderBillingArticle([content].filter(Boolean), { showReferenceNote: false });
   }
-  return renderBillingArticle([
-    buildBillingText('任务预扣费（将在任务完成后按实际token重算）'),
-  ]);
+  return renderBillingArticle([buildBillingText('预扣'), content].filter(Boolean));
 }
 
 function openAICacheWriteBuckets(opts) {

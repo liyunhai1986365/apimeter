@@ -2,7 +2,7 @@ package controller
 
 import (
 	"fmt"
-	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -11,6 +11,8 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
+	"github.com/QuantumNous/new-api/service"
 )
 
 func getGeminiVideoURL(channel *model.Channel, task *model.Task, apiKey string) (string, error) {
@@ -37,7 +39,7 @@ func getGeminiVideoURL(channel *model.Channel, task *model.Task, apiKey string) 
 	}
 
 	proxy := channel.GetSetting().Proxy
-	resp, err := adaptor.FetchTask(baseURL, apiKey, map[string]any{
+	resp, err := adaptor.FetchTask(task.VideoBaseURL(baseURL), apiKey, map[string]any{
 		"task_id": task.GetUpstreamTaskID(),
 		"action":  task.Action,
 	}, proxy)
@@ -46,7 +48,10 @@ func getGeminiVideoURL(channel *model.Channel, task *model.Task, apiKey string) 
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return "", fmt.Errorf("upstream Gemini video query returned HTTP %d", resp.StatusCode)
+	}
+	body, err := service.ReadVideoTaskResponse(resp.Body, constant.ChannelTypeGemini, task.GetUpstreamTaskID())
 	if err != nil {
 		return "", fmt.Errorf("read task response failed: %w", err)
 	}
@@ -68,7 +73,7 @@ func getGeminiVideoURL(channel *model.Channel, task *model.Task, apiKey string) 
 }
 
 func extractGeminiVideoURLFromTaskData(task *model.Task) string {
-	if task == nil || len(task.Data) == 0 {
+	if task == nil || len(task.Data) == 0 || taskcommon.ValidateGeminiVideoReceipt(task.GetUpstreamTaskID(), task.Data) != nil {
 		return ""
 	}
 	var payload map[string]any
@@ -150,11 +155,13 @@ func getVertexVideoURL(channel *model.Channel, task *model.Task) (string, error)
 	if channel == nil || task == nil {
 		return "", fmt.Errorf("invalid channel or task")
 	}
-	if url := strings.TrimSpace(task.GetResultURL()); url != "" && !isTaskProxyContentURL(url, task.TaskID) {
-		return url, nil
-	}
-	if url := extractVertexVideoURLFromTaskData(task); url != "" {
-		return url, nil
+	if len(task.Data) == 0 || taskcommon.ValidateVertexVideoReceipt(task.GetUpstreamTaskID(), task.Data) == nil {
+		if url := strings.TrimSpace(task.GetResultURL()); url != "" && !isTaskProxyContentURL(url, task.TaskID) {
+			return url, nil
+		}
+		if url := extractVertexVideoURLFromTaskData(task); url != "" {
+			return url, nil
+		}
 	}
 
 	baseURL := constant.GetChannelBaseURL(channel.Type)
@@ -172,7 +179,7 @@ func getVertexVideoURL(channel *model.Channel, task *model.Task) (string, error)
 		return "", fmt.Errorf("vertex key not available for task")
 	}
 
-	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
+	resp, err := adaptor.FetchTask(task.VideoBaseURL(baseURL), key, map[string]any{
 		"task_id": task.GetUpstreamTaskID(),
 		"action":  task.Action,
 	}, channel.GetSetting().Proxy)
@@ -181,7 +188,10 @@ func getVertexVideoURL(channel *model.Channel, task *model.Task) (string, error)
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return "", fmt.Errorf("upstream Vertex video query returned HTTP %d", resp.StatusCode)
+	}
+	body, err := service.ReadVideoTaskResponse(resp.Body, channel.Type, task.GetUpstreamTaskID())
 	if err != nil {
 		return "", fmt.Errorf("read task response failed: %w", err)
 	}
@@ -207,22 +217,8 @@ func isTaskProxyContentURL(url string, taskID string) bool {
 }
 
 func getVertexTaskKey(channel *model.Channel, task *model.Task) string {
-	if task != nil {
-		if key := strings.TrimSpace(task.PrivateData.Key); key != "" {
-			return key
-		}
-	}
-	if channel == nil {
-		return ""
-	}
-	keys := channel.GetKeys()
-	for _, key := range keys {
-		key = strings.TrimSpace(key)
-		if key != "" {
-			return key
-		}
-	}
-	return strings.TrimSpace(channel.Key)
+	key, _ := task.SubmissionKey(channel)
+	return key
 }
 
 func extractVertexVideoURLFromTaskData(task *model.Task) string {

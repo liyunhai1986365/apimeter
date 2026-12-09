@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useCallback } from 'react'
+import { isCancel } from 'axios'
 import { toast } from 'sonner'
 import { sendChatCompletion } from '../api'
 import { MESSAGE_STATUS, ERROR_MESSAGES } from '../constants'
@@ -31,15 +32,19 @@ import type { Message, PlaygroundConfig, ParameterEnabled } from '../types'
 import { useStreamRequest } from './use-stream-request'
 
 interface UseChatHandlerOptions {
+  requestUserId: () => string | null
   config: PlaygroundConfig
   parameterEnabled: ParameterEnabled
-  onMessageUpdate: (updater: (prev: Message[]) => Message[]) => void
+  onMessageUpdate: (
+    updater: Message[] | ((prev: Message[]) => Message[])
+  ) => void
 }
 
 /**
  * Hook for handling chat message sending and receiving
  */
 export function useChatHandler({
+  requestUserId,
   config,
   parameterEnabled,
   onMessageUpdate,
@@ -102,7 +107,7 @@ export function useChatHandler({
 
   // Send streaming chat request
   const sendStreamingChat = useCallback(
-    (messages: Message[]) => {
+    (messages: Message[], userId: string) => {
       const payload = buildChatCompletionPayload(
         messages,
         config,
@@ -110,6 +115,7 @@ export function useChatHandler({
       )
       sendStreamRequest(
         payload,
+        userId,
         handleStreamUpdate,
         handleStreamComplete,
         handleStreamError
@@ -127,7 +133,7 @@ export function useChatHandler({
 
   // Send non-streaming chat request
   const sendNonStreamingChat = useCallback(
-    async (messages: Message[]) => {
+    async (messages: Message[], userId: string) => {
       const payload = buildChatCompletionPayload(
         messages,
         config,
@@ -135,7 +141,7 @@ export function useChatHandler({
       )
 
       try {
-        const response = await sendChatCompletion(payload)
+        const response = await sendChatCompletion(payload, userId)
         const choice = response.choices?.[0]
         if (!choice) return
 
@@ -157,6 +163,7 @@ export function useChatHandler({
           }))
         )
       } catch (error: unknown) {
+        if (isCancel(error)) return
         const err = error as {
           response?: {
             data?: { message?: string; error?: { code?: string } }
@@ -177,13 +184,23 @@ export function useChatHandler({
   // Send chat request (stream or non-stream based on config)
   const sendChat = useCallback(
     (messages: Message[]) => {
+      const userId = requestUserId()
+      if (!userId) return false
+      onMessageUpdate(messages)
       if (config.stream) {
-        sendStreamingChat(messages)
+        sendStreamingChat(messages, userId)
       } else {
-        sendNonStreamingChat(messages)
+        sendNonStreamingChat(messages, userId)
       }
+      return true
     },
-    [config.stream, sendStreamingChat, sendNonStreamingChat]
+    [
+      requestUserId,
+      onMessageUpdate,
+      config.stream,
+      sendStreamingChat,
+      sendNonStreamingChat,
+    ]
   )
 
   // Stop generation

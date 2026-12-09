@@ -16,16 +16,8 @@ export function useViewerQueryKey(...key: readonly unknown[]) {
 export function bindViewerQueryCache(client: QueryClient) {
   return useAuthStore.subscribe((state, previous) => {
     if (state.viewerRevision === previous.viewerRevision) return
-    client.removeQueries({
-      predicate: ({ queryKey }) => {
-        const scope = queryKey.at(-1)
-        return (
-          typeof scope === 'object' &&
-          scope !== null &&
-          'viewerRevision' in scope &&
-          scope.viewerRevision === previous.viewerRevision
-        )
-      },
-    })
+    // Unscoped queries include usage logs cached until a manual refresh.
+    // Mutation results can also contain account data.
+    client.clear()
   })
 }

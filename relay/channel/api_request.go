@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	common2 "github.com/QuantumNous/new-api/common"
@@ -313,10 +315,9 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
-	logger.LogDebug(c, "fullRequestURL: %s", common.SanitizeURLForLog(fullRequestURL))
 	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
-		return nil, fmt.Errorf("new request failed: %w", err)
+		return nil, errors.New("invalid upstream request URL or method")
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
 	headers := req.Header
@@ -348,10 +349,9 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
-	logger.LogDebug(c, "fullRequestURL: %s", common.SanitizeURLForLog(fullRequestURL))
 	req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
-		return nil, fmt.Errorf("new request failed: %w", err)
+		return nil, errors.New("invalid upstream request URL or method")
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
 	// set form data
@@ -395,9 +395,13 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		targetHeader.Set(key, value)
 	}
 	targetHeader.Set("Content-Type", c.Request.Header.Get("Content-Type"))
-	targetConn, _, err := websocket.DefaultDialer.Dial(fullRequestURL, targetHeader)
+	targetConn, resp, err := websocket.DefaultDialer.Dial(fullRequestURL, targetHeader)
+	if resp != nil {
+		service.CaptureUpstreamRequestID(c, resp.Header)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("dial failed to %s: %w", common.SanitizeURLForLog(fullRequestURL), err)
+		req, _ := http.NewRequest(http.MethodGet, fullRequestURL, nil)
+		return nil, NewUpstreamTransportError(c, req, err, http.StatusInternalServerError)
 	}
 	// send request body
 	//all, err := io.ReadAll(requestBody)
@@ -448,8 +452,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 
 	resp, err := relayClient.Do(req)
 	if err != nil {
-		logger.LogError(c, "do request failed: "+err.Error())
-		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
+		return nil, NewUpstreamTransportError(c, req, err, http.StatusInternalServerError)
 	}
 	if resp == nil {
 		return nil, errors.New("resp is nil")
@@ -466,13 +469,45 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		))
 	}
 
-	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {
-		c.Set(common2.UpstreamRequestIdKey, upID)
-	}
+	service.CaptureUpstreamRequestID(c, resp.Header)
 
 	_ = req.Body.Close()
 	_ = c.Request.Body.Close()
 	return resp, nil
+}
+
+type taskDispatchBody struct {
+	io.ReadCloser
+	started *atomic.Bool
+}
+
+func (b taskDispatchBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.started.Store(true)
+	}
+	return n, err
+}
+
+// TraceTaskDispatch distinguishes a failed connection from a POST which may
+// already have created a paid task, including a partially written request body.
+func TraceTaskDispatch(req *http.Request) (*http.Request, *atomic.Bool) {
+	var dispatched atomic.Bool
+	if req.Method == http.MethodPost {
+		// WroteHeaders covers empty or partly written requests. Injected
+		// RoundTrippers may only expose delivery by reading the body.
+		trace := &httptrace.ClientTrace{WroteHeaders: func() { dispatched.Store(true) },
+			WroteRequest: func(w httptrace.WroteRequestInfo) {
+				if w.Err == nil {
+					dispatched.Store(true)
+				}
+			}}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+		if req.Body != nil && req.Body != http.NoBody {
+			req.Body = taskDispatchBody{ReadCloser: req.Body, started: &dispatched}
+		}
+	}
+	return req, &dispatched
 }
 
 func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
@@ -482,7 +517,7 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	}
 	req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
-		return nil, fmt.Errorf("new request failed: %w", err)
+		return nil, errors.New("invalid upstream request URL or method")
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
 	// Do not synthesize GetBody with the original reader. Once consumed, that
@@ -492,8 +527,12 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err != nil {
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
+	req, dispatched := TraceTaskDispatch(req)
 	resp, err := doRequest(c, req, info)
 	if err != nil {
+		if dispatched.Load() {
+			c.Set(common.TaskSubmitAcceptedKey, true)
+		}
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
 	return resp, nil

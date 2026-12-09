@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -98,6 +99,6 @@ func TestSendAnnouncementEmailRejectsMissingContent(t *testing.T) {
 	SendAnnouncementEmail(c)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
-	require.Contains(t, recorder.Body.String(), "common.invalid_params")
+	require.Contains(t, recorder.Body.String(), common.TranslateMessage(c, i18n.MsgInvalidParams))
 	require.Contains(t, recorder.Body.String(), `"success":false`)
 }

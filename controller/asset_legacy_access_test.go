@@ -7,13 +7,57 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestAssetLegacyVerificationTransportLogs(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+	}{
+		{"connect", "Connection reset by peer"},
+		{"read", "Connection closed before a response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := assetSecurityRouter(t, "https://assets.invalid", "youniyouju", "")
+			enabled := constant.ErrorLogEnabled
+			constant.ErrorLogEnabled = true
+			t.Cleanup(func() { constant.ErrorLogEnabled = enabled })
+			client := service.GetHttpClient()
+			original := client.Transport
+			t.Cleanup(func() { client.Transport = original })
+			calls := 0
+			client.Transport = arkLiveTransport(func(*http.Request) (*http.Response, error) {
+				calls++
+				if tc.name == "connect" {
+					return nil, syscall.ECONNRESET
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}, nil
+			})
+			res := seedanceCall(router, "GET", "/api/assets/legacy", "", 1)
+			require.Equal(t, http.StatusBadGateway, res.Code)
+			require.Equal(t, 1, calls)
+			require.Equal(t, "asset_lookup_failed", gjson.GetBytes(res.Body.Bytes(), "error.code").Str)
+			require.NotContains(t, res.Body.String(), tc.reason)
+			admin, _, err := model.GetAllLogs(model.LogTypeError, 0, 0, "", "", "", 0, 10, 20, "", "", "")
+			require.NoError(t, err)
+			require.Len(t, admin, 1)
+			require.Equal(t, tc.reason, gjson.Get(admin[0].Other, "admin_info.upstream_transport_reason").Str)
+			user, _, err := model.GetUserLogs(1, model.LogTypeError, 0, 0, "", "", 0, 10, "", "", "", "", nil)
+			require.NoError(t, err)
+			require.Len(t, user, 1)
+			require.NotContains(t, user[0].Other+user[0].Content, tc.reason)
+		})
+	}
+}
 
 func TestAssetLegacyFirstUseAllBackends(t *testing.T) {
 	for _, tc := range []struct{ backend, profile, path, response string }{
@@ -76,6 +120,8 @@ func TestAssetLegacyVerificationFailureDoesNotClaimOrMutate(t *testing.T) {
 		{"rate-limit", `{"error":{"code":"TooManyRequests"}}`, 429},
 		{"provider-error", `{"ResponseMetadata":{"Error":{"Code":"Denied"}}}`, 200},
 		{"empty-object", `{}`, 200},
+		{"unrelated-asset", `{"Result":{"Id":"different"}}`, 200},
+		{"extension-only-match", `{"id":"different","data":{"id":"legacy"}}`, 200},
 		{"wrong-project", `{"Result":{"Id":"legacy","ProjectName":"other-project"}}`, 200},
 		{"foreign-alias", `{"Result":{"Id":"foreign","upstream_asset_id":"legacy"}}`, 200},
 		{"revoked-alias", `{"Result":{"Id":"revoked","upstream_asset_id":"legacy"}}`, 200},
@@ -113,6 +159,9 @@ func TestAssetLegacyVerificationFailureDoesNotClaimOrMutate(t *testing.T) {
 			exists, err := model.HasAssetBinding("asset", "legacy")
 			require.NoError(t, err)
 			require.False(t, exists, "failed claims must not leave partial aliases")
+			exists, err = model.HasAssetBinding("asset", "different")
+			require.NoError(t, err)
+			require.False(t, exists)
 		})
 	}
 }
@@ -229,6 +278,36 @@ func TestAssetLegacyTaskHandle(t *testing.T) {
 	got = seedanceCall(r, "POST", "/v1/assets/get", `{"task_id":"old-upload"}`, 2)
 	require.Equal(t, 404, got.Code, got.Body.String())
 	require.Equal(t, before, calls.Load())
+}
+
+func TestAssetLegacyTaskRequiresMatchingHandle(t *testing.T) {
+	for _, tc := range []struct {
+		name, responseID string
+		wantStatus       int
+	}{
+		{"shared task and asset ID", "old-upload", http.StatusOK},
+		{"unrelated asset ID", "different", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"Id":"`+tc.responseID+`"}`)
+			}))
+			defer upstream.Close()
+			router := assetSecurityRouter(t, upstream.URL, "service-inference", "seedance2-service-inference")
+			res := seedanceCall(router, http.MethodPost, "/v1/assets/get", `{"task_id":"old-upload"}`, 1)
+			require.Equal(t, tc.wantStatus, res.Code, res.Body.String())
+			for kind, id := range map[string]string{"task": "old-upload", "asset": tc.responseID} {
+				rows, err := model.FindAssetBindings(1, kind, id)
+				require.NoError(t, err)
+				if tc.wantStatus == http.StatusOK {
+					require.Len(t, rows, 1)
+					require.Equal(t, tc.responseID, rows[0].CanonicalID)
+				} else {
+					require.Empty(t, rows)
+				}
+			}
+		})
+	}
 }
 
 func TestAssetLegacyVideoUsesKnownChannelRegardlessOfReferenceOrder(t *testing.T) {

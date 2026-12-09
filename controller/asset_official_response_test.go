@@ -51,6 +51,7 @@ func TestOfficialAssetResponseContracts(t *testing.T) {
 			result: `{"BytedToken":"session","H5Link":"https://example.com/auth","CallbackURL":"https://client.example/callback"}`,
 		},
 		{name: "liveness-result", action: "GetVisualValidateResult", status: 200, body: `{"group_id":"human-group"}`, result: `{"GroupId":"human-group"}`},
+		{name: "liveness-result-supplier-id", action: "GetVisualValidateResult", status: 200, body: `{"Result":{"Id":"human-group"}}`, result: `{"Id":"human-group","GroupId":"human-group"}`},
 		{name: "rest-delete", action: "DeleteAsset", status: 204},
 		{name: "supplier-delete", action: "DeleteAssetGroup", status: 200, body: `{"Result":{"Id":"deleted"}}`, result: `{}`},
 		{name: "official-error", action: "GetAsset", status: 404, body: `{"ResponseMetadata":{"RequestId":"upstream-request","Error":{"Code":"AssetNotFound","Message":"missing","CodeN":123}}}`, code: "AssetNotFound", message: "missing"},

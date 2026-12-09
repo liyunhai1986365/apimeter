@@ -43,13 +43,13 @@ import (
 	_ "net/http/pprof"
 )
 
-//go:embed web/default/dist
+//go:embed all:web/default/dist
 var buildFS embed.FS
 
 //go:embed web/default/dist/index.html
 var indexPage []byte
 
-//go:embed web/classic/dist
+//go:embed all:web/classic/dist
 var classicBuildFS embed.FS
 
 //go:embed web/classic/dist/index.html
@@ -84,6 +84,24 @@ func main() {
 			common.FatalLog("failed to close database: " + err.Error())
 		}
 	}()
+
+	// Wire task polling adaptor factory (breaks service -> relay import cycle)
+	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor {
+		a := relay.GetTaskAdaptor(platform)
+		if a == nil {
+			return nil
+		}
+		return a
+	}
+	service.ConfigurableImageTaskFetcher = relay.FetchConfigurableImageTaskForPolling
+
+	if *common.PrepareRollback {
+		if err := service.PrepareLegacyRollback(context.Background()); err != nil {
+			common.FatalLog(err)
+		}
+		common.SysLog("Legacy rollback handoff complete")
+		return
+	}
 
 	if common.RedisEnabled {
 		// for compatibility with old versions
@@ -159,16 +177,6 @@ func main() {
 
 	// Periodically estimate each active user's wallet runway and send staged reminders.
 	service.StartBalanceForecastTask()
-
-	// Wire task polling adaptor factory (breaks service -> relay import cycle)
-	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor {
-		a := relay.GetTaskAdaptor(platform)
-		if a == nil {
-			return nil
-		}
-		return a
-	}
-	service.ConfigurableImageTaskFetcher = relay.FetchConfigurableImageTaskForPolling
 
 	// Migrated to system task framework
 	// controller.StartChannelUpstreamModelUpdateTask()  // ✅ Migrated to modelUpdateHandler
@@ -349,6 +357,11 @@ func InitResources() error {
 
 	// 加载环境变量
 	common.InitEnv()
+	if *common.PrepareRollback {
+		// A one-shot handoff has no channel-cache refresher or batch flusher.
+		common.MemoryCacheEnabled = false
+		common.BatchUpdateEnabled = false
+	}
 
 	logger.SetupLogger()
 
@@ -389,13 +402,15 @@ func InitResources() error {
 	if err != nil {
 		return err
 	}
-	model.StartRequestLogWorker()
-
 	// Initialize Redis
 	err = common.InitRedisClient()
 	if err != nil {
 		return err
 	}
+	if *common.PrepareRollback {
+		return nil
+	}
+	model.StartRequestLogWorker()
 
 	perfmetrics.Init()
 

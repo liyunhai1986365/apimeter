@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -166,6 +167,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	if relayInfo.IsAsyncImageRequest && relayInfo.RelayMode == relayconstant.RelayModeImagesGenerations {
 		relayInfo.ForcePreConsume = true
 	}
+	relayInfo.WalletUsageRequest = !(relayInfo.IsAsyncImageRequest && (relayInfo.RelayMode == relayconstant.RelayModeImagesGenerations || relayInfo.RelayMode == relayconstant.RelayModeImagesEdits))
+
 	generalSettings := operation_setting.GetGeneralSetting()
 	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
 		stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
@@ -209,16 +212,20 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	if priceData.FreeModel {
 		logger.LogInfo(c, fmt.Sprintf("模型 %s 免费，跳过预扣费", relayInfo.OriginModelName))
+		newAPIError = service.PrepareFreeWalletUsage(relayInfo)
 	} else {
 		newAPIError = service.PreConsumeBilling(c, priceData.QuotaToPreConsume, relayInfo)
-		if newAPIError != nil {
-			return
-		}
+	}
+	if newAPIError != nil {
+		return
 	}
 
+	var deliveryFailed bool
+	var retryFunding service.RetryFunding
+	defer retryFunding.ReleaseUnused(c)
 	defer func() {
 		// Only return quota if downstream failed and quota was actually pre-consumed
-		if newAPIError != nil {
+		if newAPIError != nil && !deliveryFailed {
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
 			if relayInfo.Billing != nil {
 				relayInfo.Billing.Refund(c)
@@ -261,6 +268,19 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				break
 			}
 
+			if group := common.GetContextKeyString(c, constant.ContextKeyAutoGroup); group != "" && group != relayInfo.UsingGroup {
+				retryFunding.Select(c, relayInfo)
+				if err := helper.RefreshRequestGroupPrice(c, relayInfo, tokens, meta); err != nil {
+					newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+					service.RecordFinalLocalRelayError(c, newAPIError)
+					break
+				}
+				if newAPIError = service.PrepareBillingForSelectedGroup(c, relayInfo); newAPIError != nil {
+					service.RecordFinalLocalRelayError(c, newAPIError)
+					break
+				}
+			}
+
 			addUsedChannel(c, channel.Id)
 			bodyStorage, bodyErr := common.GetBodyStorage(c)
 			if bodyErr != nil {
@@ -276,6 +296,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 			service.RecordSmartRetryGroupAttempt(c, common.GetContextKeyString(c, constant.ContextKeyAutoGroup))
 			relayInfo.BeginAttempt()
+			var response *helper.WalletResponse
+			if wallet, _ := service.WalletResponseState(relayInfo); wallet && relayFormat != types.RelayFormatOpenAIRealtime {
+				response = &helper.WalletResponse{ResponseWriter: c.Writer}
+				c.Writer = response
+				relayInfo.DeliverWalletResponse = response.Deliver
+			}
 			switch relayDispatchFormat(relayFormat, relayInfo) {
 			case types.RelayFormatOpenAIRealtime:
 				newAPIError = relay.WssHelper(c, relayInfo)
@@ -285,6 +311,23 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				newAPIError = geminiRelayHandler(c, relayInfo)
 			default:
 				newAPIError = relayHandler(c, relayInfo)
+			}
+			if response != nil {
+				c.Writer = response.ResponseWriter
+				relayInfo.DeliverWalletResponse = nil
+				_, recorded := service.WalletResponseState(relayInfo)
+				err := response.Finish(newAPIError == nil && recorded)
+				if newAPIError == nil && (!recorded || err != nil) {
+					deliveryFailed = true
+					if err == nil {
+						err = helper.ErrWalletUsageNotSaved
+					}
+					newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+					// The upstream already consumed this request. A known result
+					// cannot be refunded or safely retried because delivery failed.
+					relayInfo.LastError = newAPIError
+					return
+				}
 			}
 
 			if newAPIError == nil {
@@ -870,12 +913,17 @@ func RelayTask(c *gin.Context) {
 	var result *relay.TaskSubmitResult
 	var taskErr *taskdto.TaskError
 	upstreamAccepted := false
+	var receiptError *types.NewAPIError
+	var receiptChannel *types.ChannelError
+	var recordedLocal *taskdto.TaskError
 	defer func() {
-		if taskErr != nil && !upstreamAccepted && !c.GetBool(relay.TaskSubmitAcceptedKey) && relayInfo.Billing != nil {
-			relayInfo.Billing.Refund(c)
+		if receiptError != nil {
+			processChannelError(c, *receiptChannel, receiptError)
+		}
+		if taskErr != nil && taskErr.LocalError && taskErr != recordedLocal {
+			service.RecordFinalLocalRelayError(c, types.NewErrorWithStatusCode(errors.New(taskErr.Message), types.ErrorCode(taskErr.Code), taskErr.StatusCode))
 		}
 	}()
-
 	retryParam := &service.RetryParam{
 		Ctx:        c,
 		TokenGroup: relayInfo.TokenGroup,
@@ -891,7 +939,16 @@ func RelayTask(c *gin.Context) {
 
 		if lockedCh, ok := relayInfo.LockedChannel.(*model.Channel); ok && lockedCh != nil {
 			channel = lockedCh
-			if retryParam.GetRetry() > 0 {
+			if relayInfo.OriginTaskID != "" {
+				if setupErr := middleware.SetupContextForSelectedChannelWithIndependentAuth(c, channel, relayInfo.OriginModelName); setupErr != nil {
+					taskErr = service.TaskErrorWrapperLocal(setupErr.Err, "setup_locked_channel_failed", http.StatusInternalServerError)
+					break
+				}
+				common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, channel.ChannelInfo.IsMultiKey)
+				common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, relayInfo.OriginTaskKeyIndex)
+				common.SetContextKey(c, constant.ContextKeyChannelKey, relayInfo.OriginTaskKey)
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, relayInfo.OriginTaskBaseURL)
+			} else if retryParam.GetRetry() > 0 {
 				if setupErr := middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); setupErr != nil {
 					taskErr = service.TaskErrorWrapperLocal(setupErr.Err, "setup_locked_channel_failed", http.StatusInternalServerError)
 					break
@@ -927,23 +984,38 @@ func RelayTask(c *gin.Context) {
 			break
 		}
 		if c.GetBool(relay.TaskSubmitAcceptedKey) {
-			logger.LogError(c, fmt.Sprintf("task submission accepted by channel %d but local processing failed (%s); reservation retained, reconcile before resubmitting", channel.Id, taskErr.Code))
-			taskErr = service.TaskErrorWrapperLocal(fmt.Errorf("upstream accepted the submission but its result could not be confirmed; do not resubmit; contact the administrator with the request ID for reconciliation"), "task_submission_unconfirmed", http.StatusBadGateway)
+			service.RecordTaskSubmissionIssue(c, relayInfo, model.TaskSubmissionUnconfirmed, c.GetString(relaycommon.TaskSubmitReceiptKey))
+			raw, status := taskErr.RawBody, taskErr.StatusCode
+			upstreamFailure := status >= 500 && taskErr.Code == "fail_to_fetch_task"
+			taskErr = service.TaskErrorWrapperLocal(errors.New("upstream submission could not be confirmed; do not resubmit; contact the administrator with the request ID"), model.TaskSubmissionUnconfirmed, http.StatusBadGateway)
+			if upstreamFailure {
+				taskErr.RawBody, taskErr.StatusCode = raw, status
+			}
+			service.RecordRelayErrorLog(c, &types.ChannelError{ChannelId: channel.Id}, types.NewErrorWithStatusCode(taskErr.Error, types.ErrorCodeBadResponseBody, taskErr.StatusCode))
+			recordedLocal = taskErr
+			break
+		}
+		if taskErr.LocalError {
 			break
 		}
 		service.MarkSmartRetryChannelFailure(c, channel, retryParam.ModelName, false)
-		if !taskErr.LocalError && shouldRecordPerfFailure(&types.NewAPIError{StatusCode: taskErr.StatusCode}) {
+		if shouldRecordPerfFailure(&types.NewAPIError{StatusCode: taskErr.StatusCode}) {
 			recordRelayAttemptFailure(c, relayInfo)
 		}
 
-		if !taskErr.LocalError {
-			processChannelError(c,
-				*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey,
-					common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()),
-				types.NewOpenAIError(taskErr.Error, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode))
+		channelErr := types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey,
+			common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan())
+		apiErr := types.NewOpenAIError(taskErr.Error, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode)
+		if result != nil {
+			// A Sand error with a generation receipt also creates a consumption
+			// row. Write the final failure after it, including on early returns.
+			c.Set("task_submit_error_receipt", true)
+			receiptChannel, receiptError = channelErr, apiErr
+			break
 		}
+		processChannelError(c, *channelErr, apiErr)
 
-		if result != nil || relayInfo.LockedChannel != nil {
+		if relayInfo.LockedChannel != nil {
 			break
 		}
 		if !selectedChannelAllowsRetry(c) {
@@ -966,14 +1038,15 @@ func RelayTask(c *gin.Context) {
 	// An upstream error can still identify a real, billable task to poll.
 	if result != nil {
 		upstreamAccepted = true
-		if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
-			common.SysError("settle task billing error: " + settleErr.Error())
-		}
 		task := model.InitTask(result.Platform, relayInfo)
-		service.LogTaskConsumption(c, relayInfo, task.TaskID)
+		sand := task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID
+
 		task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
-		if task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID {
+		if sand {
 			task.PrivateData.SandArk = c.GetBool("sand_ark")
+		}
+		if task.PrivateData.TokenStack != nil {
+			task.PrivateData.SeedanceDraft = c.GetBool("tokenstack_video_draft")
 		}
 		// A failed YH attempt can leave its marker in the shared retry context.
 		// Only persist it when the final successful channel also uses YH.
@@ -1003,48 +1076,139 @@ func RelayTask(c *gin.Context) {
 		task.PrivateData.TokenId = relayInfo.TokenId
 		task.TokenId = relayInfo.TokenId
 		task.TokenName = c.GetString("token_name")
-		task.PrivateData.BillingContext = &model.TaskBillingContext{
-			DeferredCost:          service.DeferTaskCost(relayInfo),
-			ModelPrice:            relayInfo.PriceData.ModelPrice,
-			GroupRatio:            relayInfo.PriceData.GroupRatioInfo.GroupRatio,
-			GroupRatioSource:      relayInfo.PriceData.GroupRatioInfo.Source,
-			UserGroup:             relayInfo.UserGroup,
-			ModelRatio:            relayInfo.PriceData.ModelRatio,
-			CompletionRatio:       relayInfo.PriceData.CompletionRatio,
-			CacheRatio:            relayInfo.PriceData.CacheRatio,
-			CacheCreationRatio:    relayInfo.PriceData.CacheCreationRatio,
-			CacheCreation5mRatio:  relayInfo.PriceData.CacheCreation5mRatio,
-			CacheCreation1hRatio:  relayInfo.PriceData.CacheCreation1hRatio,
-			ImageRatio:            relayInfo.PriceData.ImageRatio,
-			AudioRatio:            relayInfo.PriceData.AudioRatio,
-			AudioCompletionRatio:  relayInfo.PriceData.AudioCompletionRatio,
-			OtherRatios:           relayInfo.PriceData.OtherRatios,
-			OriginModelName:       relayInfo.OriginModelName,
-			PerCallBilling:        common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
-			TieredBillingSnapshot: relayInfo.TieredBillingSnapshot,
-			BillingRequestInput:   relayInfo.BillingRequestInput,
-			AgentBillingSnapshot:  relayInfo.AgentBillingSnapshot,
-		}
+		task.PrivateData.BillingContext = configurableResourceTaskBillingContext(relayInfo)
 		task.Quota = result.Quota
 		task.Data = result.TaskData
+		if relayInfo.ChannelSetting.Protocol != nil && relayInfo.ChannelSetting.Protocol.ProfileID == "kling-video" {
+			setKlingTaskMetadata(c, task, result.TaskData)
+		}
 		task.Action = relayInfo.Action
-		if insertErr := task.Insert(); insertErr != nil {
-			common.SysError(fmt.Sprintf("insert task error: public_id=%s upstream_id=%s: %v", task.TaskID, result.UpstreamTaskID, insertErr))
-			if nativeResponse || taskErr != nil {
-				taskErr = service.TaskErrorWrapperLocal(fmt.Errorf("upstream task %s accepted but local persistence failed; do not resubmit", result.UpstreamTaskID), "task_persistence_failed", http.StatusInternalServerError)
+		if inline := relayInfo.InlineVideoResult; inline != nil && (inline.Status == model.TaskStatusSuccess || inline.Status == model.TaskStatusFailure) {
+			task.Status, task.Progress, task.FinishTime = model.TaskStatus(inline.Status), "100%", common.GetTimestamp()
+			service.StageInlineVideoResult(c, task, inline)
+		}
+		existing, insertErr := service.PersistTaskSubmission(c, relayInfo, task)
+		ambiguousReceipt := errors.Is(insertErr, model.ErrAmbiguousVideoTask)
+		if (existing != nil && insertErr == nil) || ambiguousReceipt {
+			// This request has its own reservation. Release it before replying.
+			if relayInfo.Billing != nil {
+				releaseErr := service.SetTaskDispatch(relayInfo, false)
+				if releaseErr == nil {
+					releaseErr = relayInfo.Billing.RefundNow(c)
+				}
+				if err := releaseErr; err != nil {
+					common.SysError("release duplicate Sand task reservation: " + err.Error())
+					taskErr = service.TaskErrorWrapperLocal(errors.New("could not release duplicate reservation"), "task_billing_failed", http.StatusInternalServerError)
+					respondTaskError(c, taskErr)
+					return
+				}
 			}
+			if ambiguousReceipt || existing.UserId != task.UserId || !existing.AllowsVideoToken(task.TokenId) {
+				taskErr = service.TaskErrorWrapperLocal(errors.New("generation receipt already assigned"), "generation_conflict", http.StatusConflict)
+				respondTaskError(c, taskErr)
+				return
+			}
+			task = existing
+			if nativeResponse && taskErr == nil {
+				responseID := task.TaskID
+				if c.Request.URL.Path == relaycommon.SandGenerationsPath && strings.HasPrefix(responseID, "task_") {
+					responseID = task.GetUpstreamTaskID()
+				}
+				body := pending.([]byte)
+				body, _ = sjson.SetBytes(body, "id", responseID)
+				if gjson.GetBytes(body, "task_id").Exists() {
+					body, _ = sjson.SetBytes(body, "task_id", responseID)
+				}
+				c.Set(configurable.NativeTaskSubmitResponseKey, body)
+			}
+		}
+		if insertErr != nil {
+			logger.LogError(c, fmt.Sprintf("insert task %s: %v", task.TaskID, insertErr))
+			service.RecordTaskSubmissionIssue(c, relayInfo, model.TaskPersistenceFailed, result.UpstreamTaskID)
+			message := "upstream task accepted but local persistence failed; do not resubmit; contact the administrator with the request ID"
+			if sand && taskErr != nil {
+				// Sand already disclosed this numeric generation_id in its native error envelope.
+				message = fmt.Sprintf("upstream task %s accepted but local persistence failed; do not resubmit", result.UpstreamTaskID)
+			}
+			taskErr = service.TaskErrorWrapperLocal(errors.New(message), model.TaskPersistenceFailed, http.StatusInternalServerError)
+		} else if sand && taskErr != nil {
+			// An error can acknowledge a generation. Publish its lookup address
+			// only after persistence and the duplicate receipt ownership check.
+			path, id := "/v1/videos", task.TaskID
+			switch c.Request.URL.Path {
+			case relaycommon.SandGenerationsPath, relaycommon.SandArkTasksPath:
+				path, id = c.Request.URL.Path, result.UpstreamTaskID
+			default:
+				taskErr.Data = gin.H{"task_id": id}
+			}
+			c.Header("Location", path+"/"+url.PathEscape(id))
+		} else if taskErr == nil && task.Platform != constant.TaskPlatformSuno && (task.AwaitingBilling() || task.Status == model.TaskStatusFailure) {
+			writeLocalVideoReceipt(c, task)
 		} else if pending, ok := c.Get(configurable.NativeTaskSubmitResponseKey); ok && taskErr == nil {
 			status := http.StatusOK
 			if task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID && c.Request.URL.Path == relaycommon.SandGenerationsPath {
 				status = http.StatusAccepted
-				c.Header("Location", relaycommon.SandGenerationsPath+"/"+task.TaskID)
+				c.Header("Location", relaycommon.SandGenerationsPath+"/"+gjson.GetBytes(pending.([]byte), "id").String())
 			}
 			c.Data(status, "application/json", pending.([]byte))
+		} else if taskErr == nil {
+			result.PublishResponse(c)
 		}
 	}
 
 	if taskErr != nil {
+		if !upstreamAccepted && !c.GetBool(relay.TaskSubmitAcceptedKey) && relayInfo.Billing != nil {
+			if err := relayInfo.Billing.RefundNow(c); err != nil {
+				logger.LogError(c, fmt.Sprintf("task refund pending request=%s user=%d token=%d channel=%d reserved=%d: %v", relayInfo.RequestId, relayInfo.UserId, relayInfo.TokenId, relayInfo.ChannelId, relayInfo.Billing.GetPreConsumedQuota(), err))
+				taskErr = service.TaskErrorWrapperLocal(errors.New("could not release rejected task reservation"), "task_billing_failed", http.StatusInternalServerError)
+			}
+		}
+		service.MarkRetryRouteFinal(c, false, "failed")
 		respondTaskError(c, taskErr)
+	} else if result != nil {
+		service.MarkRetryRouteFinal(c, true, "success")
+	}
+}
+
+// Render the client's creation receipt from the local billing state. An
+// upstream acknowledgement can already contain a video awaiting payment.
+func writeLocalVideoReceipt(c *gin.Context, task *model.Task) {
+	if task.AwaitingBilling() {
+		c.Header("Retry-After", fmt.Sprint(model.VideoSettlementRetrySeconds))
+	}
+	switch c.Request.URL.Path {
+	case relaycommon.SandGenerationsPath, relaycommon.SandArkTasksPath, "/api/v3/contents/generations/tasks":
+		id := task.GetUpstreamTaskID()
+		if body, ok := c.Get(configurable.NativeTaskSubmitResponseKey); ok {
+			if renderedID := gjson.GetBytes(body.([]byte), "id"); renderedID.Type == gjson.String && renderedID.Str != "" {
+				id = renderedID.Str
+			}
+		}
+		status := http.StatusOK
+		if c.Request.URL.Path == relaycommon.SandGenerationsPath {
+			status = http.StatusAccepted
+			c.Header("Location", relaycommon.SandGenerationsPath+"/"+id)
+		}
+		c.JSON(status, gin.H{"id": id})
+	case "/api/v1/services/aigc/video-generation/video-synthesis":
+		status := "PENDING"
+		if task.Status == model.TaskStatusFailure {
+			status = "FAILED"
+		}
+		c.JSON(http.StatusOK, gin.H{"request_id": gjson.GetBytes(task.Data, "request_id").Str, "output": gin.H{"task_id": task.TaskID, "task_status": status}})
+	default:
+		if c.GetString(relaycommon.MagiNativeModeKey) != "" {
+			body, _ := configurable.MagiTaskResponse(task)
+			c.Data(http.StatusOK, "application/json", body)
+			return
+		}
+		if task.Status == model.TaskStatusFailure {
+			c.JSON(http.StatusOK, task.ToOpenAIVideo())
+			return
+		}
+		video := dto.NewOpenAIVideo()
+		video.ID, video.TaskID, video.Model, video.CreatedAt = task.TaskID, task.TaskID, task.Properties.OriginModelName, task.CreatedAt
+		c.JSON(http.StatusOK, video)
 	}
 }
 
@@ -1055,7 +1219,11 @@ func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 		return
 	}
 	if taskErr.StatusCode == http.StatusTooManyRequests {
-		taskErr.Message = "当前分组上游负载已饱和，请稍后再试"
+		if c.GetBool("task_submit_error_receipt") {
+			taskErr.Message = "上游已返回任务编号，请查询该任务的进度"
+		} else {
+			taskErr.Message = "当前分组上游负载已饱和，请稍后再试"
+		}
 	}
 	c.JSON(taskErr.StatusCode, taskErr)
 }

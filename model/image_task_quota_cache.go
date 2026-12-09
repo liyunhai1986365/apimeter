@@ -178,7 +178,13 @@ func (m *imageQuotaCacheMutation) reserve(ctx context.Context, delta int, unlimi
 	}
 	task := "0"
 	if m.receipt != nil {
-		task = fmt.Sprintf("%d:%d", m.receipt.taskID, m.receipt.baseVersion)
+		if m.receipt.subscriptionReceiptID > 0 {
+			task = fmt.Sprintf("subscription:%d", m.receipt.subscriptionReceiptID)
+		} else if m.receipt.refundID > 0 {
+			task = fmt.Sprintf("refund:%d", m.receipt.refundID)
+		} else {
+			task = fmt.Sprintf("%d:%d", m.receipt.taskID, m.receipt.baseVersion)
+		}
 	}
 	result, err := common.RDB.Eval(ctx, imageQuotaCacheReserveScript, m.keys(),
 		m.owner, m.id, m.kind, delta, allowDebt, common.GetTimestamp(), userCacheSchemaVersion, task).Int()
@@ -237,6 +243,34 @@ func (m *imageQuotaCacheMutation) finish(committed bool) bool {
 	return false
 }
 
+// The caller holds the still-pending SQL receipt. Any earlier settlement
+// worker for that receipt has rolled back, even if its Redis lease is live.
+func rollbackWalletUsageHolds(ctx context.Context, key, kind string, issueID int64) error {
+	const script = `
+if redis.call('HEXISTS', KEYS[1], 'ImageQuotaPending') == 0 then return {} end
+local owners = {}
+for _, field in ipairs(redis.call('HKEYS', KEYS[1])) do
+  if string.sub(field, 1, 13) == '__image_task:' and redis.call('HGET', KEYS[1], field) == ARGV[1] then
+    table.insert(owners, string.sub(field, 14))
+  end
+end
+return owners`
+	owners, err := common.RDB.Eval(ctx, script, []string{key}, "refund:"+strconv.FormatInt(issueID, 10)).StringSlice()
+	if err != nil {
+		return err
+	}
+	for _, owner := range owners {
+		if strings.HasPrefix(owner, "reserve:") {
+			continue
+		}
+		previous := imageQuotaCacheMutation{cacheKey: key, kind: kind, owner: owner}
+		if !previous.finish(false) {
+			return errors.New("failed to release previous wallet settlement cache hold")
+		}
+	}
+	return nil
+}
+
 const expiredImageQuotaHoldsScript = `
 if redis.call('HEXISTS', KEYS[1], 'ImageQuotaPending') == 0 then return {} end
 local clock = redis.call('TIME')
@@ -268,10 +302,19 @@ func recoverImageQuota(key, kind string) {
 		taskID, version, ok := strings.Cut(entries[i+1], ":")
 		id, idErr := strconv.ParseInt(taskID, 10, 64)
 		base, verErr := strconv.ParseInt(version, 10, 64)
-		if !ok || idErr != nil || verErr != nil || id <= 0 {
+		if !ok || verErr != nil {
 			continue
 		}
-		r := imageQuotaReceipt{owner: owner, taskID: id, baseVersion: base}
+		r := imageQuotaReceipt{owner: owner}
+		if taskID == "subscription" && base > 0 {
+			r.subscriptionReceiptID = base
+		} else if taskID == "refund" && base > 0 {
+			r.refundID = base
+		} else if idErr == nil && id > 0 {
+			r.taskID, r.baseVersion = id, base
+		} else {
+			continue
+		}
 		committed, known := r.outcome(ctx)
 		if !known {
 			continue
@@ -286,6 +329,40 @@ func recoverImageQuota(key, kind string) {
 // the observation. If a later writer erased the receipt, never infer a refund.
 func (r *imageQuotaReceipt) outcome(ctx context.Context) (committed, known bool) {
 	_ = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if r.subscriptionReceiptID > 0 {
+			owner, requestID, ok := strings.Cut(r.owner, ":")
+			if !ok {
+				return errors.New("invalid subscription quota receipt")
+			}
+			var record SubscriptionPreConsumeRecord
+			row := lockForUpdate(tx).Select("id", "status").Where("id = ? AND request_id = ?", r.subscriptionReceiptID, requestID).Limit(1).Find(&record)
+			if row.Error == nil {
+				committed, known = row.RowsAffected == 1, true
+				if strings.HasPrefix(owner, subscriptionSettledPrefix) {
+					committed = committed && record.Status == owner
+				}
+			}
+			return row.Error
+		}
+		if r.refundID > 0 {
+			var row SystemTask
+			if err := submissionRows(lockForUpdate(tx)).Where("id = ?", r.refundID).Take(&row).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) && strings.HasPrefix(r.owner, "reserve:") {
+					known = true
+				}
+				return err
+			}
+			issue, err := ReadTaskSubmissionRow(tx, &row)
+			if err != nil {
+				return err
+			}
+			if strings.HasPrefix(r.owner, "reserve:") {
+				committed, known = strings.Contains(issue.ReservationOwners, "|"+r.owner+"|"), true
+				return nil
+			}
+			committed, known = (issue.Status == TaskRefunded || issue.Status == TaskChargeSettled) && issue.CacheOwner == r.owner, true
+			return nil
+		}
 		var task Task
 		if err := lockForUpdate(tx).Select("private_data", "image_base64_version").First(&task, r.taskID).Error; err != nil {
 			return err

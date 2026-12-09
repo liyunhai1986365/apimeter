@@ -36,12 +36,14 @@ export function Playground() {
     config,
     parameterEnabled,
     messages,
+    requestUserId,
     updateMessages,
     updateConfig,
     updateParameterEnabled,
   } = usePlaygroundState()
 
   const { sendChat, stopGeneration, isGenerating } = useChatHandler({
+    requestUserId,
     config,
     parameterEnabled,
     onMessageUpdate: updateMessages,
@@ -96,11 +98,7 @@ export function Playground() {
     const userMessage = createUserMessage(text)
     const assistantMessage = createLoadingAssistantMessage()
 
-    const newMessages = [...messages, userMessage, assistantMessage]
-    updateMessages(newMessages)
-
-    // Send chat request
-    sendChat(newMessages)
+    return sendChat([...messages, userMessage, assistantMessage])
   }
 
   const handleCopyMessage = (message: MessageType) => {
@@ -119,7 +117,6 @@ export function Playground() {
     const loadingMessage = createLoadingAssistantMessage()
     const newMessages = [...messagesUpToHere, loadingMessage]
 
-    updateMessages(newMessages)
     sendChat(newMessages)
   }
 
@@ -144,24 +141,23 @@ export function Playground() {
           : m
       )
 
-      setEditingMessageKey(null)
-
       if (!submit || updated[index].from !== 'user') {
+        if (!requestUserId()) return
         updateMessages(updated)
-        return
+      } else {
+        const toSubmit = [
+          ...updated.slice(0, index + 1),
+          createLoadingAssistantMessage(),
+        ]
+        if (!sendChat(toSubmit)) return
       }
-
-      const toSubmit = [
-        ...updated.slice(0, index + 1),
-        createLoadingAssistantMessage(),
-      ]
-      updateMessages(toSubmit)
-      sendChat(toSubmit)
+      setEditingMessageKey(null)
     },
-    [editingMessageKey, messages, updateMessages, sendChat]
+    [editingMessageKey, messages, requestUserId, updateMessages, sendChat]
   )
 
   const handleDeleteMessage = (message: MessageType) => {
+    if (!requestUserId()) return
     const newMessages = messages.filter((m) => m.key !== message.key)
     updateMessages(newMessages)
   }

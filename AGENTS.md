@@ -90,6 +90,7 @@ All database code MUST be fully compatible with all three databases simultaneous
 - Database-specific column types without fallback — use `TEXT` instead of `JSONB` for JSON storage
 
 **Migrations:**
+- Reuse existing columns when they can represent the data correctly. Add a database column only when necessary.
 - Ensure all migrations work on all three databases.
 - For SQLite, use `ALTER TABLE ... ADD COLUMN` instead of `ALTER COLUMN` (see `model/main.go` for patterns).
 

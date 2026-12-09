@@ -245,6 +245,7 @@ func insertImageAsyncTask(info *relaycommon.RelayInfo, upstreamTaskID string, re
 	task.PrivateData.AsyncImage = true
 	task.PrivateData.BillingSource = info.BillingSource
 	task.PrivateData.SubscriptionId = info.SubscriptionId
+	task.PrivateData.SubscriptionHold = service.ImageSubscriptionHold(info)
 	task.PrivateData.TokenId = info.TokenId
 	task.TokenId = info.TokenId
 	if info.TokenId > 0 {
@@ -294,6 +295,7 @@ func insertLocalImageAsyncTask(info *relaycommon.RelayInfo, requestBody []byte) 
 	task.PrivateData.AsyncImage = true
 	task.PrivateData.BillingSource = info.BillingSource
 	task.PrivateData.SubscriptionId = info.SubscriptionId
+	task.PrivateData.SubscriptionHold = service.ImageSubscriptionHold(info)
 	task.PrivateData.TokenId = info.TokenId
 	task.TokenId = info.TokenId
 	if info.TokenId > 0 {
@@ -518,6 +520,12 @@ func finishLocalImageAsyncTask(c *gin.Context, info *relaycommon.RelayInfo, task
 			"message": task.FailReason,
 			"code":    string(apiErr.GetErrorCode()),
 		})
+		if handled, err := service.RefundLocalImageSubscription(info, task, snapshot.Status); handled {
+			if err != nil {
+				common.SysError(fmt.Sprintf("refund subscription image %s: %v", task.TaskID, err))
+			}
+			return
+		}
 		if won, err := task.UpdateWithStatus(snapshot.Status); err == nil && won {
 			if info != nil && info.Billing != nil {
 				info.Billing.RefundImageTask(c, task.Quota)
@@ -1384,16 +1392,21 @@ func fetchImageTaskFromUpstream(task *model.Task) ([]byte, int, error) {
 	if baseURL == "" && channelModel.Type >= 0 && channelModel.Type < len(constant.ChannelBaseURLs) {
 		baseURL = constant.GetChannelBaseURL(channelModel.Type)
 	}
+	baseURL = task.VideoBaseURL(baseURL)
 	if strings.TrimSpace(baseURL) == "" {
 		return nil, 0, fmt.Errorf("channel base url is empty")
 	}
 
+	key, err := task.SubmissionKey(channelModel)
+	if err != nil {
+		return nil, 0, err
+	}
 	profile := configurableImageProfileFromChannel(channelModel)
 	var req *http.Request
 	if profile != nil {
-		req, err = buildConfigurableImageTaskFetchRequest(baseURL, channelModel.Key, task.GetUpstreamTaskID(), profile)
+		req, err = buildConfigurableImageTaskFetchRequest(baseURL, key, task.GetUpstreamTaskID(), profile)
 	} else {
-		req, err = buildImageTaskFetchRequest(baseURL, channelModel.Key, task.GetUpstreamTaskID())
+		req, err = buildImageTaskFetchRequest(baseURL, key, task.GetUpstreamTaskID())
 	}
 	if err != nil {
 		return nil, 0, err
@@ -1429,6 +1442,9 @@ func FetchConfigurableImageTaskForPolling(ch *model.Channel, task *model.Task, u
 	baseURL := ch.GetBaseURL()
 	if strings.TrimSpace(baseURL) == "" && ch.Type >= 0 && ch.Type < len(constant.ChannelBaseURLs) {
 		baseURL = constant.GetChannelBaseURL(ch.Type)
+	}
+	if task != nil {
+		baseURL = task.VideoBaseURL(baseURL)
 	}
 	if strings.TrimSpace(baseURL) == "" {
 		return nil, 0, true, fmt.Errorf("channel base url is empty")

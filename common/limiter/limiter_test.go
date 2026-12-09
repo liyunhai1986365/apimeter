@@ -3,9 +3,11 @@ package limiter
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,6 +37,31 @@ func useLimiterMiniRedis(t *testing.T) (*miniredis.Miniredis, *redis.Client) {
 	return redisServer, redisClient
 }
 
+func TestAllowRecoversAfterInitialScriptLoadFailure(t *testing.T) {
+	ctx := context.Background()
+	store, client := useLimiterMiniRedis(t)
+	store.SetError("ERR startup load failed")
+	limiter := New(ctx, client)
+	store.SetError("")
+	var byHash, bySource atomic.Int32
+	store.Server().SetPreHook(func(_ *server.Peer, cmd string, _ ...string) bool {
+		switch cmd {
+		case "EVALSHA":
+			byHash.Add(1)
+		case "EVAL":
+			bySource.Add(1)
+		}
+		return false
+	})
+	for range 3 {
+		ok, err := limiter.Allow(ctx, "rateLimit:startup")
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	require.EqualValues(t, 3, byHash.Load())
+	require.EqualValues(t, 1, bySource.Load())
+}
+
 func TestAllowFallsBackToEvalAfterScriptFlush(t *testing.T) {
 	ctx := context.Background()
 	_, redisClient := useLimiterMiniRedis(t)
@@ -51,14 +78,14 @@ func TestAllowFallsBackToEvalAfterScriptFlush(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, allowed)
 
-	exists, err := redisClient.ScriptExists(ctx, redisLimiter.limitScriptSHA).Result()
+	exists, err := rateLimit.Exists(ctx, redisClient).Result()
 	require.NoError(t, err)
 	require.Len(t, exists, 1)
 	assert.True(t, exists[0])
 
 	require.NoError(t, redisClient.ScriptFlush(ctx).Err())
 
-	exists, err = redisClient.ScriptExists(ctx, redisLimiter.limitScriptSHA).Result()
+	exists, err = rateLimit.Exists(ctx, redisClient).Result()
 	require.NoError(t, err)
 	require.Len(t, exists, 1)
 	assert.False(t, exists[0])
@@ -73,7 +100,7 @@ func TestAllowFallsBackToEvalAfterScriptFlush(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, allowed)
 
-	exists, err = redisClient.ScriptExists(ctx, redisLimiter.limitScriptSHA).Result()
+	exists, err = rateLimit.Exists(ctx, redisClient).Result()
 	require.NoError(t, err)
 	require.Len(t, exists, 1)
 	assert.True(t, exists[0])

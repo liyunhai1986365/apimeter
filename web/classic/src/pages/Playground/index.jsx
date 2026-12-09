@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useContext, useEffect, useCallback, useRef } from 'react';
+import React, { useContext, useEffect, useCallback, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Layout, Toast, Modal } from '@douyinfe/semi-ui';
@@ -57,6 +57,11 @@ import {
   OptimizedMessageContent,
   OptimizedMessageActions,
 } from '../../components/playground/OptimizedComponents';
+import {
+  createPlaygroundStorage,
+  currentPlaygroundOwner,
+  playgroundOwner,
+} from '../../components/playground/configStorage';
 import ChatArea from '../../components/playground/ChatArea';
 import FloatingButtons from '../../components/playground/FloatingButtons';
 import { PlaygroundProvider } from '../../contexts/PlaygroundContext';
@@ -78,13 +83,35 @@ const generateAvatarDataUrl = (username) => {
 };
 
 const Playground = () => {
-  const { t } = useTranslation();
   const [userState] = useContext(UserContext);
+  const owner = playgroundOwner(userState.user);
+  useEffect(() => {
+    const onStorageChange = (event) => {
+      if (
+        event.storageArea === window.localStorage &&
+        (event.key === 'user' || event.key === null) &&
+        owner !== currentPlaygroundOwner()
+      )
+        window.location.reload();
+    };
+    window.addEventListener('storage', onStorageChange);
+    return () => window.removeEventListener('storage', onStorageChange);
+  }, [owner]);
+  return owner ? <PlaygroundSession key={owner} userState={userState} /> : null;
+};
+
+const PlaygroundSession = ({ userState }) => {
+  const { t } = useTranslation();
+  const [storage] = useState(() => createPlaygroundStorage(userState.user));
+  useEffect(() => {
+    storage.setMounted(true);
+    return () => storage.setMounted(false);
+  }, [storage]);
   const isMobile = useIsMobile();
   const styleState = { isMobile };
   const [searchParams] = useSearchParams();
 
-  const state = usePlaygroundState();
+  const state = usePlaygroundState(storage);
   const {
     inputs,
     parameterEnabled,
@@ -122,6 +149,7 @@ const Playground = () => {
 
   // API 请求相关
   const { sendRequest, onStopGenerator } = useApiRequest(
+    storage,
     setMessage,
     setDebugData,
     setActiveDebugTab,
@@ -474,6 +502,7 @@ const Playground = () => {
               width={isMobile ? '100%' : 320}
             >
               <OptimizedSettingsPanel
+                storage={storage}
                 inputs={inputs}
                 parameterEnabled={parameterEnabled}
                 models={models}

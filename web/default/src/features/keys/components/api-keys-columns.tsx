@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useViewerQueryKey } from '@/lib/viewer-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { Ban } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -25,6 +24,7 @@ import { getUserGroups } from '@/lib/api'
 import { formatTimestampToDate } from '@/lib/format'
 import { USER_FACING_GROUP_TERMS } from '@/lib/user-facing-group-terms'
 import { cn } from '@/lib/utils'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   Tooltip,

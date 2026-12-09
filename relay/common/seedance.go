@@ -1,6 +1,7 @@
 package common
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -9,13 +10,54 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
 )
+
+const TokenStackProfileID = "seedance-tokenstack"
+
+// TokenStackVideoOptions records the parameters that determine the retail
+// pricing tier, including values inherited when promoting a successful draft.
+type TokenStackVideoOptions struct {
+	Duration      int    `json:"duration"`
+	Resolution    string `json:"resolution"`
+	HasVideoInput bool   `json:"has_video_input"`
+}
+
+func TokenStackMaxDuration(model string) int {
+	if strings.Contains(model, "2-5") || strings.Contains(model, "2.5") {
+		return 30
+	}
+	return 15
+}
+
+// TokenStack estimates output tokens at 24 fps. The terminal total also
+// includes any reference video, whose length is unknown at submission.
+func (o TokenStackVideoOptions) EstimatedOutputTokens(model string) int {
+	seconds := o.Duration
+	if seconds == -1 {
+		seconds = TokenStackMaxDuration(model)
+	}
+	pixels := 1280 * 720
+	switch o.Resolution {
+	case "480p":
+		pixels = 864 * 496
+		if TokenStackMaxDuration(model) == 30 {
+			pixels = 854 * 480
+		}
+	case "1080p":
+		pixels = 1920 * 1080
+	case "4k":
+		pixels = 3840 * 2160
+	}
+	return int(int64(pixels) * int64(24*seconds+1) / 1024)
+}
 
 // IsSeedanceVideoProfile identifies the built-in Seedance protocol templates.
 func IsSeedanceVideoProfile(id string) bool {
 	switch id {
-	case "doubao-seedance-2", "doubao-seedance-2-api-assets", "seedance2-modelsell",
+	case TokenStackProfileID, "doubao-seedance-2", "doubao-seedance-2-api-assets", "seedance2-modelsell",
 		"seedance2-ark-task-assets", "seedance-tgxmaas", "seedance-yh", "seedance2-service-inference", "doubao-seedance-max-service-inference":
 		return true
 	}
@@ -104,7 +146,50 @@ func (req TaskSubmitReq) RequestedDuration() int {
 			return seconds
 		}
 	}
-	return req.Duration
+	return lo.FromPtr(req.Duration)
+}
+
+// NormalizeSeedanceDuration keeps the value used for forwarding and pricing
+// consistent on the generic video endpoint. Metadata numbers can exceed the
+// precision of the decoded map, so read their JSON spelling when selected.
+func NormalizeSeedanceDuration(c *gin.Context, req *TaskSubmitReq) error {
+	selected := req.Duration
+	if req.Seconds != "" {
+		seconds, err := ParseTaskDuration(req.Seconds)
+		if err != nil {
+			return err
+		}
+		selected = &seconds
+		req.Seconds = strconv.Itoa(seconds)
+	} else if selected == nil && req.Metadata["duration"] != nil {
+		var body struct {
+			Metadata json.RawMessage `json:"metadata"`
+		}
+		if err := common.UnmarshalBodyReusable(c, &body); err != nil {
+			return err
+		}
+		var fields struct {
+			Duration json.RawMessage `json:"duration"`
+		}
+		if err := common.UnmarshalJsonStr(common.JsonRawMessageToString(body.Metadata), &fields); err != nil {
+			return err
+		}
+		seconds, err := ParseTaskDuration(common.JsonRawMessageToString(fields.Duration))
+		if err != nil {
+			return err
+		}
+		selected = &seconds
+		req.Duration = selected
+	}
+	if selected != nil {
+		if *selected == 0 {
+			return fmt.Errorf("duration must be a non-zero integer")
+		}
+		if req.Metadata["duration"] != nil {
+			req.Metadata["duration"] = *selected
+		}
+	}
+	return nil
 }
 
 // ValidateTaskDurationBoundsForRelay also identifies a Seedance channel when
@@ -139,7 +224,7 @@ func validateSeedanceOmniReferenceTask(req TaskSubmitReq) *dto.TaskError {
 	}
 	if req.Seconds != "" {
 		seconds, err := strconv.Atoi(req.Seconds)
-		if err != nil || (req.Duration != 0 && req.Duration != seconds) {
+		if err != nil || (req.Duration != nil && *req.Duration != seconds) {
 			return invalid("seconds and duration must specify the same integer duration")
 		}
 	}

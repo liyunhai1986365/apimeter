@@ -26,6 +26,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
 )
 
 type ModelRequest struct {
@@ -141,10 +142,11 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 			// check token model mapping
 			modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
 			if modelLimitEnable {
-				if videoTaskFetch {
+				if videoTaskFetch || (c.Param("video_id") != "" && strings.HasSuffix(c.Request.URL.Path, "/remix")) {
 					task, _, lookupErr := service.LookupVideoTask(c)
 					if lookupErr != nil {
-						c.AbortWithStatusJSON(http.StatusInternalServerError, service.TaskErrorWrapper(lookupErr, "get_task_failed", http.StatusInternalServerError))
+						failure := service.VideoTaskLookupError(lookupErr)
+						c.AbortWithStatusJSON(failure.StatusCode, failure)
 						return
 					}
 					if denied := service.CheckVideoTaskAccess(c, task); denied != nil {
@@ -189,7 +191,6 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 					}
 					channel = ownedChannel
 					selectGroup = channelGroup
-					common.SetContextKey(c, constant.ContextKeyTokenBillingSource, service.BillingSourceUserOwnedProvider)
 				}
 				// check path is /pg/chat/completions
 				if strings.HasPrefix(c.Request.URL.Path, "/pg/chat/completions") {
@@ -199,21 +200,31 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 						abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidPlayground, map[string]any{"Error": err.Error()}))
 						return
 					}
-					if playgroundRequest.Group != "" {
-						checkUsingGroup := usingGroup
-						checkRequestedGroup := playgroundRequest.Group
-						if agentGroup, ok := agentservice.ResolveGroupFromRequest(c, playgroundRequest.Group); ok {
-							checkRequestedGroup = agentGroup.SystemGroupName
-							if !agentservice.UserCanSeeGroup(agentCtx, usingGroup, agentGroup.GroupName) {
-								abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
-								return
-							}
-						}
-						if !service.GroupInUserUsableGroups(checkUsingGroup, checkRequestedGroup) && playgroundRequest.Group != usingGroup {
+					requestedGroup := playgroundRequest.Group
+					if agentCtx != nil {
+						memberGroup, err := agentservice.GetUserGroup(agentCtx, c.GetInt("id"), common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+						if errors.Is(err, gorm.ErrRecordNotFound) {
 							abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
 							return
 						}
-						usingGroup = playgroundRequest.Group
+						if err != nil {
+							abortWithOpenAiMessage(c, http.StatusInternalServerError, i18n.T(c, i18n.MsgDatabaseError))
+							return
+						}
+						common.SetContextKey(c, constant.ContextKeyUserGroup, memberGroup)
+						if requestedGroup == "" {
+							requestedGroup = service.AutoGroupName
+						}
+						if err := service.ValidateExplicitTokenGroupForUserWithAgent(requestedGroup, memberGroup, c.GetInt("id"), agentCtx); err != nil {
+							abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
+							return
+						}
+					} else if requestedGroup != "" && requestedGroup != usingGroup && !service.GroupInUserUsableGroups(usingGroup, requestedGroup) {
+						abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
+						return
+					}
+					if requestedGroup != "" {
+						usingGroup = requestedGroup
 						common.SetContextKey(c, constant.ContextKeyUsingGroup, usingGroup)
 						channelGroup = usingGroup
 						if model.IsUserOwnedProviderGroup(channelGroup) {
@@ -224,7 +235,6 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 							}
 							channel = ownedChannel
 							selectGroup = channelGroup
-							common.SetContextKey(c, constant.ContextKeyTokenBillingSource, service.BillingSourceUserOwnedProvider)
 						}
 					}
 				}
@@ -233,16 +243,13 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 					if preferredChannelID, found := service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup); found {
 						preferred, err := model.CacheGetChannel(preferredChannelID)
 						if err == nil && preferred != nil {
-							affinityGroup := channelGroup
-							if usingGroup == "auto" {
-								groups := policyGroups
-								if len(groups) == 0 {
-									groups = service.GetUserAutoGroup(common.GetContextKeyString(c, constant.ContextKeyUserGroup))
-								}
-								affinityGroup = ""
-								if len(groups) > 0 {
-									affinityGroup = groups[0]
-								}
+							groups := policyGroups
+							if len(groups) == 0 {
+								groups = service.ResourceRoutingGroups(c)
+							}
+							affinityGroup := ""
+							if len(groups) > 0 {
+								affinityGroup = groups[0]
 							}
 							param := &service.RetryParam{Ctx: c, ModelName: modelRequest.Model, TokenGroup: usingGroup}
 							if affinityGroup == "" || !service.ChannelMatchesAffinityProtocol(param, affinityGroup, preferred) {
@@ -254,8 +261,8 @@ func distribute(videoTaskFetch bool) func(c *gin.Context) {
 								}
 							} else if model.IsChannelEnabledForGroupModel(affinityGroup, modelRequest.Model, preferred.Id) {
 								channel, selectGroup = preferred, affinityGroup
-								if usingGroup == "auto" {
-									common.SetContextKey(c, constant.ContextKeyAutoGroup, affinityGroup)
+								if usingGroup == "auto" || agentCtx != nil || len(policyGroups) > 0 {
+									service.SetSelectedAutoGroup(c, affinityGroup)
 								}
 								service.MarkChannelAffinityUsed(c, affinityGroup, preferred.Id)
 							} else {
@@ -599,6 +606,7 @@ func setupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 			return types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 		}
 	}
+	service.SetChannelBillingSource(c, channel)
 	c.Set("relay_selected_channel", channel)
 	common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
 	common.SetContextKey(c, constant.ContextKeyChannelName, channel.Name)

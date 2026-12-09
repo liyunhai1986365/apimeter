@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -18,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/configurable"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -25,10 +28,24 @@ import (
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
 )
 
-func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channel, profile *configurable.Profile, resource *configurable.ResourceConfig) *types.NewAPIError {
+type configurableTaskReservation struct {
+	info         *relaycommon.RelayInfo
+	accepted     bool
+	syncAttempts int
+}
+
+// Keep the public resource response shape. Use a bounded diagnostic for logs
+// because errors from adapters or database drivers can contain request data.
+func resourceAttemptError(c *gin.Context, status int, code types.ErrorCode, diagnostic string, err error) {
+	service.RecordRelayErrorLog(c, nil, types.NewErrorWithStatusCode(errors.New(diagnostic), code, status))
+	c.JSON(status, gin.H{"error": err.Error()})
+}
+
+func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channel, profile *configurable.Profile, resource *configurable.ResourceConfig, reservation *configurableTaskReservation) *types.NewAPIError {
 	requestModel := configurableResourceRequestModel(c, resource)
 	if requestModel != "" {
 		common.SetContextKey(c, constant.ContextKeyOriginalModel, requestModel)
@@ -41,6 +58,7 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 		setupContext = middleware.SetupContextForSelectedChannelWithIndependentAuth
 	}
 	if apiErr := setupContext(c, channelModel, requestModel); apiErr != nil {
+		service.RecordRelayErrorLog(c, &types.ChannelError{ChannelId: channelModel.Id}, apiErr)
 		if resource.AssetLibrary {
 			assetInternalError(c, apiErr.StatusCode, "asset_service_unavailable", apiErr)
 			return nil
@@ -48,17 +66,15 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 		c.JSON(apiErr.StatusCode, gin.H{"error": apiErr.ToOpenAIError()})
 		return nil
 	}
-	billingInfo, apiErr := beginConfigurableResourceBilling(c, profile, resource, requestModel)
+	billingInfo, apiErr := beginConfigurableResourceBilling(c, profile, resource, requestModel, reservation)
 	if apiErr != nil {
+		service.RecordFinalLocalRelayError(c, types.NewErrorWithStatusCode(apiErr.Err, apiErr.GetErrorCode(), apiErr.StatusCode))
 		c.JSON(apiErr.StatusCode, gin.H{"error": apiErr.ToOpenAIError()})
 		return nil
 	}
-	billingSettled := false
-	defer func() {
-		if billingInfo != nil && !billingSettled && billingInfo.Billing != nil {
-			billingInfo.Billing.Refund(c)
-		}
-	}()
+	if !resource.AsyncTask.Enabled && billingInfo != nil && billingInfo.Billing != nil {
+		defer billingInfo.Billing.Refund(c)
+	}
 
 	attemptInfo := billingInfo
 	if attemptInfo == nil {
@@ -79,7 +95,7 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 			assetInternalError(c, http.StatusInternalServerError, "asset_service_unavailable", err)
 			return nil
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		resourceAttemptError(c, http.StatusInternalServerError, types.ErrorCodeGetChannelFailed, "invalid channel proxy configuration", err)
 		return nil
 	}
 	if client == nil {
@@ -101,7 +117,7 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 			assetInternalError(c, http.StatusBadGateway, "asset_prepare_failed", err)
 			return nil
 		}
-		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		resourceAttemptError(c, http.StatusBadGateway, types.ErrorCodeDoRequestFailed, "resource pre-request failed", err)
 		return nil
 	}
 	upstreamReq, err := buildConfigurableResourceRequestWithPreResults(c, channelModel, resource, preResults)
@@ -110,7 +126,7 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 			assetInternalError(c, http.StatusBadRequest, "asset_prepare_failed", err)
 			return nil
 		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		resourceAttemptError(c, http.StatusBadRequest, types.ErrorCodeConvertRequestFailed, "could not prepare resource request", err)
 		return nil
 	}
 	logger.LogInfo(c.Request.Context(), fmt.Sprintf(
@@ -120,31 +136,114 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 		channelModel.Id,
 		profile.ID,
 		resource.ID,
-		upstreamReq.URL.Redacted(),
+		upstreamReq.URL.Host,
 	))
+	async := resource.AsyncTask.Enabled
+	var dispatched *atomic.Bool
+	if async {
+		c.Set(common.UpstreamRequestIdKey, "")
+		upstreamReq, dispatched = channel.TraceTaskDispatch(upstreamReq)
+	}
+	submissionError := func(status int, code, receipt string) {
+		reservation.accepted = true
+		service.RecordTaskSubmissionIssue(c, billingInfo, code, receipt)
+		message := code + ": contact the administrator with the request ID before resubmitting"
+		apiErr := types.NewErrorWithStatusCode(errors.New(message), types.ErrorCode(code), status)
+		if code == model.TaskSubmissionUnconfirmed {
+			service.RecordRelayErrorLog(c, &types.ChannelError{ChannelId: channelModel.Id}, apiErr)
+		} else {
+			service.RecordFinalLocalRelayError(c, apiErr)
+		}
+		c.JSON(status, gin.H{"error": message})
+	}
+	if async {
+		if err := service.SetTaskDispatch(billingInfo, true); err != nil {
+			return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+		}
+		// Any exit after dispatch (including a panic) keeps ownership with the
+		// durable record until a definite rejection or a persisted task.
+		reservation.accepted = true
+	} else if billingInfo != nil && billingInfo.IsDurableTaskSubmission() && billingInfo.Billing != nil && billingInfo.Billing.GetPreConsumedQuota() > 0 {
+		stop, err := model.KeepResourceReservation(c.Request.Context(), billingInfo.RequestId)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+		}
+		defer stop()
+	}
+	rejected := func() *types.NewAPIError {
+		if async {
+			if err := service.SetTaskDispatch(billingInfo, false); err != nil {
+				return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+			}
+			reservation.accepted = false
+		}
+		return nil
+	}
+	var creation *model.ConfigurableResourceState
+	if value, ok := c.Get(assetAccessContextKey); ok {
+		access := value.(*assetAccessRequest)
+		if access.op.action == "create" && access.op.kind == "asset" {
+			requestID := c.GetString(common.RequestIdKey)
+			if requestID == "" {
+				requestID = common.NewRequestId()
+			}
+			owner := model.AssetBinding{ChannelID: channelModel.Id, UserID: common.GetContextKeyInt(c, constant.ContextKeyUserId), Backend: profile.ID, Scope: access.scope, Kind: access.op.kind, GroupID: access.groupID, Project: access.project}
+			ctx, cancel := context.WithTimeout(c.Request.Context(), model.AssetOperationTimeout)
+			creation, err = model.BeginAssetCreation(ctx, requestID, owner)
+			cancel()
+			if err != nil {
+				assetInternalError(c, http.StatusServiceUnavailable, "asset_prepare_failed", err)
+				return nil
+			}
+			access.creation = creation
+		}
+	}
 	resp, err := client.Do(upstreamReq)
 	if err != nil {
-		if billingInfo != nil {
-			service.ChargeViolationFeeIfNeeded(c, billingInfo, types.NewError(err, types.ErrorCodeDoRequestFailed))
+		if async && dispatched.Load() {
+			submissionError(http.StatusBadGateway, model.TaskSubmissionUnconfirmed, "")
+			return nil
 		}
-		apiErr := types.NewErrorWithStatusCode(err, types.ErrorCodeDoRequestFailed, http.StatusBadGateway)
+		if resetErr := rejected(); resetErr != nil {
+			return resetErr
+		}
+		apiErr := channel.NewUpstreamTransportError(c, upstreamReq, err, http.StatusBadGateway)
+		if billingInfo != nil {
+			service.ChargeViolationFeeIfNeeded(c, billingInfo, apiErr)
+		}
 		if upstreamReq.Method != http.MethodGet && upstreamReq.Method != http.MethodHead {
-			apiErr = types.NewErrorWithStatusCode(err, types.ErrorCodeDoRequestFailed, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			return types.NewError(apiErr, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 		return apiErr
 	}
 	defer resp.Body.Close()
+	accepted := async && resp.StatusCode >= 200 && resp.StatusCode < 300
+	service.CaptureUpstreamRequestID(c, resp.Header)
 	var responseReader io.Reader = resp.Body
+	var assetResponseBody []byte
 	if resource.AssetLibrary {
+		// List filtering can replace resp with a failed subsequent page.
+		defer func() {
+			if resp != nil {
+				recordAssetHTTPFailure(c, channelModel.Id, resp.StatusCode, resp.Header, assetResponseBody)
+			}
+		}()
 		responseReader = io.LimitReader(resp.Body, (16<<20)+1)
 	}
 	responseBody, err := io.ReadAll(responseReader)
 	if err != nil {
+		if accepted || (async && resp.StatusCode >= 500) {
+			submissionError(http.StatusBadGateway, model.TaskSubmissionUnconfirmed, "")
+			return nil
+		}
+		if resetErr := rejected(); resetErr != nil {
+			return resetErr
+		}
 		if resource.AssetLibrary {
 			assetInternalError(c, http.StatusBadGateway, "asset_response_failed", err)
 			return nil
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		resourceAttemptError(c, http.StatusInternalServerError, types.ErrorCodeReadResponseBodyFailed, "could not read resource response", err)
 		return nil
 	}
 	if resource.AssetLibrary && len(responseBody) > 16<<20 {
@@ -152,6 +251,7 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 		return nil
 	}
 	resp, responseBody, err = filterAssetListResponse(c, client, channelModel, resource, upstreamReq, resp, responseBody)
+	assetResponseBody = responseBody
 	if err != nil {
 		assetInternalError(c, http.StatusBadGateway, "asset_list_failed", err)
 		return nil
@@ -170,6 +270,19 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 		resource.ID,
 		resp.StatusCode,
 	))
+	if async && relaycommon.UnconfirmedTaskHTTPStatus(resp.StatusCode, responseBody) {
+		reservation.accepted = true
+		service.RecordTaskSubmissionIssue(c, billingInfo, model.TaskSubmissionUnconfirmed, "")
+		service.RecordRelayErrorLog(c, &types.ChannelError{ChannelId: channelModel.Id}, types.NewErrorWithStatusCode(errors.New("upstream task submission unconfirmed"), types.ErrorCodeBadResponseStatusCode, resp.StatusCode))
+		c.Data(resp.StatusCode, "application/json", responseBody)
+		return nil
+	}
+	if !accepted && async {
+		if resetErr := rejected(); resetErr != nil {
+			return resetErr
+		}
+	}
+
 	if !resource.AssetLibrary && service.IsRoutingStrategyTokenPolicy(c) && resp.StatusCode >= http.StatusBadRequest {
 		resp.Body = io.NopCloser(bytes.NewReader(responseBody))
 		apiErr := service.NormalizeViolationFeeError(service.RelayErrorHandler(c.Request.Context(), resp, false))
@@ -178,11 +291,42 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 		}
 		return apiErr
 	}
+	if !resource.AssetLibrary && resp.StatusCode >= http.StatusBadRequest {
+		service.RecordRelayErrorLog(c, &types.ChannelError{ChannelId: channelModel.Id}, types.NewErrorWithStatusCode(fmt.Errorf("upstream returned %d", resp.StatusCode), types.ErrorCodeBadResponseStatusCode, resp.StatusCode))
+	}
+
+	if creation != nil && (resp.StatusCode >= 400 && resp.StatusCode < 500 || resp.StatusCode < 300 && assetResponseBusinessError(gjson.ParseBytes(responseBody))) {
+		ctx, cancel := context.WithTimeout(context.Background(), model.AssetOperationTimeout)
+		if err := model.DiscardAssetCreation(ctx, creation.Id); err != nil {
+			common.SysError("discard rejected asset creation: " + err.Error())
+		}
+		cancel()
+	}
+	code := gjson.GetBytes(responseBody, "code")
+	if profile.ID == "kling-video" && !async && resource.Billing.Enabled && resp.StatusCode >= 200 && resp.StatusCode < 300 &&
+		(!gjson.ValidBytes(responseBody) || code.Type != gjson.Number && code.Type != gjson.String) {
+		c.Set("resource_business_failed", true)
+		apiErr := types.NewErrorWithStatusCode(errors.New("Kling returned an invalid resource response"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
+		service.RecordRelayErrorLog(c, &types.ChannelError{ChannelId: channelModel.Id}, apiErr)
+		c.JSON(apiErr.StatusCode, gin.H{"error": apiErr.ToOpenAIError()})
+		return nil
+	}
+	if profile.ID == "kling-video" && !async && resp.StatusCode < 300 && (code.Type == gjson.Number && code.Num != 0 || code.Type == gjson.String && code.Str != "0") {
+		c.Set("resource_business_failed", true)
+		service.RecordRelayErrorLog(c, &types.ChannelError{ChannelId: channelModel.Id}, types.NewErrorWithStatusCode(errors.New("Kling rejected the resource request"), types.ErrorCodeBadResponseStatusCode, resp.StatusCode))
+		c.Data(resp.StatusCode, "application/json", responseBody)
+		return nil
+	}
 	assetQueryRevoked := false
 	// Only a successful upstream operation may change local ownership. A
 	// deletion returning 404/410 is passed through without local revocation.
 	if resource.AssetLibrary && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if err := rememberAssetResponse(c, resource, responseBody); err != nil {
+			if errors.Is(err, model.ErrAssetCreationPending) {
+				c.Header("Retry-After", "15")
+				c.JSON(http.StatusAccepted, gin.H{"status": "asset_binding_pending", "request_id": creation.StateKey})
+				return nil
+			}
 			if raw, ok := c.Get(assetAccessContextKey); ok && errors.Is(err, model.ErrAssetRevoked) {
 				if access, ok := raw.(*assetAccessRequest); ok {
 					assetQueryRevoked = access.op.action == "get"
@@ -211,6 +355,39 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 			common.SysError("persist TgxMaas asset handle: " + err.Error())
 		}
 	}
+	var asyncTaskInfo *relaycommon.TaskInfo
+	if accepted {
+		if !gjson.ValidBytes(responseBody) {
+			submissionError(http.StatusBadGateway, model.TaskSubmissionUnconfirmed, "")
+			return nil
+		}
+		id := gjson.GetBytes(responseBody, resource.AsyncTask.Response.TaskIDPath)
+		receipt := strings.TrimSpace(id.Str)
+		var rejectedByProvider bool
+		if profile.ID == "kling-video" {
+			var receiptErr error
+			receipt, rejectedByProvider, receiptErr = configurable.KlingSubmitReceipt(responseBody, resource.AsyncTask.Response.TaskIDPath)
+			if receiptErr != nil {
+				submissionError(http.StatusBadGateway, model.TaskSubmissionUnconfirmed, receipt)
+				return nil
+			}
+		}
+		if rejectedByProvider {
+			if resetErr := rejected(); resetErr != nil {
+				return resetErr
+			}
+			c.Set("resource_business_failed", true)
+			service.RecordRelayErrorLog(c, &types.ChannelError{ChannelId: channelModel.Id}, types.NewErrorWithStatusCode(fmt.Errorf("Kling rejected submission with code %s", gjson.GetBytes(responseBody, "code").Raw), types.ErrorCodeBadResponseStatusCode, resp.StatusCode))
+			c.Data(resp.StatusCode, "application/json", responseBody)
+			return nil
+		}
+		if receipt == "" {
+			submissionError(http.StatusBadGateway, model.TaskSubmissionUnconfirmed, receipt)
+			return nil
+		}
+		asyncTaskInfo = configurable.ParseConfiguredTaskInfo(resource.AsyncTask.Response, responseBody)
+		asyncTaskInfo.TaskID = receipt
+	}
 	if (!resource.AssetLibrary || (resp.StatusCode < 400 && assetResponseSuccessful(responseBody))) && (!resource.Response.Passthrough || len(resource.Response.Fields) > 0) {
 		responseBody, err = configurable.BuildConfiguredResponse(resource.Response, responseBody, &relaycommon.RelayInfo{
 			ChannelMeta: &relaycommon.ChannelMeta{
@@ -222,31 +399,49 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 			},
 		})
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			if accepted {
+				submissionError(http.StatusBadGateway, model.TaskSubmissionUnconfirmed, asyncTaskInfo.TaskID)
+				return nil
+			}
+			resourceAttemptError(c, http.StatusInternalServerError, types.ErrorCodeBadResponseBody, "could not convert resource response", err)
 			return nil
-		}
-	}
-	var asyncTaskInfo *relaycommon.TaskInfo
-	if resp.StatusCode < http.StatusBadRequest && resource.AsyncTask.Enabled {
-		asyncTaskInfo = configurable.ParseConfiguredTaskInfo(resource.AsyncTask.Response, responseBody)
-		if strings.TrimSpace(asyncTaskInfo.TaskID) == "" {
-			c.JSON(http.StatusBadGateway, gin.H{"error": "configurable async task id is empty"})
-			return nil
-		}
-	}
-	if billingInfo != nil {
-		if resp.StatusCode >= http.StatusBadRequest {
-			service.ChargeViolationFeeIfNeeded(c, billingInfo, types.NewErrorWithStatusCode(fmt.Errorf("configurable resource upstream status %d", resp.StatusCode), types.ErrorCodeBadResponseStatusCode, resp.StatusCode))
-		} else if err := service.SettleBilling(c, billingInfo, billingInfo.PriceData.Quota); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return nil
-		} else {
-			billingSettled = true
 		}
 	}
 	if asyncTaskInfo != nil {
-		if err := persistConfigurableResourceTask(c, channelModel, resource, billingInfo, asyncTaskInfo, responseBody); err != nil {
-			common.SysError("insert configurable async task error: " + err.Error())
+		reservation.accepted = true
+		task, err := persistConfigurableResourceTask(c, channelModel, resource, billingInfo, asyncTaskInfo, responseBody)
+		if err != nil {
+			logger.LogError(c, fmt.Sprintf("persist configurable task %s: %v", billingInfo.PublicTaskID, err))
+			submissionError(http.StatusInternalServerError, model.TaskPersistenceFailed, asyncTaskInfo.TaskID)
+			return nil
+		}
+		if task.Status == model.TaskStatusFailure && profile.ID == "kling-video" {
+			c.JSON(resp.StatusCode, gin.H{"code": 0, "message": "SUCCEED", "data": klingTaskItem(task, task.Action == "kling-turbo")})
+			return nil
+		}
+		if task.AwaitingBilling() {
+			// The provider can include a finished video in the creation response.
+			// Acknowledge the accepted ID while local accounting recovers.
+			c.Header("Location", "/v1/videos/"+url.PathEscape(task.TaskID))
+			c.Header("Retry-After", strconv.Itoa(model.VideoSettlementRetrySeconds))
+			format := resource.AsyncTask.Response
+			ack, err := sjson.SetRawBytes([]byte(`{"code":0,"message":"SUCCEED"}`), format.TaskIDPath, []byte(gjson.GetBytes(responseBody, format.TaskIDPath).Raw))
+			if err == nil {
+				ack, err = sjson.SetBytes(ack, format.StatusPath, "submitted")
+			}
+			if err != nil {
+				c.JSON(http.StatusAccepted, gin.H{"task_id": task.TaskID})
+			} else {
+				c.Data(http.StatusAccepted, "application/json", ack)
+			}
+			return nil
+		}
+	} else if billingInfo != nil {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			service.ChargeViolationFeeIfNeeded(c, billingInfo, types.NewErrorWithStatusCode(fmt.Errorf("configurable resource upstream status %d", resp.StatusCode), types.ErrorCodeBadResponseStatusCode, resp.StatusCode))
+		} else if err := service.SettleResourceConsumption(c, billingInfo, ""); err != nil {
+			resourceAttemptError(c, http.StatusInternalServerError, types.ErrorCodeUpdateDataError, "could not settle resource charge", err)
+			return nil
 		}
 	}
 	contentType := resp.Header.Get("Content-Type")
@@ -267,16 +462,16 @@ func relayConfigurableResourceAttempt(c *gin.Context, channelModel *model.Channe
 	return nil
 }
 
-func persistConfigurableResourceTask(c *gin.Context, channelModel *model.Channel, resource *configurable.ResourceConfig, info *relaycommon.RelayInfo, taskInfo *relaycommon.TaskInfo, responseBody []byte) error {
+func persistConfigurableResourceTask(c *gin.Context, channelModel *model.Channel, resource *configurable.ResourceConfig, info *relaycommon.RelayInfo, taskInfo *relaycommon.TaskInfo, responseBody []byte) (*model.Task, error) {
 	if c == nil || channelModel == nil || resource == nil || info == nil {
-		return fmt.Errorf("invalid configurable async task context")
+		return nil, fmt.Errorf("invalid configurable async task context")
 	}
 	if taskInfo == nil {
-		return fmt.Errorf("invalid configurable async task response")
+		return nil, fmt.Errorf("invalid configurable async task response")
 	}
 	upstreamTaskID := strings.TrimSpace(taskInfo.TaskID)
 	if upstreamTaskID == "" {
-		return fmt.Errorf("configurable async task id is empty")
+		return nil, fmt.Errorf("configurable async task id is empty")
 	}
 	info.InitChannelMeta(c)
 	info.Action = strings.TrimSpace(resource.AsyncTask.Action)
@@ -288,8 +483,10 @@ func persistConfigurableResourceTask(c *gin.Context, channelModel *model.Channel
 		platform = fmt.Sprintf("%d", channelModel.Type)
 	}
 	task := model.InitTask(constant.TaskPlatform(platform), info)
-	service.LogTaskConsumption(c, info, task.TaskID)
 	task.PrivateData.UpstreamTaskID = upstreamTaskID
+	if channelModel.GetSetting().Protocol != nil && channelModel.GetSetting().Protocol.ProfileID == "kling-video" {
+		setKlingTaskMetadata(c, task, responseBody)
+	}
 	task.PrivateData.BillingSource = info.BillingSource
 	task.PrivateData.SubscriptionId = info.SubscriptionId
 	task.PrivateData.TokenId = info.TokenId
@@ -315,26 +512,9 @@ func persistConfigurableResourceTask(c *gin.Context, channelModel *model.Channel
 	default:
 		task.Progress = "10%"
 	}
-	if err := task.Insert(); err != nil {
-		return err
-	}
-	// Some asynchronous endpoints finish in their submission response and will
-	// never be picked up by the unfinished-task poller.
-	if task.PrivateData.BillingContext.DeferredCost {
-		switch task.Status {
-		case model.TaskStatusSuccess:
-			if !service.RecalculateTaskQuotaByTieredExpr(c, task, taskInfo) {
-				if taskInfo.TotalTokens > 0 {
-					service.RecalculateTaskQuotaByTokens(c, task, taskInfo.TotalTokens)
-				} else {
-					service.RecalculateTaskQuota(c, task, task.Quota, "任务完成，按预扣额度结算")
-				}
-			}
-		case model.TaskStatusFailure:
-			service.RefundTaskQuota(c, task, taskInfo.Reason)
-		}
-	}
-	return nil
+	service.StageInlineVideoResult(c, task, taskInfo)
+	_, err := service.PersistTaskSubmission(c, info, task)
+	return task, err
 }
 
 func configurableResourceTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingContext {
@@ -355,148 +535,120 @@ func configurableResourceTaskBillingContext(info *relaycommon.RelayInfo) *model.
 		AudioCompletionRatio:  info.PriceData.AudioCompletionRatio,
 		OtherRatios:           info.PriceData.OtherRatios,
 		OriginModelName:       info.OriginModelName,
-		PerCallBilling:        common.StringsContains(constant.TaskPricePatches, info.OriginModelName) || info.PriceData.UsePrice,
+		PerCallBilling:        info.TieredBillingSnapshot == nil && (common.StringsContains(constant.TaskPricePatches, info.OriginModelName) || info.PriceData.UsePrice),
 		TieredBillingSnapshot: info.TieredBillingSnapshot,
 		BillingRequestInput:   info.BillingRequestInput,
 		AgentBillingSnapshot:  info.AgentBillingSnapshot,
 	}
 }
 
-func selectConfigurableResourceRoute(c *gin.Context, profileID, resourceID string) (*model.Channel, *configurable.Profile, *configurable.ResourceConfig, error) {
-	if profileID != "" && resourceID != "" {
-		profile, ok := configurable.GetProfile(profileID)
-		if !ok {
-			return nil, nil, nil, fmt.Errorf("configurable profile %s not found", profileID)
-		}
-		resource, ok := profile.ResourceByID(resourceID)
-		if !ok {
-			return nil, nil, nil, fmt.Errorf("configurable resource %s not found", resourceID)
-		}
-		channelModel, err := selectConfigurableResourceChannel(c, profileID, resourceID)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		return channelModel, profile, resource, nil
-	}
+type resourceRoute struct {
+	channel  *model.Channel
+	profile  *configurable.Profile
+	resource *configurable.ResourceConfig
+	group    string
+}
 
-	channelModel, profile, resource, err := selectConfigurableResourceChannelForEndpoint(c, c.Request.Method, c.Request.URL.Path)
+func selectConfigurableResourceRoute(c *gin.Context, profileID, resourceID string) (*model.Channel, *configurable.Profile, *configurable.ResourceConfig, error) {
+	routes, err := configurableResourceRoutes(c, profileID, resourceID, false)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return channelModel, profile, resource, nil
+	selected := routes[0]
+	service.SetResourceRoutingGroup(c, selected.group)
+	return selected.channel, selected.profile, selected.resource, nil
 }
 
-func selectConfigurableResourceChannel(c *gin.Context, profileID, resourceID string) (*model.Channel, error) {
-	if channelIDRaw, ok := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId); ok {
-		channelID, parseErr := parseSpecificChannelID(channelIDRaw)
-		if parseErr != nil {
-			return nil, parseErr
+func configurableResourceRoutes(c *gin.Context, profileID, resourceID string, all bool) ([]resourceRoute, error) {
+	var profile *configurable.Profile
+	var requested *configurable.ResourceConfig
+	method, path := c.Request.Method, c.Request.URL.Path
+	explicit := profileID != "" && resourceID != ""
+	if explicit {
+		var ok bool
+		if profile, ok = configurable.GetProfile(profileID); !ok {
+			return nil, fmt.Errorf("configurable profile %s not found", profileID)
 		}
-		channelModel, err := model.GetChannelById(channelID, true)
+		if requested, ok = profile.ResourceByID(resourceID); !ok {
+			return nil, fmt.Errorf("configurable resource %s not found", resourceID)
+		}
+	} else {
+		_, requested, _ = configurable.MatchResource(method, path)
+	}
+	match := func(ch *model.Channel, group string) (*configurable.Profile, *configurable.ResourceConfig, bool) {
+		if explicit {
+			return profile, requested, configurableResourceChannelMatches(ch, profileID, resourceID, group)
+		}
+		return configurableResourceForChannelEndpoint(ch, method, path, group)
+	}
+	isAsset := requested != nil && requested.AssetLibrary
+	groups := service.ResourceRoutingGroups(c)
+	if raw, pinned := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId); pinned {
+		id, err := parseSpecificChannelID(raw)
 		if err != nil {
 			return nil, err
 		}
-		if configurableResourceChannelMatches(channelModel, profileID, resourceID, "") {
-			return channelModel, nil
+		ch, err := model.GetChannelById(id, true)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("specific channel %d does not match configurable profile %s", channelID, profileID)
+		if p, r, ok := match(ch, ""); ok {
+			group := pinnedResourceGroup(ch, groups)
+			return []resourceRoute{{ch, p, r, group}}, nil
+		}
+		if cfg := assetLibrary(ch); isAsset && cfg != nil && cfg.Backend != "" && cfg.Backend != "inherit" {
+			return nil, errUnsupportedAssetOperation
+		}
+		return nil, fmt.Errorf("specific channel %d does not match configurable resource %s %s", id, method, path)
 	}
-
-	groups := configurableResourceCandidateGroups(c)
 	var channels []model.Channel
-	if err := model.DB.Where("type = ? AND status = ?", constant.ChannelTypeConfigurable, common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
+	if err := model.DB.Where("type = ? AND status = ?", constant.ChannelTypeConfigurable, common.ChannelStatusEnabled).
+		Order("COALESCE(priority, 0) DESC, id ASC").Find(&channels).Error; err != nil {
 		return nil, err
 	}
-	candidates := make([]*model.Channel, 0, len(channels))
-	for i := range channels {
-		for _, group := range groups {
-			if configurableResourceChannelMatches(&channels[i], profileID, resourceID, group) {
-				candidates = append(candidates, &channels[i])
-				break
+	var candidates []resourceRoute
+	unsupported := false
+	for _, group := range groups {
+		for i := range channels {
+			ch := &channels[i]
+			p, r, ok := match(ch, group)
+			if ok {
+				name := configurableResourceRequestModel(c, r)
+				// Dedicated asset endpoints historically support channels configured
+				// solely for the asset library, without a relay model ability.
+				dedicatedAsset := explicit && r.AssetLibrary && name == "" && !all
+				if dedicatedAsset || configurableResourceChannelAbilityEnabled(ch, group, name) {
+					candidates = append(candidates, resourceRoute{ch, p, r, group})
+					if !all {
+						return candidates, nil
+					}
+				}
+				continue
 			}
-		}
-	}
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no available configurable channel for profile %s", profileID)
-	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		leftPriority := candidates[i].GetPriority()
-		rightPriority := candidates[j].GetPriority()
-		if leftPriority == rightPriority {
-			return candidates[i].Id < candidates[j].Id
-		}
-		return leftPriority > rightPriority
-	})
-	return candidates[0], nil
-}
-
-func selectConfigurableResourceChannelForEndpoint(c *gin.Context, method, path string) (*model.Channel, *configurable.Profile, *configurable.ResourceConfig, error) {
-	// Asset backend settings must not reclassify missing video channels as
-	// unsupported asset operations. Match the method and path, including aliases.
-	_, requestedResource, matched := configurable.MatchResource(method, path)
-	isAssetRequest := matched && requestedResource.AssetLibrary
-	if channelIDRaw, ok := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId); ok {
-		channelID, parseErr := parseSpecificChannelID(channelIDRaw)
-		if parseErr != nil {
-			return nil, nil, nil, parseErr
-		}
-		channelModel, err := model.GetChannelById(channelID, true)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		profile, resource, ok := configurableResourceForChannelEndpoint(channelModel, method, path, "")
-		if ok {
-			return channelModel, profile, resource, nil
-		}
-		if cfg := assetLibrary(channelModel); isAssetRequest && cfg != nil && cfg.Backend != "" && cfg.Backend != "inherit" {
-			return nil, nil, nil, errUnsupportedAssetOperation
-		}
-		return nil, nil, nil, fmt.Errorf("specific channel %d does not match configurable resource %s %s", channelID, method, path)
-	}
-
-	groups := configurableResourceCandidateGroups(c)
-	var channels []model.Channel
-	if err := model.DB.Where("type = ? AND status = ?", constant.ChannelTypeConfigurable, common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
-		return nil, nil, nil, err
-	}
-	type candidate struct {
-		channel  *model.Channel
-		profile  *configurable.Profile
-		resource *configurable.ResourceConfig
-	}
-	candidates := make([]candidate, 0, len(channels))
-	hasExplicitBackend := false
-	for i := range channels {
-		for _, group := range groups {
-			if cfg := assetLibrary(&channels[i]); isAssetRequest && cfg != nil && cfg.Backend != "" && cfg.Backend != "inherit" {
-				if p, found := configurable.AssetProfile(channels[i].GetSetting().Protocol); found && configurableResourceChannelMatches(&channels[i], p.ID, "", group) && configurableResourceChannelAbilityEnabled(&channels[i], group, configurableResourceRequestModel(c, nil)) {
-					hasExplicitBackend = true
+			if cfg := assetLibrary(ch); isAsset && !unsupported && cfg != nil && cfg.Backend != "" && cfg.Backend != "inherit" {
+				if p, found := configurable.AssetProfile(ch.GetSetting().Protocol); found && configurableResourceChannelMatches(ch, p.ID, "", group) {
+					unsupported = configurableResourceChannelAbilityEnabled(ch, group, configurableResourceRequestModel(c, nil))
 				}
 			}
-			profile, resource, ok := configurableResourceForChannelEndpoint(&channels[i], method, path, group)
-			requestModel := configurableResourceRequestModel(c, resource)
-			if ok && configurableResourceChannelAbilityEnabled(&channels[i], group, requestModel) {
-				candidates = append(candidates, candidate{channel: &channels[i], profile: profile, resource: resource})
-				break
-			}
 		}
 	}
-	if len(candidates) == 0 {
-		if hasExplicitBackend {
-			return nil, nil, nil, errUnsupportedAssetOperation
-		}
-		return nil, nil, nil, fmt.Errorf("no available configurable resource channel for %s %s", method, path)
+	if len(candidates) != 0 {
+		return candidates, nil
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		leftPriority := candidates[i].channel.GetPriority()
-		rightPriority := candidates[j].channel.GetPriority()
-		if leftPriority == rightPriority {
-			return candidates[i].channel.Id < candidates[j].channel.Id
+	if unsupported {
+		return nil, errUnsupportedAssetOperation
+	}
+	return nil, fmt.Errorf("no available configurable resource channel for %s %s", method, path)
+}
+
+// A privileged pin may address a channel outside the token's normal group list.
+func pinnedResourceGroup(ch *model.Channel, groups []string) string {
+	for _, group := range groups {
+		if slices.Contains(ch.GetGroups(), group) {
+			return group
 		}
-		return leftPriority > rightPriority
-	})
-	selected := candidates[0]
-	return selected.channel, selected.profile, selected.resource, nil
+	}
+	return ""
 }
 
 func configurableResourceForChannelEndpoint(channelModel *model.Channel, method, path, group string) (*configurable.Profile, *configurable.ResourceConfig, bool) {
@@ -574,28 +726,72 @@ func firstConfigurableResourceModelName(source map[string]any, keys ...string) s
 	return ""
 }
 
-func beginConfigurableResourceBilling(c *gin.Context, profile *configurable.Profile, resource *configurable.ResourceConfig, modelName string) (*relaycommon.RelayInfo, *types.NewAPIError) {
+func beginConfigurableResourceBilling(c *gin.Context, profile *configurable.Profile, resource *configurable.ResourceConfig, modelName string, reservation *configurableTaskReservation) (*relaycommon.RelayInfo, *types.NewAPIError) {
 	if profile == nil || resource == nil || (!resource.Billing.Enabled && !resource.AsyncTask.Enabled) {
 		return nil, nil
 	}
 	modelName = strings.TrimSpace(modelName)
-	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
-	if err != nil {
-		return nil, types.NewError(err, types.ErrorCodeGenRelayInfoFailed, types.ErrOptionWithStatusCode(http.StatusBadRequest))
+	var info *relaycommon.RelayInfo
+	if resource.AsyncTask.Enabled {
+		info = reservation.info
 	}
+	if info == nil {
+		var err error
+		info, err = relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
+		if err != nil {
+			return nil, types.NewError(err, types.ErrorCodeGenRelayInfoFailed, types.ErrOptionWithStatusCode(http.StatusBadRequest))
+		}
+		if resource.AsyncTask.Enabled {
+			info.PublicTaskID = model.GenerateTaskID()
+			reservation.info = info
+		}
+	}
+	info.UsingGroup = common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+	if info.UsingGroup == "" {
+		info.UsingGroup = common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	}
+	info.PriceData = types.PriceData{}
 	info.OriginModelName = modelName
 	info.RequestModelName = modelName
 	info.CurrentModelName = modelName
 	info.ForcePreConsume = true
+	info.DurableSubmission = resource.AsyncTask.Enabled
+	info.InitChannelMeta(c)
+	if !resource.AsyncTask.Enabled {
+		info.Action = resource.ID
+	}
 	if !resource.Billing.Enabled || modelName == "" {
 		return info, nil
 	}
-	priceData, err := helper.ModelPriceHelperPerCall(c, info)
+	var priceData types.PriceData
+	var err error
+	if resource.AsyncTask.Enabled {
+		priceData, err = helper.TaskPrice(c, info, helper.TaskEstimatedCompletionTokens)
+	} else {
+		priceData, err = helper.ModelPriceHelperPerCall(c, info)
+	}
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
 	}
 	info.PriceData = priceData
 	if priceData.FreeModel {
+		return info, nil
+	}
+	if !resource.AsyncTask.Enabled && priceData.Quota > 0 {
+		info.DurableSubmission = true
+		if reservation != nil {
+			// Synchronous retries refund each failed attempt. Give its successor
+			// a separate reservation while all consume logs retain the public request ID.
+			reservation.syncAttempts++
+			if reservation.syncAttempts > 1 {
+				info.RequestId += "-" + strconv.Itoa(reservation.syncAttempts)
+			}
+		}
+	}
+	if info.Billing != nil {
+		if err := info.Billing.Reserve(priceData.Quota); err != nil {
+			return nil, types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+		}
 		return info, nil
 	}
 	if apiErr := service.PreConsumeBilling(c, priceData.Quota, info); apiErr != nil {
@@ -619,27 +815,6 @@ func configurableResourceChannelAbilityEnabled(channelModel *model.Channel, grou
 		return false
 	}
 	return count > 0
-}
-
-func configurableResourceCandidateGroups(c *gin.Context) []string {
-	if service.IsRoutingStrategyTokenPolicy(c) {
-		return service.ResolveTokenGroupChain(c, service.AutoGroupName)
-	}
-	usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-	if usingGroup == "" {
-		usingGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-	}
-	if usingGroup == "auto" {
-		userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-		groups := service.GetUserAutoGroup(userGroup)
-		if len(groups) > 0 {
-			return groups
-		}
-	}
-	if usingGroup == "" {
-		return []string{"default"}
-	}
-	return []string{usingGroup}
 }
 
 func configurableResourceChannelMatches(channelModel *model.Channel, profileID, resourceID, group string) bool {
@@ -892,11 +1067,11 @@ func executeConfigurableResourcePreRequests(c *gin.Context, client *http.Client,
 			channelModel.Id,
 			resource.ID,
 			preID,
-			req.URL.Redacted(),
+			req.URL.Host,
 		))
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, channel.NewUpstreamTransportError(c, req, err, http.StatusBadGateway)
 		}
 		body, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
@@ -913,7 +1088,7 @@ func executeConfigurableResourcePreRequests(c *gin.Context, client *http.Client,
 			resp.StatusCode,
 		))
 		if resource.AssetLibrary && (resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices || (gjson.ValidBytes(body) && !assetResponseSuccessful(body))) {
-			return nil, &assetLookupError{status: resp.StatusCode, header: resp.Header, body: body}
+			return nil, &assetLookupError{channelID: channelModel.Id, status: resp.StatusCode, header: resp.Header, body: body}
 		}
 		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 			return nil, fmt.Errorf("configurable resource pre_request %s failed with status %d: %s", preID, resp.StatusCode, strings.TrimSpace(string(body)))
@@ -1047,11 +1222,11 @@ func validateManagedConfigurablePreRequest(ctx context.Context, c *gin.Context, 
 		channelModel.Id,
 		resource.ID,
 		preRequest.ID,
-		req.URL.Redacted(),
+		req.URL.Host,
 	))
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, nil, err
+		return false, nil, channel.NewUpstreamTransportError(c, req, err, http.StatusBadGateway)
 	}
 	body, readErr := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
@@ -1062,12 +1237,12 @@ func validateManagedConfigurablePreRequest(ctx context.Context, c *gin.Context, 
 		// Only a missing group permits recreation. Transient upstream failures
 		// must preserve the cached group and stop the asset operation.
 		if resource.AssetLibrary && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusGone {
-			return false, nil, &assetLookupError{status: resp.StatusCode, header: resp.Header, body: body}
+			return false, nil, &assetLookupError{channelID: channelModel.Id, status: resp.StatusCode, header: resp.Header, body: body}
 		}
 		return false, nil, nil
 	}
 	if resource.AssetLibrary && gjson.ValidBytes(body) && !assetResponseSuccessful(body) {
-		return false, nil, &assetLookupError{status: resp.StatusCode, header: resp.Header, body: body}
+		return false, nil, &assetLookupError{channelID: channelModel.Id, status: resp.StatusCode, header: resp.Header, body: body}
 	}
 	var result map[string]any
 	if err := common.Unmarshal(body, &result); err != nil {

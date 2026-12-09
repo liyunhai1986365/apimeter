@@ -137,6 +137,37 @@ func TestAdminResetUserSubscriptionsByPlanNoActiveMatchReturnsError(t *testing.T
 	assert.True(t, strings.Contains(err.Error(), "该用户没有有效的此套餐订阅"))
 }
 
+func TestDeleteSubscriptionReleasesOnlyItsResetMarkers(t *testing.T) {
+	truncateTables(t)
+	now := GetDBTimestamp()
+	plan := &SubscriptionPlan{Title: "Monthly", TotalAmount: 1000}
+	seedSubscriptionResetPlan(t, plan)
+	first := &UserSubscription{UserId: 201, PlanId: plan.Id, AmountTotal: 1000, Status: "active", EndTime: now + 86400}
+	second := &UserSubscription{UserId: 202, PlanId: plan.Id, AmountTotal: 1000, Status: "active", EndTime: now + 86400}
+	seedSubscriptionResetSub(t, first)
+	seedSubscriptionResetSub(t, second)
+	_, err := PreConsumeUserSubscriptionForSubscription("delete-reset-markers", first.UserId, first.Id, "image", 100)
+	require.NoError(t, err)
+	_, err = AdminResetPlanSubscriptions(plan.Id, false)
+	require.NoError(t, err)
+
+	countMarkers := func(want int64, id int) {
+		t.Helper()
+		var count int64
+		require.NoError(t, DB.Model(&SubscriptionPreConsumeRecord{}).
+			Where("user_subscription_id = ? AND status IN ?", id, []string{subscriptionResetReceipt, subscriptionBaselineReceipt}).Count(&count).Error)
+		require.Equal(t, want, count)
+	}
+	countMarkers(2, first.Id)
+	_, err = AdminDeleteUserSubscription(first.Id)
+	require.NoError(t, err)
+	countMarkers(0, first.Id)
+	countMarkers(2, second.Id)
+	var receipt SubscriptionPreConsumeRecord
+	require.NoError(t, DB.Where("request_id = ?", "delete-reset-markers").Take(&receipt).Error)
+	require.Equal(t, "consumed", receipt.Status)
+}
+
 func TestAdminResetPlanSubscriptionsResetsAllActiveUsers(t *testing.T) {
 	truncateTables(t)
 

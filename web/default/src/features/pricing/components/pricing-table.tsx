@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMemo, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useViewerQueryKey } from '@/lib/viewer-query'
 import {
   flexRender,
   getCoreRowModel,
@@ -26,6 +25,7 @@ import {
 } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import {
   TableBody,
   TableCell,

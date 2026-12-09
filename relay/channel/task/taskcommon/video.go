@@ -31,15 +31,16 @@ func VideoDimensions(size string, aspects []string) (int, string, error) {
 
 // VideoDuration accepts the OpenAI seconds spelling and the task API's duration.
 func VideoDuration(req *relaycommon.TaskSubmitReq, fallback, minimum, maximum int) (int, error) {
-	duration := req.Duration
+	duration := fallback
+	if req.Duration != nil {
+		duration = *req.Duration
+	}
 	if req.Seconds != "" {
 		n, err := strconv.Atoi(req.Seconds)
-		if err != nil || (duration != 0 && n != duration) {
+		if err != nil || (req.Duration != nil && n != duration) {
 			return 0, fmt.Errorf("invalid or conflicting seconds and duration")
 		}
 		duration = n
-	} else if duration == 0 {
-		duration = fallback
 	}
 	if duration < minimum || duration > maximum {
 		return 0, fmt.Errorf("duration must be between %d and %d seconds", minimum, maximum)

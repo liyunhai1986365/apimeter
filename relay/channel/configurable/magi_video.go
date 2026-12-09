@@ -70,7 +70,7 @@ func validateMagiVideo(c *gin.Context, info *relaycommon.RelayInfo, action strin
 		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
 	}
 	modelSell := info.ChannelMeta != nil && info.ChannelSetting.Protocol != nil && info.ChannelSetting.Protocol.ProfileID == relaycommon.ModelSellMagiProfileID
-	official := info.ChannelMeta != nil && info.ChannelSetting.Protocol != nil && info.ChannelSetting.Protocol.ProfileID == relaycommon.OfficialMagiProfileID
+	official := info.ChannelMeta != nil && info.ChannelSetting.Protocol != nil && relaycommon.CanonicalTaskProfile(info.ChannelSetting.Protocol.ProfileID) == relaycommon.OfficialMagiProfileID
 	if opts.Seed != nil && (*opts.Seed > 4294967295 || *opts.Seed < 0 && !(official && *opts.Seed == -1)) {
 		return service.TaskErrorWrapperLocal(fmt.Errorf("invalid MAGI-2 seed"), "invalid_request", http.StatusBadRequest)
 	}
@@ -110,7 +110,7 @@ func (opts *magiOptions) normalize(req *relaycommon.TaskSubmitReq, modelSell boo
 	if duration < 4 || duration > 30 {
 		return fmt.Errorf("MAGI-2 duration must be between 4 and 30 seconds")
 	}
-	req.Duration = duration
+	req.Duration = &duration
 	if opts.Resolution == "" {
 		opts.Resolution = req.Size
 	}

@@ -30,7 +30,7 @@ func TestConvertToAliRequestWan27I2VBuildsMediaFromImage(t *testing.T) {
 		Prompt:   "animate the first frame",
 		Image:    "https://example.com/first.png",
 		Size:     "720p",
-		Duration: 10,
+		Duration: common.GetPointer(10),
 	}
 
 	aliReq, err := adaptor.convertToAliRequest(testRelayInfo(), req)

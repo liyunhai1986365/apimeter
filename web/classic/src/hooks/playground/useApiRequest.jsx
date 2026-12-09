@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SSE } from 'sse.js';
 import {
@@ -26,13 +26,13 @@ import {
   DEBUG_TABS,
 } from '../../constants/playground.constants';
 import {
-  getUserIdFromLocalStorage,
   handleApiError,
   processThinkTags,
   processIncompleteThinkTags,
 } from '../../helpers';
 
 export const useApiRequest = (
+  storage,
   setMessage,
   setDebugData,
   setActiveDebugTab,
@@ -40,6 +40,13 @@ export const useApiRequest = (
   saveMessages,
 ) => {
   const { t } = useTranslation();
+  const fetchController = useRef(null);
+  useEffect(() => () => {
+    fetchController.current?.abort();
+    const source = sseSourceRef.current;
+    sseSourceRef.current = null;
+    source?.close();
+  }, [sseSourceRef]);
 
   // 处理消息自动关闭逻辑的公共函数
   const applyAutoCollapseLogic = useCallback(
@@ -185,11 +192,15 @@ export const useApiRequest = (
       setActiveDebugTab(DEBUG_TABS.REQUEST);
 
       try {
+        fetchController.current?.abort();
+        const controller = new AbortController();
+        fetchController.current = controller;
         const response = await fetch(API_ENDPOINTS.CHAT_COMPLETIONS, {
           method: 'POST',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
-            'New-Api-User': getUserIdFromLocalStorage(),
+            'New-Api-User': storage.userId,
           },
           body: JSON.stringify(payload),
         });
@@ -232,6 +243,7 @@ export const useApiRequest = (
         }
 
         const data = await response.json();
+        if (!storage.isCurrent() || controller.signal.aborted) return;
 
         setDebugData((prev) => ({
           ...prev,
@@ -270,6 +282,7 @@ export const useApiRequest = (
           });
         }
       } catch (error) {
+        if (error.name === 'AbortError' || !storage.isCurrent()) return;
         console.error('Non-stream request error:', error);
 
         const errorInfo = handleApiError(error);
@@ -297,7 +310,7 @@ export const useApiRequest = (
         });
       }
     },
-    [setDebugData, setActiveDebugTab, setMessage, t, applyAutoCollapseLogic],
+    [storage, setDebugData, setActiveDebugTab, setMessage, t, applyAutoCollapseLogic],
   );
 
   // SSE请求
@@ -313,10 +326,11 @@ export const useApiRequest = (
       }));
       setActiveDebugTab(DEBUG_TABS.REQUEST);
 
+      sseSourceRef.current?.close();
       const source = new SSE(API_ENDPOINTS.CHAT_COMPLETIONS, {
         headers: {
           'Content-Type': 'application/json',
-          'New-Api-User': getUserIdFromLocalStorage(),
+          'New-Api-User': storage.userId,
         },
         method: 'POST',
         payload: JSON.stringify(payload),
@@ -329,6 +343,7 @@ export const useApiRequest = (
       let isStreamComplete = false; // 添加标志位跟踪流是否正常完成
 
       source.addEventListener('message', (e) => {
+        if (sseSourceRef.current !== source) return;
         if (e.data === '[DONE]') {
           isStreamComplete = true; // 标记流正常完成
           source.close();
@@ -388,6 +403,7 @@ export const useApiRequest = (
       });
 
       source.addEventListener('error', (e) => {
+        if (sseSourceRef.current !== source) return;
         // 只有在流没有正常完成且连接状态异常时才处理错误
         if (!isStreamComplete && source.readyState !== 2) {
           console.error('SSE Error:', e);
@@ -437,6 +453,7 @@ export const useApiRequest = (
       });
 
       source.addEventListener('readystatechange', (e) => {
+        if (sseSourceRef.current !== source) return;
         // 检查 HTTP 状态错误，但避免与正常关闭重复处理
         if (
           e.readyState >= 2 &&
@@ -480,6 +497,8 @@ export const useApiRequest = (
       }
     },
     [
+      storage,
+      sseSourceRef,
       setDebugData,
       setActiveDebugTab,
       setMessage,
@@ -537,13 +556,14 @@ export const useApiRequest = (
   // 发送请求
   const sendRequest = useCallback(
     (payload, isStream) => {
+      if (!storage.isCurrent()) return;
       if (isStream) {
         handleSSE(payload);
       } else {
         handleNonStreamRequest(payload);
       }
     },
-    [handleSSE, handleNonStreamRequest],
+    [storage, handleSSE, handleNonStreamRequest],
   );
 
   return {

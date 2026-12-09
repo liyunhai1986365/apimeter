@@ -55,6 +55,7 @@ func relayYHAssetContent(c *gin.Context, ch *model.Channel, resource *configurab
 		return
 	}
 	defer resp.Body.Close()
+	recordAssetHTTPFailure(c, ch.Id, resp.StatusCode, resp.Header, nil)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		status := resp.StatusCode
 		if status < 400 {

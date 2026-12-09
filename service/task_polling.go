@@ -19,10 +19,10 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
 )
 
@@ -37,10 +37,18 @@ type TaskPollingAdaptor interface {
 }
 
 type taskUsageEnvelope struct {
-	Usage    *dto.Usage         `json:"usage"`
+	Usage    *taskTokenUsage    `json:"usage"`
 	Task     *taskUsageEnvelope `json:"task"`
 	Data     *taskUsageEnvelope `json:"data"`
 	Metadata json.RawMessage    `json:"metadata"`
+}
+
+type taskTokenUsage struct {
+	Prompt     *int `json:"prompt_tokens"`
+	Input      *int `json:"input_tokens"`
+	Completion *int `json:"completion_tokens"`
+	Output     *int `json:"output_tokens"`
+	Total      *int `json:"total_tokens"`
 }
 
 func taskInfoFromNewAPIResponse(task *model.Task) *relaycommon.TaskInfo {
@@ -68,54 +76,44 @@ func populateTaskInfoUsage(info *relaycommon.TaskInfo, data []byte) {
 	if err := common.Unmarshal(data, &envelope); err != nil {
 		return
 	}
-	usage := firstTaskUsage(&envelope)
-	if usage == nil {
+	firstTaskUsage(&envelope, info)
+}
+
+// Prefer an actual positive count inside a wrapped provider response over a
+// zero-filled outer usage object. An explicit zero alone still settles at zero.
+func firstTaskUsage(envelope *taskUsageEnvelope, info *relaycommon.TaskInfo) {
+	if envelope == nil || info.TotalTokens > 0 {
 		return
 	}
-
-	info.PromptTokens = usage.PromptTokens
-	if info.PromptTokens <= 0 {
-		info.PromptTokens = max(0, usage.InputTokens)
+	if u := envelope.Usage; u != nil {
+		count := func(v *int) int {
+			if v == nil || *v < 0 {
+				return 0
+			}
+			info.TokenUsageReported = true
+			return *v
+		}
+		info.PromptTokens = count(u.Prompt)
+		if info.PromptTokens == 0 {
+			info.PromptTokens = count(u.Input)
+		}
+		info.CompletionTokens = count(u.Completion)
+		if info.CompletionTokens == 0 {
+			info.CompletionTokens = count(u.Output)
+		}
+		info.TotalTokens = count(u.Total)
+		if info.TotalTokens == 0 {
+			info.TotalTokens = info.PromptTokens + info.CompletionTokens
+		}
 	}
-	info.CompletionTokens = usage.CompletionTokens
-	if info.CompletionTokens <= 0 {
-		info.CompletionTokens = max(0, usage.OutputTokens)
+	firstTaskUsage(envelope.Task, info)
+	firstTaskUsage(envelope.Data, info)
+	if info.TotalTokens == 0 && len(envelope.Metadata) > 0 {
+		var metadata taskUsageEnvelope
+		if common.Unmarshal(envelope.Metadata, &metadata) == nil {
+			firstTaskUsage(&metadata, info)
+		}
 	}
-	info.TotalTokens = usage.TotalTokens
-	if info.TotalTokens <= 0 {
-		info.TotalTokens = info.PromptTokens + info.CompletionTokens
-	}
-}
-
-func firstTaskUsage(envelope *taskUsageEnvelope) *dto.Usage {
-	if envelope == nil {
-		return nil
-	}
-	if taskUsageHasTokens(envelope.Usage) {
-		return envelope.Usage
-	}
-	if usage := firstTaskUsage(envelope.Task); usage != nil {
-		return usage
-	}
-	if usage := firstTaskUsage(envelope.Data); usage != nil {
-		return usage
-	}
-	if len(envelope.Metadata) == 0 {
-		return nil
-	}
-	var metadata taskUsageEnvelope
-	if err := common.Unmarshal(envelope.Metadata, &metadata); err != nil {
-		return nil
-	}
-	return firstTaskUsage(&metadata)
-}
-
-func taskUsageHasTokens(usage *dto.Usage) bool {
-	return usage != nil && (usage.TotalTokens > 0 ||
-		usage.CompletionTokens > 0 ||
-		usage.OutputTokens > 0 ||
-		usage.PromptTokens > 0 ||
-		usage.InputTokens > 0)
 }
 
 // GetTaskAdaptorFunc 由 main 包注入，用于获取指定平台的任务适配器。
@@ -204,6 +202,14 @@ func splitTaskUpstreamIDs(upstreamID string) []string {
 	return result
 }
 
+func taskPollingIDs(task *model.Task) []string {
+	if task.PrivateData.SandArk && task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID {
+		// Ark returns one opaque identifier, which may itself contain a comma.
+		return []string{task.GetUpstreamTaskID()}
+	}
+	return splitTaskUpstreamIDs(task.GetUpstreamTaskID())
+}
+
 // DispatchPlatformUpdate 按平台分发轮询更新
 func DispatchPlatformUpdate(platform constant.TaskPlatform, taskChannelM map[int][]string, taskM map[string]*model.Task) {
 	switch platform {
@@ -268,41 +274,53 @@ func updateSunoTasks(ctx context.Context, channelId int, taskIds []string, taskM
 		return err
 	}
 	if err != nil {
-		common.SysLog(fmt.Sprintf("CacheGetChannel: %v", err))
-		// Collect DB primary key IDs for bulk update (taskIds are upstream IDs, not task_id column values)
-		var failedIDs []int64
-		for _, upstreamID := range taskIds {
-			if t, ok := taskM[upstreamID]; ok {
-				failedIDs = append(failedIDs, t.ID)
-			}
-		}
-		err = model.TaskBulkUpdateByID(failedIDs, map[string]any{
-			"fail_reason": fmt.Sprintf("获取渠道信息失败，请联系管理员，渠道ID：%d", channelId),
-			"status":      "FAILURE",
-			"progress":    "100%",
-		})
-		if err != nil {
-			common.SysLog(fmt.Sprintf("UpdateSunoTask error: %v", err))
-		}
-		return err
+		return fmt.Errorf("get Suno task channel: %w", err)
 	}
+	type batchKey struct{ baseURL, credential string }
+	batches := make(map[batchKey][]string)
+	var failures error
+	for _, id := range taskIds {
+		task := taskM[id]
+		if task == nil {
+			continue
+		}
+		key, err := task.SubmissionKey(ch)
+		if err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		batch := batchKey{task.VideoBaseURL(ch.GetBaseURL()), key}
+		batches[batch] = append(batches[batch], id)
+	}
+	for batch, ids := range batches {
+		members := make(map[string]*model.Task, len(ids))
+		for _, id := range ids {
+			members[id] = taskM[id]
+		}
+		failures = errors.Join(failures, fetchSunoTaskBatch(ctx, ch, batch.baseURL, batch.credential, ids, members))
+	}
+	return failures
+}
+
+func fetchSunoTaskBatch(ctx context.Context, ch *model.Channel, baseURL, key string, taskIds []string, taskM map[string]*model.Task) error {
+	channelId := ch.Id
 	adaptor := GetTaskAdaptorFunc(constant.TaskPlatformSuno)
 	if adaptor == nil {
 		return errors.New("adaptor not found")
 	}
 	proxy := ch.GetSetting().Proxy
-	resp, err := adaptor.FetchTask(*ch.BaseURL, ch.Key, map[string]any{
+	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
 		"ids": taskIds,
 	}, proxy)
 	if err != nil {
 		common.SysLog(fmt.Sprintf("Get Task Do req error: %v", err))
 		return err
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		logger.LogError(ctx, fmt.Sprintf("Get Task status code: %d", resp.StatusCode))
 		return fmt.Errorf("Get Task status code: %d", resp.StatusCode)
 	}
-	defer resp.Body.Close()
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		common.SysLog(fmt.Sprintf("Get Suno Task parse body error: %v", err))
@@ -531,16 +549,22 @@ func UpdateVideoTasks(ctx context.Context, platform constant.TaskPlatform, taskC
 // UpdateImageTasks 按渠道更新所有异步图片任务
 func UpdateImageTasks(ctx context.Context, taskChannelM map[int][]string, taskM map[string]*model.Task) error {
 	for channelId, taskIds := range taskChannelM {
-		if err := updateImageTasks(ctx, channelId, taskIds, taskM); err != nil {
+		tasks := make([]*model.Task, 0, len(taskIds))
+		for _, id := range taskIds {
+			if task := taskM[id]; task != nil && task.ChannelId == channelId {
+				tasks = append(tasks, task)
+			}
+		}
+		if err := updateImageTasks(ctx, channelId, tasks); err != nil {
 			logger.LogError(ctx, fmt.Sprintf("Channel #%d failed to update image async tasks: %s", channelId, err.Error()))
 		}
 	}
 	return nil
 }
 
-func updateImageTasks(ctx context.Context, channelId int, taskIds []string, taskM map[string]*model.Task) error {
-	logger.LogInfo(ctx, fmt.Sprintf("Channel #%d pending image tasks: %d", channelId, len(taskIds)))
-	if len(taskIds) == 0 {
+func updateImageTasks(ctx context.Context, channelId int, tasks []*model.Task) error {
+	logger.LogInfo(ctx, fmt.Sprintf("Channel #%d pending image tasks: %d", channelId, len(tasks)))
+	if len(tasks) == 0 {
 		return nil
 	}
 	cacheGetChannel, err := model.RequirePlatformChannel(model.CacheGetChannel(channelId))
@@ -554,9 +578,8 @@ func updateImageTasks(ctx context.Context, channelId int, taskIds []string, task
 			_, lookupErr = model.GetChannelByIdContext(ctx, channelId, false)
 		}
 		if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
-			for _, id := range taskIds {
-				task := taskM[id]
-				if task == nil || task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure || task.PrivateData.PendingImageSettlement != nil {
+			for _, task := range tasks {
+				if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure || task.PrivateData.PendingImageSettlement != nil {
 					continue
 				}
 				failed := *task
@@ -565,7 +588,7 @@ func updateImageTasks(ctx context.Context, channelId int, taskIds []string, task
 				failed.FinishTime = common.GetTimestamp()
 				won, refundErr := refundTaskQuota(ctx, &failed, task.Status, failed.FailReason, false)
 				if refundErr != nil {
-					logger.LogError(ctx, fmt.Sprintf("fail image task %s: %v", id, refundErr))
+					logger.LogError(ctx, fmt.Sprintf("fail image task %s: %v", task.TaskID, refundErr))
 				} else if won {
 					*task = failed
 				}
@@ -573,17 +596,17 @@ func updateImageTasks(ctx context.Context, channelId int, taskIds []string, task
 		}
 		return fmt.Errorf("CacheGetChannel failed: %w", err)
 	}
-	for _, taskId := range taskIds {
-		if err := updateImageSingleTask(ctx, cacheGetChannel, taskId, taskM); err != nil {
-			logger.LogError(ctx, fmt.Sprintf("Failed to update image task %s: %s", taskId, err.Error()))
+	for _, task := range tasks {
+		if err := updateImageSingleTask(ctx, cacheGetChannel, task); err != nil {
+			logger.LogError(ctx, fmt.Sprintf("Failed to update image task %s: %s", task.TaskID, err.Error()))
 		}
 	}
 	return nil
 }
 
-func updateImageSingleTask(ctx context.Context, ch *model.Channel, taskId string, taskM map[string]*model.Task) error {
-	if t := taskM[taskId]; t != nil && t.PrivateData.PendingImageSettlement != nil {
-		_, err := RetryImageSettlement(ctx, t)
+func updateImageSingleTask(ctx context.Context, ch *model.Channel, task *model.Task) error {
+	if task.PrivateData.PendingImageSettlement != nil {
+		_, err := RetryImageSettlement(ctx, task)
 		return err
 	}
 	baseURL := constant.GetChannelBaseURL(ch.Type)
@@ -592,20 +615,14 @@ func updateImageSingleTask(ctx context.Context, ch *model.Channel, taskId string
 	}
 	proxy := ch.GetSetting().Proxy
 
-	task := taskM[taskId]
-	if task == nil {
-		logger.LogError(ctx, fmt.Sprintf("Task %s not found in taskM", taskId))
-		return fmt.Errorf("task %s not found", taskId)
-	}
-
-	key := ch.Key
-	if privateKey := strings.TrimSpace(task.PrivateData.Key); privateKey != "" {
-		key = privateKey
-	}
-
-	body, statusCode, err := fetchImageTaskResultForChannel(ch, task, task.GetUpstreamTaskID(), key, proxy, baseURL)
+	key, err := task.SubmissionKey(ch)
 	if err != nil {
-		return fmt.Errorf("fetch image task failed for task %s: %w", taskId, err)
+		return err
+	}
+
+	body, statusCode, err := fetchImageTaskResultForChannel(ch, task, task.GetUpstreamTaskID(), key, proxy, task.VideoBaseURL(baseURL))
+	if err != nil {
+		return fmt.Errorf("fetch image task failed for task %s: %w", task.TaskID, err)
 	}
 	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
 		return fmt.Errorf("fetch image task status code: %d, body: %s", statusCode, string(body))
@@ -776,22 +793,7 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		return err
 	}
 	if err != nil {
-		// Collect DB primary key IDs for bulk update (taskIds are upstream IDs, not task_id column values)
-		var failedIDs []int64
-		for _, upstreamID := range taskIds {
-			if t, ok := taskM[upstreamID]; ok {
-				failedIDs = append(failedIDs, t.ID)
-			}
-		}
-		errUpdate := model.TaskBulkUpdateByID(failedIDs, map[string]any{
-			"fail_reason": fmt.Sprintf("Failed to get channel info, channel ID: %d", channelId),
-			"status":      "FAILURE",
-			"progress":    "100%",
-		})
-		if errUpdate != nil {
-			common.SysLog(fmt.Sprintf("UpdateVideoTask error: %v", errUpdate))
-		}
-		return fmt.Errorf("CacheGetChannel failed: %w", err)
+		return fmt.Errorf("get video task channel: %w", err)
 	}
 	adaptor := GetTaskAdaptorFunc(platform)
 	if adaptor == nil {
@@ -802,13 +804,22 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		ChannelType:          cacheGetChannel.Type,
 		ChannelId:            cacheGetChannel.Id,
 		ChannelBaseUrl:       cacheGetChannel.GetBaseURL(),
-		ApiKey:               cacheGetChannel.Key,
 		ChannelSetting:       cacheGetChannel.GetSetting(),
 		ChannelOtherSettings: cacheGetChannel.GetOtherSettings(),
 	}
-	info.ApiKey = cacheGetChannel.Key
-	adaptor.Init(info)
 	for _, taskId := range taskIds {
+		task := taskM[taskId]
+		if task == nil {
+			continue
+		}
+		key, err := task.SubmissionKey(cacheGetChannel)
+		if err != nil {
+			logger.LogError(ctx, fmt.Sprintf("task %s: %v", taskId, err))
+			continue
+		}
+		info.ApiKey = key
+		info.ChannelBaseUrl = task.VideoBaseURL(cacheGetChannel.GetBaseURL())
+		adaptor.Init(info)
 		if err := updateVideoSingleTask(ctx, adaptor, cacheGetChannel, taskId, taskM); err != nil {
 			logger.LogError(ctx, fmt.Sprintf("Failed to update video task %s: %s", taskId, err.Error()))
 		}
@@ -816,6 +827,76 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		time.Sleep(1 * time.Second)
 	}
 	return nil
+}
+
+// Kling channels return their native envelope both directly and through another gateway.
+func IsKlingVideoPollingChannel(ch *model.Channel) bool {
+	if ch.Type == constant.ChannelTypeKling {
+		return true
+	}
+	protocol := ch.GetSetting().Protocol
+	return ch.Type == constant.ChannelTypeConfigurable && protocol != nil && protocol.ProfileID == "kling-video"
+}
+
+func ValidateKlingVideoPoll(ch *model.Channel, task *model.Task, body []byte) error {
+	id := task.GetUpstreamTaskID()
+	turbo := task.Action == "kling-turbo"
+	if ch.Type == constant.ChannelTypeKling {
+		id, turbo = strings.CutPrefix(id, "k4:")
+	}
+	return relaycommon.ValidateKlingQueryReceipt(body, id, turbo)
+}
+
+func UsesNativeVideoReceipt(channelType int, upstreamTaskID string) bool {
+	return channelType == constant.ChannelTypeGemini || channelType == constant.ChannelTypeVertexAi ||
+		(channelType == constant.ChannelTypeMiniMax && strings.HasPrefix(upstreamTaskID, "h3:"))
+}
+
+// ReadVideoTaskResponse checks the original receipt before a caller can publish
+// media, persist a provider state or settle the task.
+func ReadVideoTaskResponse(reader io.Reader, channelType int, upstreamTaskID string) ([]byte, error) {
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	switch channelType {
+	case constant.ChannelTypeVertexAi:
+		err = taskcommon.ValidateVertexVideoReceipt(upstreamTaskID, body)
+	case constant.ChannelTypeGemini:
+		err = taskcommon.ValidateGeminiVideoReceipt(upstreamTaskID, body)
+	case constant.ChannelTypeMiniMax:
+		if expected, ok := strings.CutPrefix(upstreamTaskID, "h3:"); ok {
+			err = taskcommon.ValidateH3VideoReceipt(expected, body)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// Older workers could persist another task's query response and media URL.
+// A create receipt can remain in Data after a foreground poll.
+func StoredVideoReceiptMismatch(task *model.Task) bool {
+	if len(task.Data) == 0 || task.PrivateData.AsyncImage {
+		return false
+	}
+	id := task.GetUpstreamTaskID()
+	switch string(task.Platform) {
+	case strconv.Itoa(constant.ChannelTypeMiniMax):
+		expected, h3 := strings.CutPrefix(id, "h3:")
+		if !h3 {
+			return false
+		}
+		if created := gjson.GetBytes(task.Data, "task_id"); created.Exists() && !gjson.GetBytes(task.Data, "task").Exists() && !gjson.GetBytes(task.Data, "status").Exists() {
+			return created.Type != gjson.String || created.Str != expected
+		}
+		return taskcommon.ValidateH3VideoReceipt(expected, task.Data) != nil
+	case strconv.Itoa(constant.ChannelTypeGemini):
+		return taskcommon.ValidateGeminiVideoReceipt(id, task.Data) != nil
+	default:
+		return false
+	}
 }
 
 func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *model.Channel, taskId string, taskM map[string]*model.Task) error {
@@ -833,9 +914,13 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if task.ChannelId != ch.Id {
 		return fmt.Errorf("task %s does not belong to channel %d", taskId, ch.Id)
 	}
+	baseURL = task.VideoBaseURL(baseURL)
 	settings := ch.GetSetting()
 	sand := task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID
-	if sand && (ch.Type != constant.ChannelTypeConfigurable || settings.Protocol == nil || settings.Protocol.ProfileID != relaycommon.OfficialMagiProfileID) {
+	if !task.MatchesTokenStackChannel(ch) {
+		return fmt.Errorf("original TokenStack channel unavailable")
+	}
+	if sand && (ch.Type != constant.ChannelTypeConfigurable || settings.Protocol == nil || relaycommon.CanonicalTaskProfile(settings.Protocol.ProfileID) != relaycommon.OfficialMagiProfileID) {
 		return fmt.Errorf("original Sand AI channel unavailable")
 	}
 	seedance := ch.Type == constant.ChannelTypeVolcEngine || ch.Type == constant.ChannelTypeDoubaoVideo ||
@@ -843,11 +928,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if (seedance || sand) && (task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure) {
 		return nil
 	}
-	key := ch.Key
-
-	privateData := task.PrivateData
-	if privateData.Key != "" {
-		key = privateData.Key
+	key, err := task.SubmissionKey(ch)
+	if err != nil {
+		return err
 	}
 	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
 		"task_id":  task.GetUpstreamTaskID(),
@@ -864,9 +947,12 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		return fmt.Errorf("empty upstream response for task %s", taskId)
 	}
 	defer resp.Body.Close()
-	responseBody, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("upstream task query unavailable (HTTP %d)", resp.StatusCode)
+	}
+	responseBody, err := ReadVideoTaskResponse(resp.Body, ch.Type, task.GetUpstreamTaskID())
 	if err != nil {
-		return fmt.Errorf("readAll failed for task %s: %w", taskId, err)
+		return fmt.Errorf("read video task response for %s: %w", taskId, err)
 	}
 
 	logger.LogDebug(ctx, "updateVideoSingleTask response: %s", responseBody)
@@ -877,8 +963,8 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	// try parse as New API response format
 	var responseItems taskdto.TaskResponse[model.Task]
 	if seedance || sand {
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 || !gjson.ValidBytes(responseBody) {
-			return fmt.Errorf("Seedance upstream query unavailable (HTTP %d)", resp.StatusCode)
+		if !gjson.ValidBytes(responseBody) {
+			return errors.New("invalid upstream task query response")
 		}
 		if statusErr := relaycommon.ValidateSeedanceTaskStatusForAdaptor(adaptor, responseBody); statusErr != nil {
 			return statusErr
@@ -887,7 +973,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		if err != nil || taskResult == nil {
 			return fmt.Errorf("invalid Seedance task response")
 		}
-		if err := relaycommon.ValidateSeedanceTaskIdentityForAdaptor(adaptor, responseBody, taskResult, task.GetUpstreamTaskID(), task.PrivateData.OfficialTaskID); err != nil {
+		if err := task.ValidateVideoIdentity(adaptor, responseBody, taskResult); err != nil {
 			return err
 		}
 		switch taskResult.Status {
@@ -895,7 +981,14 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		default:
 			return fmt.Errorf("unknown Seedance task status %q", taskResult.Status)
 		}
-	} else if err = common.Unmarshal(responseBody, &responseItems); err == nil && responseItems.IsSuccess() {
+	} else if IsKlingVideoPollingChannel(ch) {
+		if err := ValidateKlingVideoPoll(ch, task, responseBody); err != nil {
+			return err
+		}
+		if taskResult, err = adaptor.ParseTaskResult(responseBody); err != nil {
+			return err
+		}
+	} else if !UsesNativeVideoReceipt(ch.Type, task.GetUpstreamTaskID()) && common.Unmarshal(responseBody, &responseItems) == nil && responseItems.IsSuccess() {
 		logger.LogDebug(ctx, "updateVideoSingleTask parsed as new api response format: %+v", responseItems)
 		t := responseItems.Data
 		taskResult = taskInfoFromNewAPIResponse(&t)
@@ -905,7 +998,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 
 	if seedance || sand {
-		task.Data = responseBody
+		task.Data = task.ApplyVideoIdentity(taskResult, responseBody)
 	} else {
 		task.Data = redactVideoResponseBody(responseBody)
 	}
@@ -913,29 +1006,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	logger.LogDebug(ctx, "updateVideoSingleTask taskResult: %+v", taskResult)
 
 	now := time.Now().Unix()
-	if taskResult.Status == "" {
-		//taskResult = relaycommon.FailTaskInfo("upstream returned empty status")
-		errorResult := &dto.GeneralErrorResponse{}
-		if err = common.Unmarshal(responseBody, &errorResult); err == nil {
-			openaiError := errorResult.TryToOpenAIError()
-			if openaiError != nil {
-				// 返回规范的 OpenAI 错误格式，提取错误信息，判断错误是否为任务失败
-				if openaiError.Code == "429" {
-					// 429 错误通常表示请求过多或速率限制，暂时不认为是任务失败，保持原状态等待下一轮轮询
-					return nil
-				}
-
-				// 其他错误认为是任务失败，记录错误信息并更新任务状态
-				taskResult = relaycommon.FailTaskInfo("upstream returned error")
-			} else {
-				// unknown error format, log original response
-				logger.LogError(ctx, fmt.Sprintf("Task %s returned empty status with unrecognized error format, response: %s", taskId, string(responseBody)))
-				taskResult = relaycommon.FailTaskInfo("upstream returned unrecognized message")
-			}
-		}
+	if taskResult == nil || taskResult.Status == "" {
+		return fmt.Errorf("missing upstream status for task %s", taskId)
 	}
-
-	shouldSettle := false
 
 	task.Status = model.TaskStatus(taskResult.Status)
 	switch taskResult.Status {
@@ -963,7 +1036,6 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 			// No URL from adaptor — construct proxy URL using public task ID
 			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
 		}
-		shouldSettle = true
 	case model.TaskStatusFailure:
 		logger.LogJson(ctx, fmt.Sprintf("Task %s failed", taskId), task)
 		task.Status = model.TaskStatusFailure
@@ -983,12 +1055,11 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 
 	isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 	if isDone && snap.Status != task.Status {
-		won, err := PersistPolledTask(ctx, task, snap.Status)
+		won, err := PersistVideoTaskResult(ctx, adaptor, task, snap.Status, taskResult)
 		if err != nil {
 			return err
 		} else if !won {
 			logger.LogWarn(ctx, fmt.Sprintf("Task %s CAS lost or no-op update, skip billing", task.TaskID))
-			shouldSettle = false
 		}
 	} else if !snap.Equal(task.Snapshot()) {
 		if _, err := task.UpdateWithStatus(snap.Status); err != nil {
@@ -999,50 +1070,38 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		logger.LogDebug(ctx, "No update needed for task %s", task.TaskID)
 	}
 
-	if shouldSettle {
-		settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
-	}
-
 	return nil
 }
 
 func redactVideoResponseBody(body []byte) []byte {
-	var m map[string]any
-	if err := common.Unmarshal(body, &m); err != nil {
-		return body
-	}
-	resp, _ := m["response"].(map[string]any)
-	if m["object"] == "interaction" {
-		steps, _ := m["steps"].([]any)
-		for _, step := range steps {
-			item, _ := step.(map[string]any)
-			parts, _ := item["content"].([]any)
-			for _, part := range parts {
-				media, _ := part.(map[string]any)
-				if media["type"] == "video" || media["type"] == "image" {
-					delete(media, "data")
+	// Only rewrite the fields containing inline media. Provider task IDs,
+	// output arrays and usage counters must keep their original JSON types.
+	root := gjson.ParseBytes(body)
+	if root.Get("object").Str == "interaction" {
+		for i, step := range root.Get("steps").Array() {
+			for j, media := range step.Get("content").Array() {
+				kind := media.Get("type").Str
+				if (kind == "video" || kind == "image") && media.Get("data").Exists() {
+					body, _ = sjson.DeleteBytes(body, fmt.Sprintf("steps.%d.content.%d.data", i, j))
 				}
 			}
 		}
 	}
-	if resp != nil {
-		delete(resp, "bytesBase64Encoded")
-		if v, ok := resp["video"].(string); ok {
-			resp["video"] = truncateBase64(v)
-		}
-		if vs, ok := resp["videos"].([]any); ok {
-			for i := range vs {
-				if vm, ok := vs[i].(map[string]any); ok {
-					delete(vm, "bytesBase64Encoded")
-				}
-			}
+	resp := root.Get("response")
+	if resp.Get("bytesBase64Encoded").Exists() {
+		body, _ = sjson.DeleteBytes(body, "response.bytesBase64Encoded")
+	}
+	if video := resp.Get("video"); video.Type == gjson.String {
+		if truncated := truncateBase64(video.Str); truncated != video.Str {
+			body, _ = sjson.SetBytes(body, "response.video", truncated)
 		}
 	}
-	b, err := common.Marshal(m)
-	if err != nil {
-		return body
+	for i, video := range resp.Get("videos").Array() {
+		if video.Get("bytesBase64Encoded").Exists() {
+			body, _ = sjson.DeleteBytes(body, fmt.Sprintf("response.videos.%d.bytesBase64Encoded", i))
+		}
 	}
-	return b
+	return body
 }
 
 func truncateBase64(s string) string {
@@ -1059,26 +1118,143 @@ func truncateBase64(s string) string {
 //  2. taskResult.TotalTokens > 0 → 按 token 重算
 //  3. 都不满足 → 保持预扣额度不变
 func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
-	// 0. 按次计费的任务不做差额结算
-	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
-		logger.LogInfo(ctx, fmt.Sprintf("任务 %s 按次计费，跳过差额结算", task.TaskID))
-		return
+	if a := videoTaskBillingAdjustment(ctx, adaptor, task, taskResult); a != nil {
+		recalculateTaskQuota(ctx, task, a.quota, a.reason, a.other)
 	}
-	if RecalculateTaskQuotaByTieredExpr(ctx, task, taskResult) {
-		return
+}
+
+// The polling worker and synchronous fetch share one terminal CAS. A failed
+// account update rolls the success transition back so polling can retry.
+func PersistVideoTaskResult(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, from model.TaskStatus, result *relaycommon.TaskInfo) (bool, error) {
+	if from == model.TaskStatusSuccess || from == model.TaskStatusFailure || task.AwaitingBilling() {
+		return false, nil
+	}
+	var a *videoTaskAdjustment
+	if task.Status == model.TaskStatusSuccess {
+		task.HideModeratedVideo()
+		a = videoTaskBillingAdjustment(ctx, adaptor, task, result)
+		if a == nil || a.quota < 0 || (!taskCostDeferred(task) && a.quota == task.Quota) ||
+			(taskCostDeferred(task) && task.PrivateData.BillingContext.CostSettled) {
+			return task.UpdateWithStatus(from)
+		}
+	} else {
+		a = xaiVideoFailureFee(task)
+		if a == nil {
+			return PersistPolledTask(ctx, task, from)
+		}
+	}
+	if taskIsSubscription(task) && a.quota > task.Quota {
+		// Claim the delivery before trying a debit that the subscription cap
+		// can reject. A stale timeout can no longer refund this reservation.
+		pending := *task
+		pending.PrivateData.PendingVideoSettlement = &model.VideoSettlement{
+			Failed: task.Status == model.TaskStatusFailure, Quota: a.quota, Reason: a.reason, Other: a.other,
+			Data: task.Data, ResultURL: task.PrivateData.ResultURL,
+		}
+		pending.Status, pending.Data, pending.PrivateData.ResultURL = model.TaskStatusInProgress, nil, ""
+		pending.FailReason = ""
+		pending.UpdatedAt = common.GetTimestamp()
+		if pending.FinishTime == 0 {
+			pending.FinishTime = pending.UpdatedAt
+		}
+		won, err := pending.UpdateWithStatus(from)
+		if err != nil || !won {
+			return won, err
+		}
+		*task = pending
+		return finishPendingVideoSettlement(ctx, task)
+	}
+	return commitVideoAdjustment(ctx, task, from, a)
+}
+
+func RetryPendingVideoSettlement(ctx context.Context, task *model.Task) (bool, error) {
+	won, err := task.ClaimVideoSettlementRetry(ctx)
+	if err != nil || !won {
+		return false, err
+	}
+	return finishPendingVideoSettlement(ctx, task)
+}
+
+func finishPendingVideoSettlement(ctx context.Context, task *model.Task) (bool, error) {
+	plan := task.PrivateData.PendingVideoSettlement
+	if plan == nil {
+		return false, errors.New("missing video settlement")
+	}
+	delivered := *task
+	delivered.Status, delivered.Progress, delivered.Data = model.TaskStatusSuccess, "100%", plan.Data
+	delivered.PrivateData.PendingVideoSettlement, delivered.PrivateData.ResultURL = nil, plan.ResultURL
+	delivered.HideModeratedVideo()
+	var won bool
+	var err error
+	if plan.Failed && plan.Quota == 0 {
+		delivered.Status, delivered.FailReason = model.TaskStatusFailure, plan.Reason
+		won, err = refundTaskQuota(ctx, &delivered, task.Status, plan.Reason, false)
+	} else {
+		if plan.Failed {
+			delivered.Status, delivered.FailReason = model.TaskStatusFailure, plan.Reason
+		}
+		quota := plan.Quota
+		// A pre-upgrade settlement may have frozen the adaptor-multiplied
+		// hold when the provider returned no usage. Actual quotes stay frozen.
+		if bc := task.PrivateData.BillingContext; plan.Reason == videoReservedQuotaReason && bc != nil && bc.TieredBillingSnapshot != nil {
+			quota = bc.TieredBillingSnapshot.EstimatedQuotaAfterGroup
+		}
+		won, err = commitVideoAdjustment(ctx, &delivered, task.Status, &videoTaskAdjustment{
+			quota: quota, reason: plan.Reason, other: plan.Other,
+		})
+	}
+	if won && err == nil {
+		*task = delivered
+	}
+	return won, err
+}
+
+func commitVideoAdjustment(ctx context.Context, task *model.Task, from model.TaskStatus, a *videoTaskAdjustment) (bool, error) {
+	delivered := *task
+	delivered.Quota = a.quota
+	params := videoAdjustmentLogParams(ctx, &delivered, task.Quota, a.reason, a.other)
+	won, err := commitTerminalTaskAccounting(ctx, task, from, a.quota, false, params)
+	if !errors.Is(err, model.ErrImageTaskSubscriptionDeleted) && !errors.Is(err, model.ErrImageTaskWalletDeleted) {
+		return won, err
+	}
+	failed := *task
+	failed.FailVideoBilling()
+	won, err = refundTaskQuota(ctx, &failed, from, failed.FailReason, false)
+	if won && err == nil {
+		*task = failed
+	}
+	return won, err
+}
+
+const videoReservedQuotaReason = "任务完成，按预扣额度结算"
+
+func videoTaskBillingAdjustment(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) *videoTaskAdjustment {
+	bc := task.PrivateData.BillingContext
+	if bc != nil && bc.TieredBillingSnapshot != nil {
+		if a := tieredVideoTaskAdjustment(ctx, task, taskResult); a != nil {
+			return a
+		}
+		// Use the original expression estimate when the provider supplies no
+		// billable usage. This also settles outstanding older multiplied quotes.
+		snap := bc.TieredBillingSnapshot
+		return &videoTaskAdjustment{quota: snap.EstimatedQuotaAfterGroup, reason: "按表达式预估额度结算"}
+	}
+	if bc != nil && bc.PerCallBilling {
+		logger.LogInfo(ctx, fmt.Sprintf("任务 %s 按次计费，跳过差额结算", task.TaskID))
+		return nil
 	}
 	// 1. 优先让 adaptor 决定最终额度
-	if actualQuota := adaptor.AdjustBillingOnComplete(task, taskResult); actualQuota > 0 {
-		RecalculateTaskQuota(ctx, task, actualQuota, "adaptor计费调整")
-		return
+	if adaptor != nil {
+		if actualQuota := adaptor.AdjustBillingOnComplete(task, taskResult); actualQuota > 0 {
+			return &videoTaskAdjustment{quota: actualQuota, reason: "adaptor计费调整"}
+		}
 	}
 	// 2. 回退到 token 重算
-	if taskResult.TotalTokens > 0 {
-		RecalculateTaskQuotaByTokens(ctx, task, taskResult.TotalTokens)
-		return
+	if taskResult.TotalTokens > 0 || taskResult.TokenUsageReported {
+		return tokenVideoTaskAdjustment(task, max(taskResult.TotalTokens, taskResult.CompletionTokens+taskResult.PromptTokens))
 	}
 	// 3. 无调整，保持预扣额度
-	RecalculateTaskQuota(ctx, task, task.Quota, "任务完成，按预扣额度结算")
+	return &videoTaskAdjustment{quota: task.Quota, reason: videoReservedQuotaReason}
 }
 
 // SettleTaskBillingOnComplete lets non-polling task fetch paths reuse the
@@ -1087,12 +1263,21 @@ func SettleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 	settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
 }
 
+var taskPollCursor model.TaskPollCursor
+
 // RunTaskPollingOnce runs one iteration of async task polling with context and progress reporting
 func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, total int)) map[string]interface{} {
 	if reportProgress == nil {
 		reportProgress = func(int, int) {}
 	}
-	allTasks := model.GetAllUnFinishSyncTasks(constant.TaskQueryLimit)
+	if err := RetryTaskSubmissionAccounting(ctx, 100); err != nil {
+		logger.LogError(ctx, fmt.Sprintf("retry task submission accounting: %v", err))
+	}
+	allTasks, err := taskPollCursor.Next(ctx, constant.TaskQueryLimit)
+	if err != nil {
+		logger.LogError(ctx, fmt.Sprintf("load task polling page: %v", err))
+	}
+	defer sweepTimedOutTasks(ctx)
 	totalTasks := len(allTasks)
 
 	if totalTasks == 0 {
@@ -1103,8 +1288,7 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 	}
 
 	platformTask := make(map[constant.TaskPlatform][]*model.Task)
-	imageTaskChannelM := make(map[int][]string)
-	imageTaskM := make(map[string]*model.Task)
+	imageTasks := make(map[int][]*model.Task)
 
 	for _, t := range allTasks {
 		if ctx.Err() != nil {
@@ -1115,6 +1299,12 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 			}
 		}
 
+		if t.PrivateData.PendingVideoSettlement != nil {
+			if _, err := RetryPendingVideoSettlement(ctx, t); err != nil {
+				logger.LogError(ctx, fmt.Sprintf("retry video task settlement %s: %v", t.TaskID, err))
+			}
+			continue
+		}
 		if t.PrivateData.PendingImageSettlement != nil {
 			if _, err := RetryImageSettlement(ctx, t); err != nil {
 				logger.LogError(ctx, fmt.Sprintf("retry image task settlement %s: %v", t.TaskID, err))
@@ -1122,11 +1312,8 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 			continue
 		}
 		if IsImageAsyncTask(t) {
-			upstreamID := strings.TrimSpace(t.PrivateData.UpstreamTaskID)
-			if upstreamID != "" {
-				imageTaskM[upstreamID] = t
-				imageTaskChannelM[t.ChannelId] = append(imageTaskChannelM[t.ChannelId], upstreamID)
-				continue
+			if strings.TrimSpace(t.PrivateData.UpstreamTaskID) != "" {
+				imageTasks[t.ChannelId] = append(imageTasks[t.ChannelId], t)
 			}
 			continue
 		}
@@ -1141,7 +1328,7 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 			_ = channelId
 		}
 	}
-	totalChannels += len(imageTaskChannelM)
+	totalChannels += len(imageTasks)
 
 	for platform, tasks := range platformTask {
 		if len(tasks) == 0 {
@@ -1159,7 +1346,7 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 					nullTaskIds = append(nullTaskIds, task.ID)
 					continue
 				}
-				for _, id := range splitTaskUpstreamIDs(upstreamID) {
+				for _, id := range taskPollingIDs(task) {
 					taskM[id] = task
 					taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], id)
 				}
@@ -1195,21 +1382,16 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 		}
 	}
 
-	if len(imageTaskChannelM) > 0 {
-		for _ = range imageTaskChannelM {
-			if ctx.Err() != nil {
-				break
-			}
-			processedChannels++
-			reportProgress(processedChannels, totalChannels)
+	for channelID, tasks := range imageTasks {
+		if ctx.Err() != nil {
+			break
 		}
-
-		if err := UpdateImageTasks(ctx, imageTaskChannelM, imageTaskM); err != nil {
-			common.SysLog(fmt.Sprintf("UpdateImageTasks fail: %s", err))
+		processedChannels++
+		reportProgress(processedChannels, totalChannels)
+		if err := updateImageTasks(ctx, channelID, tasks); err != nil {
+			logger.LogError(ctx, fmt.Sprintf("Channel #%d failed to update image async tasks: %s", channelID, err))
 		}
 	}
-
-	sweepTimedOutTasks(ctx)
 
 	return map[string]interface{}{
 		"total_tasks":        totalTasks,
@@ -1234,7 +1416,7 @@ func groupTasksForPolling(tasks []*model.Task) [][]*model.Task {
 		var batch []*model.Task
 		seen := make(map[string]bool)
 		for _, task := range channelTasks {
-			ids := splitTaskUpstreamIDs(task.GetUpstreamTaskID())
+			ids := taskPollingIDs(task)
 			collision := false
 			for _, id := range ids {
 				if seen[id] {

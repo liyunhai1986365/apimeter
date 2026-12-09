@@ -347,6 +347,7 @@ func (*recordingBillingSettler) Settle(int) error { return nil }
 func (*recordingBillingSettler) Refund(*gin.Context) {}
 
 func (*recordingBillingSettler) RefundImageTask(*gin.Context, int) {}
+func (*recordingBillingSettler) RefundNow(*gin.Context) error      { return nil }
 
 func (*recordingBillingSettler) NeedsRefund() bool { return false }
 

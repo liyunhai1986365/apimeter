@@ -1,6 +1,7 @@
 package ali
 
 import (
+	"bytes"
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
@@ -141,6 +142,7 @@ func TestMultimodalEmbeddingResponse(t *testing.T) {
 				RelayFormat: types.RelayFormatEmbedding,
 				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: tt.model},
 			}
+			c.Set(embeddingCountKey, len(tt.wantData))
 			info.SetEstimatePromptTokens(tt.estimate)
 			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tt.body))}
 
@@ -158,6 +160,49 @@ func TestMultimodalEmbeddingResponse(t *testing.T) {
 			var got dto.EmbeddingResponse
 			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &got))
 			assert.Equal(t, dto.EmbeddingResponse{Object: "list", Data: tt.wantData, Model: tt.model, Usage: *tt.wantUsage}, got)
+		})
+	}
+}
+
+func TestNativeBatchDelivery(t *testing.T) {
+	const q3 = "qwen3-vl-embedding"
+	for _, tc := range []struct {
+		name, model string
+		fused       bool
+		indexes     []int
+		ok          bool
+	}{
+		{"independent", q3, false, []int{0, 1}, true},
+		{"out of order", q3, false, []int{1, 0}, true},
+		{"incomplete", q3, false, []int{0}, false},
+		{"duplicate", q3, false, []int{0, 0}, false},
+		{"out of range", q3, false, []int{0, 2}, false},
+		{"fusion override", q3, true, []int{0}, true},
+		{"fusion only", "qwen2.5-vl-embedding", false, []int{0}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(writer)
+			input, err := common.Marshal(gin.H{"model": tc.model, "input": gin.H{"contents": []string{"a", "b"}}, "parameters": gin.H{"enable_fusion": tc.fused}})
+			require.NoError(t, err)
+			RecordMultimodalEmbeddingCount(c, input)
+			rows := make([]gin.H, len(tc.indexes))
+			for i, idx := range tc.indexes {
+				rows[i] = gin.H{"index": idx, "embedding": []float64{0.5}}
+			}
+			raw, err := common.Marshal(gin.H{"output": gin.H{"embeddings": rows}})
+			require.NoError(t, err)
+			response := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(raw))}
+			apiErr, usage := MultimodalEmbeddingHandler(c, response, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: tc.model}})
+			if tc.ok {
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+			} else {
+				require.NotNil(t, apiErr)
+				require.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+				require.Nil(t, usage)
+				require.Empty(t, writer.Body.String())
+			}
 		})
 	}
 }

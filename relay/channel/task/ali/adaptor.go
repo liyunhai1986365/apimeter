@@ -342,9 +342,9 @@ func wan3TaskSubmitRequest(req Wan3VideoRequest) relaycommon.TaskSubmitReq {
 			taskReq.Size = *req.Parameters.Resolution
 		}
 		if req.Parameters.Duration != nil {
-			taskReq.Duration = *req.Parameters.Duration
-			if taskReq.Duration == -1 {
-				taskReq.Duration = 30
+			taskReq.Duration = req.Parameters.Duration
+			if *taskReq.Duration == -1 {
+				taskReq.Duration = lo.ToPtr(30)
 			}
 		}
 		parametersBytes, _ := common.Marshal(req.Parameters)
@@ -423,9 +423,8 @@ func (a *TaskAdaptor) convertToWan3Request(info *relaycommon.RelayInfo, req rela
 				return nil, errors.Wrap(err, "convert seconds to int failed")
 			}
 			wan3Req.Parameters.Duration = &duration
-		} else if req.Duration != 0 {
-			duration := req.Duration
-			wan3Req.Parameters.Duration = &duration
+		} else {
+			wan3Req.Parameters.Duration = req.Duration
 		}
 	}
 	return wan3Req, nil
@@ -777,8 +776,8 @@ func (a *TaskAdaptor) convertToAliRequest(info *relaycommon.RelayInfo, req relay
 	}
 
 	// 处理时长
-	if req.Duration > 0 {
-		aliReq.Parameters.Duration = req.Duration
+	if req.Duration != nil && *req.Duration > 0 {
+		aliReq.Parameters.Duration = *req.Duration
 	} else if req.Seconds != "" {
 		seconds, err := strconv.Atoi(req.Seconds)
 		if err != nil {
@@ -882,6 +881,9 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 
 	// 检查错误
 	if aliResp.Code != "" {
+		if aliResp.Output.TaskID == "" {
+			c.Set(relaycommon.TaskSubmitAcceptedKey, false)
+		}
 		taskErr = service.TaskErrorWrapper(fmt.Errorf("%s: %s", aliResp.Code, aliResp.Message), "ali_api_error", resp.StatusCode)
 		if isWan3NativeRequest(c) {
 			taskErr.RawBody = responseBody
@@ -974,6 +976,7 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		taskResult.Status = model.TaskStatusInProgress
 	case "SUCCEEDED":
 		taskResult.Status = model.TaskStatusSuccess
+		taskResult.BillingResponse = respBody
 		// 阿里直接返回视频URL，不需要额外的代理端点
 		taskResult.Url = aliResp.Output.VideoURL
 	case "FAILED", "CANCELED", "UNKNOWN":

@@ -50,10 +50,17 @@ pass "robots.txt"
 fetch "/sitemap.xml" "sitemap"
 assert_content_type "sitemap" "application/xml"
 assert_body_contains "sitemap" "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
-model_url="$(awk '
-  match($0, /<loc>[^<]+\/pricing\/[^<]+/) {
-    print substr($0, RSTART + 5, RLENGTH - 5)
-    exit
+# Model names are escaped into one path segment. Categories use a nested route.
+model_url="$(awk -v base="$BASE_URL/pricing/" '
+  BEGIN { RS = "</loc>" }
+  {
+    start = index($0, "<loc>")
+    if (!start) next
+    url = substr($0, start + 5)
+    if (index(url, base) == 1 && substr(url, length(base) + 1) ~ /^[^/]+$/) {
+      print url
+      exit
+    }
   }
 ' "$TMP_DIR/sitemap.body")"
 [[ -n "$model_url" ]] || fail "sitemap contains no model detail URL"

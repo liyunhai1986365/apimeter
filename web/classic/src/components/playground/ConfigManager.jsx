@@ -21,15 +21,10 @@ import React, { useRef } from 'react';
 import { Button, Typography, Toast, Modal, Dropdown } from '@douyinfe/semi-ui';
 import { Download, Upload, RotateCcw, Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import {
-  exportConfig,
-  importConfig,
-  clearConfig,
-  hasStoredConfig,
-  getConfigTimestamp,
-} from './configStorage';
+import { exportConfig, importConfig } from './configStorage';
 
 const ConfigManager = ({
+  storage,
   currentConfig,
   onConfigImport,
   onConfigReset,
@@ -42,15 +37,8 @@ const ConfigManager = ({
   const handleExport = () => {
     try {
       // 在导出前先保存当前配置，确保导出的是最新内容
-      const configWithTimestamp = {
-        ...currentConfig,
-        timestamp: new Date().toISOString(),
-      };
-      localStorage.setItem(
-        'playground_config',
-        JSON.stringify(configWithTimestamp),
-      );
-
+      if (!storage.isCurrent()) return;
+      storage.saveConfig(currentConfig);
       exportConfig(currentConfig, messages);
       Toast.success({
         content: t('配置已导出到下载文件夹'),
@@ -75,12 +63,14 @@ const ConfigManager = ({
     try {
       const importedConfig = await importConfig(file);
 
+      if (!storage.isCurrent()) return;
       Modal.confirm({
         title: t('确认导入配置'),
         content: t('导入的配置将覆盖当前设置，是否继续？'),
         okText: t('确定导入'),
         cancelText: t('取消'),
         onOk: () => {
+          if (!storage.isCurrent()) return;
           onConfigImport(importedConfig);
           Toast.success({
             content: t('配置导入成功'),
@@ -123,7 +113,9 @@ const ConfigManager = ({
             type: 'danger',
           },
           onOk: () => {
-            clearConfig();
+            if (!storage.isCurrent()) return;
+            storage.clearConfig();
+            storage.clearMessages();
             onConfigReset({ resetMessages: true });
             Toast.success({
               content: t('配置和消息已全部重置'),
@@ -131,7 +123,8 @@ const ConfigManager = ({
             });
           },
           onCancel: () => {
-            clearConfig();
+            if (!storage.isCurrent()) return;
+            storage.clearConfig();
             onConfigReset({ resetMessages: false });
             Toast.success({
               content: t('配置已重置，对话消息已保留'),
@@ -144,14 +137,9 @@ const ConfigManager = ({
   };
 
   const getConfigStatus = () => {
-    if (hasStoredConfig()) {
-      const timestamp = getConfigTimestamp();
-      if (timestamp) {
-        const date = new Date(timestamp);
-        return t('上次保存: ') + date.toLocaleString();
-      }
-      return t('已有保存的配置');
-    }
+    const timestamp = storage.getConfigTimestamp();
+    if (timestamp)
+      return t('上次保存: ') + new Date(timestamp).toLocaleString();
     return t('暂无保存的配置');
   };
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 
 	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
@@ -31,13 +32,14 @@ import (
 
 type requestPayload struct {
 	Model             string   `json:"model"`
-	Images            []string `json:"images"`
+	Images            []string `json:"images,omitempty"`
 	Prompt            string   `json:"prompt,omitempty"`
 	Duration          int      `json:"duration,omitempty"`
-	Seed              int      `json:"seed,omitempty"`
+	Seed              *int     `json:"seed,omitempty"`
 	Resolution        string   `json:"resolution,omitempty"`
 	MovementAmplitude string   `json:"movement_amplitude,omitempty"`
-	Bgm               bool     `json:"bgm,omitempty"`
+	Bgm               *bool    `json:"bgm,omitempty"`
+	Audio             *bool    `json:"audio,omitempty"`
 	Payload           string   `json:"payload,omitempty"`
 	CallbackUrl       string   `json:"callback_url,omitempty"`
 }
@@ -86,8 +88,26 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	a.baseURL = info.ChannelBaseUrl
 }
 
+func normalizeViduImages(req *relaycommon.TaskSubmitReq) error {
+	if len(req.ReferenceImages) == 0 {
+		return nil
+	}
+	urls := make([]string, len(req.ReferenceImages))
+	for i, ref := range req.ReferenceImages {
+		urls[i] = strings.TrimSpace(ref.URL)
+		if urls[i] == "" {
+			return fmt.Errorf("reference_images[%d].url is required", i)
+		}
+	}
+	if len(req.Images) > 0 && !slices.Equal(req.Images, urls) {
+		return fmt.Errorf("images and reference_images disagree")
+	}
+	req.Images = urls
+	return nil
+}
+
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *taskdto.TaskError {
-	if err := relaycommon.ValidateBasicTaskRequest(c, info, constant.TaskActionGenerate); err != nil {
+	if err := relaycommon.ValidateBasicTaskRequestWithNormalizer(c, info, constant.TaskActionGenerate, normalizeViduImages); err != nil {
 		return err
 	}
 	req, err := relaycommon.GetTaskRequest(c)
@@ -179,8 +199,14 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	}
 
 	if vResp.State == "failed" {
-		taskErr = service.TaskErrorWrapperLocal(fmt.Errorf("task failed"), "task_failed", http.StatusBadRequest)
+		c.Set(relaycommon.TaskSubmitAcceptedKey, false)
+		taskErr = service.TaskErrorWrapper(fmt.Errorf("task failed"), "task_failed", http.StatusBadRequest)
+		taskErr.SkipRetry = true
 		return
+	}
+	vResp.TaskId = strings.TrimSpace(vResp.TaskId)
+	if vResp.TaskId == "" {
+		return "", nil, service.TaskErrorWrapper(fmt.Errorf("missing Vidu task_id"), "invalid_response", http.StatusBadGateway)
 	}
 
 	ov := dto.NewOpenAIVideo()
@@ -232,13 +258,26 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 		Model:             taskcommon.DefaultString(info.UpstreamModelName, "viduq1"),
 		Images:            req.Images,
 		Prompt:            req.Prompt,
-		Duration:          taskcommon.DefaultInt(req.Duration, 5),
+		Duration:          taskcommon.DefaultInt(lo.FromPtr(req.Duration), 5),
 		Resolution:        taskcommon.DefaultString(req.Size, "1080p"),
 		MovementAmplitude: "auto",
-		Bgm:               false,
 	}
 	if err := taskcommon.UnmarshalMetadata(req.Metadata, &r); err != nil {
 		return nil, errors.Wrap(err, "unmarshal metadata failed")
+	}
+	if r.Model == "viduq4-preview" {
+		min, max := 0, 0
+		switch info.Action {
+		case constant.TaskActionGenerate:
+			min, max = 1, 1
+		case constant.TaskActionFirstTailGenerate:
+			min, max = 2, 2
+		case constant.TaskActionReferenceGenerate:
+			min, max = 1, 15
+		}
+		if n := len(r.Images); n < min || n > max {
+			return nil, fmt.Errorf("Vidu %s requires %d to %d images", info.Action, min, max)
+		}
 	}
 	if strings.HasPrefix(r.Model, "viduq3") || r.Model == "viduq4-preview" {
 		profile, ok := viduProfiles[info.Action][r.Model]
@@ -248,10 +287,7 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 		if req.Size == "" && req.Metadata["resolution"] == nil {
 			r.Resolution = profile.resolutions[0]
 		}
-		if req.Duration == 0 && req.Metadata["duration"] == nil {
-			r.Duration = profile.duration
-		}
-		if req.Seconds != "" {
+		if req.Seconds != "" || req.Metadata["duration"] == nil {
 			d, err := taskcommon.VideoDuration(req, profile.duration, profile.min, profile.max)
 			if err != nil {
 				return nil, err

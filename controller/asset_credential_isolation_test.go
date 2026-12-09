@@ -74,13 +74,13 @@ func TestDedicatedAssetsDoNotRequireEnabledVideoKey(t *testing.T) {
 				require.Equal(t, 200, response.Code, "dedicated asset credentials should not require a video key: %s", response.Body.String())
 				require.EqualValues(t, 2, calls.Load())
 
-				// Revoking video credentials must still block non-asset resources.
+				// Creating a video still requires a usable upstream credential.
 				videoCfg := ch.GetSetting()
 				videoCfg.Protocol.ProfileID = "kling-video"
 				ch.SetSetting(videoCfg)
 				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("setting", ch.Setting).Error)
-				r.GET("/kling/v1/videos/text2video/:id", middleware.ConfigurableResource("", ""), middleware.TokenAuth(), RelayConfigurableResource)
-				response = seedanceCall(r, "GET", "/kling/v1/videos/text2video/task?model=model", "", 1)
+				r.POST("/kling/v1/videos/text2video", middleware.ConfigurableResource("", ""), middleware.TokenAuth(), RelayConfigurableResource)
+				response = seedanceCall(r, "POST", "/kling/v1/videos/text2video", `{"model_name":"model","prompt":"scene"}`, 1)
 				if smart {
 					require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
 					require.Contains(t, response.Body.String(), "get_channel_failed")

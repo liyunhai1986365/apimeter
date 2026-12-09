@@ -723,3 +723,27 @@ func TestHandleGroupRatioUsesSelectedAgentGroupFromAutoRouting(t *testing.T) {
 	require.Equal(t, 0.24, info.AgentBillingSnapshot.BaseGroupRatio)
 	require.Equal(t, 0.31, info.AgentBillingSnapshot.ChargedGroupRatio)
 }
+
+func TestRetryPriceUsesSelectedAgentGroupAlias(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{
+		TokenGroup: "primary-alias", UsingGroup: "primary-system", UserGroup: "member",
+		AgentContext: &types.AgentContext{
+			AgentID: 3,
+			Groups: map[string]types.AgentGroup{
+				"primary-alias": {GroupName: "primary-alias", SystemGroupName: "primary-system", AgentRatio: 1, Available: true},
+				"backup-alias":  {GroupName: "backup-alias", SystemGroupName: "backup-system", AgentRatio: 4, Available: true},
+			},
+			GroupRatios: map[string]float64{"primary-system": 2, "backup-system": 5},
+		},
+		PriceData: types.PriceData{ModelRatio: 1},
+	}
+	require.Equal(t, 2.0, HandleGroupRatio(ctx, info).GroupRatio)
+	common.SetContextKey(ctx, constant.ContextKeyAutoGroup, "backup-system")
+	common.SetContextKey(ctx, constant.ContextKeyAgentSelectedGroup, "backup-alias")
+	require.NoError(t, RefreshRequestGroupPrice(ctx, info, 10, &types.TokenCountMeta{}))
+	require.Equal(t, "backup-system", info.UsingGroup)
+	require.Equal(t, 5.0, info.PriceData.GroupRatioInfo.GroupRatio)
+	require.Equal(t, 4.0, info.AgentBillingSnapshot.BaseGroupRatio)
+	require.Equal(t, info.PriceData.QuotaToPreConsume, info.AgentBillingSnapshot.ChargedEstimatedQuota)
+}

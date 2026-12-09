@@ -18,35 +18,29 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useState, useCallback } from 'react'
 import { DEFAULT_CONFIG, DEFAULT_PARAMETER_ENABLED } from '../constants'
-import {
-  loadConfig,
-  saveConfig,
-  loadParameterEnabled,
-  saveParameterEnabled,
-  loadMessages,
-  saveMessages,
-} from '../lib'
+import { createPlaygroundStorage } from '../lib/storage'
 import type { Message, PlaygroundConfig, ParameterEnabled } from '../types'
 
 /**
  * Main state management hook for playground
  */
 export function usePlaygroundState() {
-  // Load initial state from localStorage
+  const [storage] = useState(createPlaygroundStorage)
+
   const [config, setConfig] = useState<PlaygroundConfig>(() => {
-    const savedConfig = loadConfig()
+    const savedConfig = storage.loadConfig()
     return { ...DEFAULT_CONFIG, ...savedConfig }
   })
 
   const [parameterEnabled, setParameterEnabled] = useState<ParameterEnabled>(
     () => {
-      const saved = loadParameterEnabled()
+      const saved = storage.loadParameterEnabled()
       return { ...DEFAULT_PARAMETER_ENABLED, ...saved }
     }
   )
 
   const [messages, setMessages] = useState<Message[]>(() => {
-    return loadMessages() || []
+    return storage.loadMessages()
   })
 
   // Update config with automatic save
@@ -54,11 +48,11 @@ export function usePlaygroundState() {
     <K extends keyof PlaygroundConfig>(key: K, value: PlaygroundConfig[K]) => {
       setConfig((prev) => {
         const updated = { ...prev, [key]: value }
-        saveConfig(updated)
+        storage.saveConfig(updated)
         return updated
       })
     },
-    []
+    [storage]
   )
 
   // Update parameter enabled with automatic save
@@ -66,11 +60,11 @@ export function usePlaygroundState() {
     (key: keyof ParameterEnabled, value: boolean) => {
       setParameterEnabled((prev) => {
         const updated = { ...prev, [key]: value }
-        saveParameterEnabled(updated)
+        storage.saveParameterEnabled(updated)
         return updated
       })
     },
-    []
+    [storage]
   )
 
   // Update messages with automatic save
@@ -79,11 +73,11 @@ export function usePlaygroundState() {
       setMessages((prev) => {
         const newMessages =
           typeof updater === 'function' ? updater(prev) : updater
-        saveMessages(newMessages)
+        storage.saveMessages(newMessages)
         return newMessages
       })
     },
-    []
+    [storage]
   )
 
   // Clear all messages
@@ -95,11 +89,12 @@ export function usePlaygroundState() {
   const resetConfig = useCallback(() => {
     setConfig(DEFAULT_CONFIG)
     setParameterEnabled(DEFAULT_PARAMETER_ENABLED)
-    saveConfig(DEFAULT_CONFIG)
-    saveParameterEnabled(DEFAULT_PARAMETER_ENABLED)
-  }, [])
+    storage.saveConfig(DEFAULT_CONFIG)
+    storage.saveParameterEnabled(DEFAULT_PARAMETER_ENABLED)
+  }, [storage])
 
   return {
+    requestUserId: storage.requestUserId,
     // State
     config,
     parameterEnabled,

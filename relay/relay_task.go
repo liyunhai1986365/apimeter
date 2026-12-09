@@ -24,28 +24,88 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // TaskSubmitAcceptedKey records HTTP acceptance before response parsing or persistence.
-const TaskSubmitAcceptedKey = "task_submit_upstream_accepted"
+const TaskSubmitAcceptedKey = relaycommon.TaskSubmitAcceptedKey
 
 type TaskSubmitResult struct {
 	UpstreamTaskID string
 	TaskData       []byte
 	Platform       constant.TaskPlatform
 	Quota          int
-	//PerCallPrice   types.PriceData
+	response       *taskSubmitResponse
 }
 
-const tieredTaskEstimatedCompletionTokens = 250000
+// Task adaptors render a short, non-streaming acknowledgement in DoResponse.
+// Keep its headers and bytes private until the controller has stored the task.
+type taskSubmitResponse struct {
+	gin.ResponseWriter
+	header  http.Header
+	body    bytes.Buffer
+	status  int
+	written bool
+}
+
+func (w *taskSubmitResponse) Header() http.Header { return w.header }
+func (w *taskSubmitResponse) Status() int         { return w.status }
+func (w *taskSubmitResponse) Size() int {
+	if !w.written {
+		return -1
+	}
+	return w.body.Len()
+}
+func (w *taskSubmitResponse) Written() bool { return w.written }
+func (w *taskSubmitResponse) WriteHeader(code int) {
+	if !w.written {
+		w.status = code
+	}
+}
+func (w *taskSubmitResponse) WriteHeaderNow() { w.written = true }
+func (w *taskSubmitResponse) Flush()          { w.WriteHeaderNow() }
+func (w *taskSubmitResponse) Write(p []byte) (int, error) {
+	w.WriteHeaderNow()
+	return w.body.Write(p)
+}
+func (w *taskSubmitResponse) WriteString(s string) (int, error) {
+	w.WriteHeaderNow()
+	return w.body.WriteString(s)
+}
+
+func (r *TaskSubmitResult) PublishResponse(c *gin.Context) {
+	if w := r.response; w != nil && w.written {
+		for key, values := range w.header {
+			c.Writer.Header()[key] = values
+		}
+		c.Data(w.status, w.header.Get("Content-Type"), w.body.Bytes())
+	}
+}
+
+func nativeAsyncVideo(info *relaycommon.RelayInfo) bool {
+	name := info.UpstreamModelName
+	switch info.ChannelType {
+	case constant.ChannelTypeMiniMax:
+		return name == "MiniMax-H3" || name == "MiniMax-H3-Max"
+	case constant.ChannelTypeVertexAi:
+		return strings.HasPrefix(name, "gemini-omni-")
+	case constant.ChannelTypeKling:
+		return name == "kling-4.0"
+	case constant.ChannelTypeXai:
+		return strings.HasPrefix(name, "grok-imagine-video")
+	case constant.ChannelTypeVidu:
+		return strings.HasPrefix(name, "viduq3") || name == "viduq4-preview"
+	}
+	return false
+}
 
 // ResolveOriginTask 处理基于已有任务的提交（remix / continuation）：
 // 查找原始任务、从中提取模型名称、将渠道锁定到原始任务的渠道
-// （通过 info.LockedChannel，重试时复用同一渠道并轮换 key），
+// （通过 info.LockedChannel，重试时复用原渠道和账号），
 // 以及提取 OtherRatios（时长、分辨率）。
 // 该函数在控制器的重试循环之前调用一次，其结果通过 info 字段和上下文持久化。
 func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
@@ -69,7 +129,14 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 
 	// 查找原始任务
-	originTask, exist, err := model.GetByTaskId(info.UserId, info.OriginTaskID)
+	var originTask *model.Task
+	var exist bool
+	var err error
+	if c.Param("video_id") == info.OriginTaskID {
+		originTask, exist, err = service.LookupVideoTask(c)
+	} else {
+		originTask, exist, err = model.GetByTaskId(info.UserId, info.OriginTaskID)
+	}
 	if err != nil {
 		return service.TaskErrorWrapper(err, "get_origin_task_failed", http.StatusInternalServerError)
 	}
@@ -78,7 +145,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 
 	// 从原始任务推导模型名称
-	if info.OriginModelName == "" {
+	if info.Action == constant.TaskActionRemix || info.OriginModelName == "" {
 		if originTask.Properties.OriginModelName != "" {
 			info.OriginModelName = originTask.Properties.OriginModelName
 		} else if originTask.Properties.UpstreamModelName != "" {
@@ -92,32 +159,67 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 		}
 	}
 
-	// 锁定到原始任务的渠道（重试时复用同一渠道，轮换 key）
+	if accessErr := service.CheckVideoTaskAccess(c, originTask); accessErr != nil {
+		return accessErr
+	}
+	if originTask.AwaitingBilling() {
+		return service.VideoSettlementPendingError(c)
+	}
 	ch, err := model.RequirePlatformChannel(model.GetChannelById(originTask.ChannelId, true))
+	if err != nil || ch == nil || ch.Status != common.ChannelStatusEnabled {
+		return service.TaskErrorWrapperLocal(errors.New("original task channel unavailable"), "channel_not_found", http.StatusBadRequest)
+	}
+	if info.Action == constant.TaskActionRemix && ch.Type != constant.ChannelTypeSora && ch.Type != constant.ChannelTypeOpenAI {
+		return service.TaskErrorWrapperLocal(errors.New("original task does not support video remix"), "unsupported_task_action", http.StatusBadRequest)
+	}
+	key, err := originTask.SubmissionKey(ch)
 	if err != nil {
-		return service.TaskErrorWrapperLocal(err, "channel_not_found", http.StatusBadRequest)
+		return service.TaskErrorWrapperLocal(err, "channel_no_available_key", http.StatusServiceUnavailable)
 	}
-	if ch.Status != common.ChannelStatusEnabled {
-		return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is disabled"), "task_channel_disable", http.StatusBadRequest)
-	}
-	info.LockedChannel = ch
-
-	if originTask.ChannelId != info.ChannelId {
-		key, _, newAPIError := ch.GetNextEnabledKey()
-		if newAPIError != nil {
-			return service.TaskErrorWrapper(newAPIError, "channel_no_available_key", newAPIError.StatusCode)
+	// Remix creates a new paid task. The original credential and model must
+	// still be enabled for this caller's route.
+	if raw, pinned := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId); pinned {
+		if fmt.Sprint(raw) != strconv.Itoa(ch.Id) {
+			return service.TaskErrorWrapperLocal(errors.New("original channel outside token scope"), "channel_not_allowed", http.StatusForbidden)
 		}
-		common.SetContextKey(c, constant.ContextKeyChannelKey, key)
-		common.SetContextKey(c, constant.ContextKeyChannelType, ch.Type)
-		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, ch.GetBaseURL())
-		common.SetContextKey(c, constant.ContextKeyChannelId, originTask.ChannelId)
-		common.SetContextKey(c, constant.ContextKeyChannelRetryEnabled, ch.IsRetryEnabled())
-
-		info.ChannelBaseUrl = ch.GetBaseURL()
-		info.ChannelId = originTask.ChannelId
-		info.ChannelType = ch.Type
-		info.ApiKey = key
+	} else {
+		group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+		groups := service.ResolveTokenGroupChain(c, group)
+		if len(groups) == 0 {
+			if group == "auto" {
+				groups = service.GetUserAutoGroup(info.UserGroup)
+			} else {
+				groups = []string{group}
+			}
+		}
+		var selected string
+		for _, candidate := range groups {
+			if model.IsChannelEnabledForGroupModel(candidate, info.OriginModelName, ch.Id) {
+				selected = candidate
+				break
+			}
+		}
+		if selected == "" {
+			return service.TaskErrorWrapperLocal(errors.New("original model outside token group"), "model_not_allowed", http.StatusForbidden)
+		}
+		info.UsingGroup = selected
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, selected)
+		common.SetContextKey(c, constant.ContextKeyAutoGroup, selected)
 	}
+	if common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
+		limits, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
+		if _, ok := limits[ratio_setting.FormatMatchingModelName(info.OriginModelName)]; !ok || info.OriginModelName == "" {
+			return service.TaskErrorWrapperLocal(errors.New("original model outside token scope"), "model_not_allowed", http.StatusForbidden)
+		}
+	}
+	_, index, keyErr := ch.GetNextEnabledKeyMatching(func(candidate string, _ int) bool { return candidate == key })
+	if keyErr != nil {
+		return service.TaskErrorWrapperLocal(errors.New("original task credential unavailable"), "channel_no_available_key", http.StatusServiceUnavailable)
+	}
+	info.OriginTaskKeyIndex = index
+	info.LockedChannel = ch
+	info.OriginTaskID = originTask.GetUpstreamTaskID()
+	info.OriginTaskKey, info.OriginTaskBaseURL = key, originTask.VideoBaseURL(ch.GetBaseURL())
 
 	// 提取 remix 参数（时长、分辨率 → OtherRatios）
 	if info.Action == constant.TaskActionRemix {
@@ -152,13 +254,21 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 
 // RelayTaskSubmit 完成 task 提交的全部流程（每次尝试调用一次）：
 // 刷新渠道元数据 → 确定 platform/adaptor → 验证请求 →
-// 估算计费(EstimateBilling) → 计算价格 → 预扣费（仅首次）→
+// 估算计费(EstimateBilling) → 计算价格 → 预扣或补足额度 →
 // 构建/发送/解析上游请求 → 提交后计费调整(AdjustBillingOnSubmit)。
 // 控制器负责 defer Refund 和成功后 Settle。
-func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitResult, *dto.TaskError) {
+func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskSubmitResult, submitErr *dto.TaskError) {
+	if info.TaskRelayInfo != nil {
+		info.InlineVideoResult = nil
+	}
+	if info.TaskRelayInfo != nil && info.TokenStack != nil {
+		// Rebuild price inputs when a retry selects another provider.
+		info.TokenStack = nil
+		info.BillingRequestInput = nil
+	}
 	info.InitChannelMeta(c)
 	officialSand := info.ChannelType == constant.ChannelTypeConfigurable && info.ChannelSetting.Protocol != nil &&
-		info.ChannelSetting.Protocol.ProfileID == relaycommon.OfficialMagiProfileID
+		relaycommon.CanonicalTaskProfile(info.ChannelSetting.Protocol.ProfileID) == relaycommon.OfficialMagiProfileID
 	sandEntry := c.GetString("configurable_native_profile_id") == relaycommon.OfficialMagiProfileID
 	if sandEntry && !officialSand {
 		return nil, service.TaskErrorWrapperLocal(errors.New("selected channel does not support the Sand AI API"), "invalid_channel", http.StatusBadRequest)
@@ -178,8 +288,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid api platform: %s", platform), "invalid_api_platform", http.StatusBadRequest)
 	}
 	adaptor.Init(info)
-	if taskErr := adaptor.ValidateRequestAndSetAction(c, info); taskErr != nil {
-		return nil, taskErr
+	// Legacy endpoints can infer a model from the validated request or action.
+	// Named models must be mapped before validation selects a provider operation.
+	modelKnown := info.OriginModelName != ""
+	if !modelKnown {
+		if taskErr := adaptor.ValidateRequestAndSetAction(c, info); taskErr != nil {
+			return nil, taskErr
+		}
 	}
 
 	// 2. 确定模型名称
@@ -194,11 +309,27 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if err := helper.ModelMappedHelper(c, info, nil); err != nil {
 		return nil, service.TaskErrorWrapperLocal(err, "model_mapping_failed", http.StatusBadRequest)
 	}
+	if modelKnown {
+		if taskErr := adaptor.ValidateRequestAndSetAction(c, info); taskErr != nil {
+			return nil, taskErr
+		}
+	}
 	// Re-check after mapping so a generic model alias cannot bypass a
 	// model-specific duration limit when it resolves to Seedance upstream.
 	if taskReq, err := relaycommon.GetTaskRequest(c); err == nil {
 		if taskErr := relaycommon.ValidateTaskDurationBoundsForRelay(taskReq, info); taskErr != nil {
 			return nil, taskErr
+		}
+	}
+	var requestBody io.Reader
+	tokenStack := info.ChannelType == constant.ChannelTypeConfigurable && info.ChannelSetting.Protocol != nil &&
+		info.ChannelSetting.Protocol.ProfileID == relaycommon.TokenStackProfileID
+	asyncVideo := nativeAsyncVideo(info)
+	if tokenStack || asyncVideo {
+		var err error
+		requestBody, err = adaptor.BuildRequestBody(c, info)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
 		}
 	}
 
@@ -218,18 +349,11 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// 4. 价格计算：基础模型价格
 	info.OriginModelName = modelName
-	var priceDataErr error
-	var priceData = info.PriceData
-	if billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr {
-		priceData, priceDataErr = helper.ModelPriceHelper(c, info, 0, &types.TokenCountMeta{
-			MaxTokens: tieredTaskEstimatedCompletionTokens,
-		})
-		if priceDataErr == nil {
-			priceData.Quota = priceData.QuotaToPreConsume
-		}
-	} else {
-		priceData, priceDataErr = helper.ModelPriceHelperPerCall(c, info)
+	estimated := helper.TaskEstimatedCompletionTokens
+	if tokenStack {
+		estimated = info.TokenStack.EstimatedOutputTokens(info.UpstreamModelName)
 	}
+	priceData, priceDataErr := helper.TaskPrice(c, info, estimated)
 	if priceDataErr != nil {
 		return nil, service.TaskErrorWrapper(priceDataErr, "model_price_error", http.StatusBadRequest)
 	}
@@ -247,47 +371,57 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 6. 将 OtherRatios 应用到基础额度
 	applyTaskOtherRatios(info, modelName)
 
-	// 7. 预扣费（仅首次 — 重试时 info.Billing 已存在，跳过）
+	// Reserve the selected channel's estimate before dispatching a paid task.
 	if info.Billing == nil && !info.PriceData.FreeModel {
 		info.ForcePreConsume = true
 		if apiErr := service.PreConsumeBilling(c, info.PriceData.Quota, info); apiErr != nil {
 			return nil, service.TaskErrorFromAPIError(apiErr)
 		}
+	} else if info.Billing != nil && info.PriceData.Quota > info.Billing.GetPreConsumedQuota() {
+		if err := info.Billing.Reserve(info.PriceData.Quota); err != nil {
+			return nil, service.TaskErrorFromAPIError(types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry()))
+		}
+		info.FinalPreConsumedQuota = info.Billing.GetPreConsumedQuota()
 	}
 
 	// 8. 构建请求体
-	requestBody, err := adaptor.BuildRequestBody(c, info)
-	if err != nil {
-		return nil, service.TaskErrorWrapper(err, "build_request_failed", http.StatusInternalServerError)
+	if requestBody == nil {
+		var err error
+		requestBody, err = adaptor.BuildRequestBody(c, info)
+		if err != nil {
+			return nil, service.TaskErrorWrapper(err, "build_request_failed", http.StatusInternalServerError)
+		}
 	}
 
 	// 9. 发送请求
+	c.Set(common.UpstreamRequestIdKey, "")
+	c.Set(relaycommon.TaskSubmitReceiptKey, "")
+	if err := service.SetTaskDispatch(info, true); err != nil {
+		return nil, service.TaskErrorWrapperLocal(err, "task_reservation_failed", http.StatusServiceUnavailable)
+	}
+	defer func() {
+		if submitErr != nil && result == nil && !c.GetBool(TaskSubmitAcceptedKey) {
+			if err := service.SetTaskDispatch(info, false); err != nil {
+				submitErr = service.TaskErrorWrapperLocal(err, "task_reservation_failed", http.StatusServiceUnavailable)
+			}
+		}
+	}()
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
 	}
-	seedance := info.ChannelType == constant.ChannelTypeVolcEngine || info.ChannelType == constant.ChannelTypeDoubaoVideo ||
-		(info.ChannelType == constant.ChannelTypeConfigurable && info.ChannelSetting.Protocol != nil && relaycommon.IsSeedanceVideoProfile(info.ChannelSetting.Protocol.ProfileID))
-	magi := info.ChannelType == constant.ChannelTypeConfigurable && info.ChannelSetting.Protocol != nil &&
-		relaycommon.IsMagiVideoProfile(info.ChannelSetting.Protocol.ProfileID)
-	if (seedance || magi) && resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	// Every successful submit can already represent billable upstream work.
+	// Adaptors can release the reservation on a positively identified rejection.
+	if resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		c.Set(TaskSubmitAcceptedKey, true)
 	}
-	if resp != nil && resp.Body != nil {
-		defer resp.Body.Close()
-	}
-	// These native async endpoints also acknowledge valid submissions with 201/202.
-	acceptedAsync := resp != nil && (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted) &&
-		((info.ChannelType == constant.ChannelTypeMiniMax && (info.UpstreamModelName == "MiniMax-H3" || info.UpstreamModelName == "MiniMax-H3-Max")) ||
-			(info.ChannelType == constant.ChannelTypeVertexAi && strings.HasPrefix(info.UpstreamModelName, "gemini-omni-")) ||
-			(info.ChannelType == constant.ChannelTypeKling && info.UpstreamModelName == "kling-4.0") ||
-			(info.ChannelType == constant.ChannelTypeXai && strings.HasPrefix(info.UpstreamModelName, "grok-imagine-video")) ||
-			(info.ChannelType == constant.ChannelTypeVidu && (strings.HasPrefix(info.UpstreamModelName, "viduq3") || info.UpstreamModelName == "viduq4-preview")))
-	if acceptedAsync {
+	if resp == nil || resp.Body == nil {
 		c.Set(TaskSubmitAcceptedKey, true)
+		return nil, service.TaskErrorWrapper(errors.New("empty upstream submission response"), "invalid_response", http.StatusBadGateway)
 	}
-	if resp != nil && resp.StatusCode != http.StatusOK && !c.GetBool(TaskSubmitAcceptedKey) {
-		responseBody, readErr := io.ReadAll(resp.Body)
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		responseBody, _ := io.ReadAll(resp.Body)
 		taskErr := service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
 		if c.GetString("configurable_native_profile_id") != "" {
 			taskErr.RawBody = responseBody
@@ -295,13 +429,15 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if officialSand {
 			// A server error can arrive after Sand AI has dispatched the generation.
 			taskErr.SkipRetry = resp.StatusCode >= http.StatusInternalServerError
-			if readErr == nil {
-				if id := configurable.SandErrorGenerationID(responseBody); id != "" {
-					// Clients poll the ID in the original error envelope.
-					info.PublicTaskID = id
-					return &TaskSubmitResult{UpstreamTaskID: id, TaskData: responseBody, Platform: platform, Quota: info.PriceData.Quota}, taskErr
-				}
+			if id := configurable.SandErrorGenerationID(responseBody); id != "" {
+				// A short read can still deliver the complete JSON error receipt.
+				info.PublicTaskID = id
+				return &TaskSubmitResult{UpstreamTaskID: id, TaskData: responseBody, Platform: platform, Quota: info.PriceData.Quota}, taskErr
 			}
+		}
+		if relaycommon.UnconfirmedTaskHTTPStatus(resp.StatusCode, responseBody) {
+			c.Set(TaskSubmitAcceptedKey, true)
+			taskErr.SkipRetry = true
 		}
 		return nil, taskErr
 	}
@@ -315,9 +451,20 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	c.Header("X-New-Api-Other-Ratios", string(ratiosJSON))
 
 	// 11. 解析响应
+	writer := c.Writer
+	pending := &taskSubmitResponse{ResponseWriter: writer, header: make(http.Header), status: http.StatusOK}
+	c.Writer = pending
+	defer func() { c.Writer = writer }()
 	upstreamTaskID, taskData, taskErr := adaptor.DoResponse(c, resp, info)
 	if taskErr != nil {
+		if upstreamTaskID != "" {
+			c.Set(relaycommon.TaskSubmitReceiptKey, upstreamTaskID)
+		}
 		return nil, taskErr
+	}
+
+	if strings.TrimSpace(upstreamTaskID) == "" {
+		return nil, service.TaskErrorWrapper(errors.New("missing upstream task ID"), "invalid_response", http.StatusBadGateway)
 	}
 
 	// 11. 提交后计费调整：让适配器根据上游实际返回调整 OtherRatios
@@ -335,10 +482,19 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		TaskData:       taskData,
 		Platform:       platform,
 		Quota:          finalQuota,
+		response:       pending,
 	}, nil
 }
 
 func applyTaskOtherRatios(info *relaycommon.RelayInfo, modelName string) {
+	if info != nil && info.PriceData.PreConsumePerSecond {
+		if seconds := info.PriceData.OtherRatios["seconds"]; seconds > 0 {
+			quota, clamp := common.QuotaFromFloatChecked(float64(info.PriceData.QuotaToPreConsume) * seconds)
+			info.PriceData.Quota = quota
+			noteTaskQuotaClamp(info, clamp)
+		}
+		return
+	}
 	if !shouldApplyTaskOtherRatios(info, modelName) {
 		return
 	}
@@ -354,10 +510,8 @@ func applyTaskOtherRatios(info *relaycommon.RelayInfo, modelName string) {
 }
 
 func shouldApplyTaskOtherRatios(info *relaycommon.RelayInfo, modelName string) bool {
-	// ModelPrice/UsePrice is the fixed per-request billing mode exposed by the
-	// pricing API. Task adaptors may still collect duration/resolution metadata,
-	// but those multipliers must not change a fixed request price.
-	if info == nil || info.PriceData.UsePrice {
+	// A fixed price or an expression already prices the whole request.
+	if info == nil || info.PriceData.UsePrice || info.TieredBillingSnapshot != nil {
 		return false
 	}
 	return !common.StringsContains(constant.TaskPricePatches, modelName)
@@ -477,14 +631,35 @@ func sunoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dt
 func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.TaskError) {
 	originTask, _, err := service.LookupVideoTask(c)
 	if err != nil {
-		taskResp = service.TaskErrorWrapper(err, "get_task_failed", http.StatusInternalServerError)
+		taskResp = service.VideoTaskLookupError(err)
 		return
 	}
 	if denied := service.CheckVideoTaskAccess(c, originTask); denied != nil {
 		return nil, denied
 	}
 
+	if originTask.VideoBillingFailed() {
+		return failedVideoBillingResponse(c, originTask)
+	}
+	if originTask.PrivateData.SubmissionPending {
+		return nil, service.VideoSettlementPendingError(c)
+	}
 	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")
+	// A foreground poll can discover the delivery or race its background
+	// settlement. Keep the provider's paid result private until the debit commits.
+	defer func() {
+		if originTask.VideoBillingFailed() {
+			respBody, taskResp = failedVideoBillingResponse(c, originTask)
+		} else if originTask.PrivateData.PendingVideoSettlement != nil {
+			respBody = nil
+			taskResp = service.VideoSettlementPendingError(c)
+		}
+	}()
+	if originTask.PrivateData.PendingVideoSettlement != nil {
+		if won, _ := service.RetryPendingVideoSettlement(c.Request.Context(), originTask); !won {
+			return nil, nil
+		}
+	}
 	sandEntry := c.GetString("configurable_native_profile_id") == relaycommon.OfficialMagiProfileID
 	if c.GetString(relaycommon.MagiNativeModeKey) == "status" {
 		return magiNativeTaskStatus(c, originTask)
@@ -495,6 +670,12 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	returnNativeBody := c.GetString("configurable_native_profile_id") != "" ||
 		service.IsVolcengineVideoTaskQueryRequest(c)
 	if realtimeResp := tryConfigurableFetch(c, originTask, returnNativeBody); len(realtimeResp) > 0 {
+		if id := c.Param("task_id"); sandEntry && id != originTask.TaskID && id == originTask.GetUpstreamTaskID() {
+			realtimeResp, err = sjson.SetBytes(realtimeResp, "id", id)
+			if err != nil {
+				return nil, service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
+			}
+		}
 		respBody = realtimeResp
 		return
 	}
@@ -540,6 +721,29 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	return
 }
 
+// Render a locally cancelled delivery using the client's protocol. The upstream
+// can still report success after the original billing account has disappeared.
+func failedVideoBillingResponse(c *gin.Context, task *model.Task) ([]byte, *dto.TaskError) {
+	var body []byte
+	var err error
+	switch {
+	case c.GetString(relaycommon.MagiNativeModeKey) == "status":
+		return magiNativeTaskStatus(c, task)
+	case c.GetString("configurable_native_profile_id") == relaycommon.OfficialMagiProfileID:
+		body, err = common.Marshal(gin.H{"id": c.Param("task_id"), "status": "failed", "error": gin.H{"code": "task_failed", "message": task.FailReason}})
+	case service.IsVolcengineVideoTaskQueryRequest(c):
+		body, err = configurable.BuildVolcengineVideoTaskResponse(task, nil)
+	case strings.HasPrefix(c.Request.URL.Path, "/v1/videos/"):
+		body, err = common.Marshal(task.ToOpenAIVideo())
+	default:
+		body, err = common.Marshal(dto.TaskResponse[any]{Code: "success", Data: TaskModel2Dto(task)})
+	}
+	if err != nil {
+		return nil, service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
+	}
+	return body, nil
+}
+
 func magiNativeTaskStatus(c *gin.Context, task *model.Task) ([]byte, *dto.TaskError) {
 	if c.GetInt("token_id") <= 0 || task.TokenId != c.GetInt("token_id") {
 		return nil, service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
@@ -560,7 +764,7 @@ func magiNativeTaskStatus(c *gin.Context, task *model.Task) ([]byte, *dto.TaskEr
 			return nil, service.TaskErrorWrapperLocal(errors.New("upstream task status unavailable"), "upstream_query_failed", http.StatusBadGateway)
 		}
 		// A concurrent poll can win the status update. Report the committed state.
-		saved, ok, err := model.GetByTaskId(task.UserId, task.TaskID)
+		saved, ok, err := task.ReloadByID()
 		if err != nil || !ok {
 			return nil, service.TaskErrorWrapperLocal(errors.New("cannot read task status"), "get_task_failed", http.StatusInternalServerError)
 		}
@@ -598,7 +802,11 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 		return nil
 	}
 
-	resp, err := adaptor.FetchTask(baseURL, channelModel.Key, map[string]any{
+	key, err := task.SubmissionKey(channelModel)
+	if err != nil {
+		return nil
+	}
+	resp, err := adaptor.FetchTask(task.VideoBaseURL(baseURL), key, map[string]any{
 		"task_id": task.GetUpstreamTaskID(),
 		"action":  task.Action,
 	}, proxy)
@@ -606,7 +814,10 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 		return nil
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+	body, err := service.ReadVideoTaskResponse(resp.Body, channelModel.Type, task.GetUpstreamTaskID())
 	if err != nil {
 		return nil
 	}
@@ -618,6 +829,10 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 
 	before := *task
 	snap := task.Snapshot()
+	wasTerminal := snap.Status == model.TaskStatusSuccess || snap.Status == model.TaskStatusFailure
+	if wasTerminal && ti.Status != string(snap.Status) {
+		return nil
+	}
 
 	// 将上游最新状态更新到 task
 	if ti.Status != "" {
@@ -631,18 +846,28 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 	if ti.Progress != "" {
 		task.Progress = ti.Progress
 	}
-	if strings.HasPrefix(ti.Url, "data:") {
-		// data: URI — kept in Data, not ResultURL
-	} else if ti.Url != "" {
+	if ti.Url != "" && !strings.HasPrefix(ti.Url, "data:") {
 		task.PrivateData.ResultURL = ti.Url
 	} else if task.Status == model.TaskStatusSuccess {
-		// No URL from adaptor — construct proxy URL using public task ID
+		// Inline and separately downloaded content use the public media route.
 		task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
 	}
 
-	if !snap.Equal(task.Snapshot()) {
-		if won, err := service.PersistPolledTask(ctx, task, snap.Status); err != nil || !won {
+	if !wasTerminal && (task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure) {
+		task.Progress = taskcommon.ProgressComplete
+		task.FinishTime = common.GetTimestamp()
+	}
+	if !wasTerminal && !snap.Equal(task.Snapshot()) {
+		if won, err := service.PersistVideoTaskResult(ctx, adaptor, task, snap.Status, ti); err != nil || !won {
+			if task.PrivateData.PendingVideoSettlement != nil {
+				return nil
+			}
 			*task = before
+			if err == nil {
+				if saved, exists, err := task.ReloadByID(); err == nil && exists {
+					*task = *saved
+				}
+			}
 			return nil
 		}
 	}
@@ -692,10 +917,14 @@ func tryConfigurableFetch(c *gin.Context, task *model.Task, returnNativeBody boo
 		return nil
 	}
 	channelModel, err := model.RequirePlatformChannel(model.GetChannelById(task.ChannelId, true))
+	if !task.MatchesTokenStackChannel(channelModel) {
+		c.Set("seedance_native_fetch_error", service.TaskErrorWrapperLocal(errors.New("original TokenStack channel unavailable"), "upstream_query_failed", http.StatusBadGateway))
+		return nil
+	}
 	sand := task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID
 	if sand {
 		if err != nil || channelModel.Type != constant.ChannelTypeConfigurable || channelModel.GetSetting().Protocol == nil ||
-			channelModel.GetSetting().Protocol.ProfileID != relaycommon.OfficialMagiProfileID {
+			relaycommon.CanonicalTaskProfile(channelModel.GetSetting().Protocol.ProfileID) != relaycommon.OfficialMagiProfileID {
 			c.Set("seedance_native_fetch_error", service.TaskErrorWrapperLocal(errors.New("original Sand AI channel unavailable"), "upstream_query_failed", http.StatusBadGateway))
 			return nil
 		}
@@ -719,25 +948,26 @@ func tryConfigurableFetch(c *gin.Context, task *model.Task, returnNativeBody boo
 	settings := channelModel.GetSetting()
 	protectSeedance := sand || service.IsVolcengineVideoTaskQueryRequest(c) || isDirectVolcEngine ||
 		(isConfigurable && settings.Protocol != nil && relaycommon.IsSeedanceVideoProfile(settings.Protocol.ProfileID))
-	baseURL := channelModel.GetBaseURL()
+	baseURL := task.VideoBaseURL(channelModel.GetBaseURL())
 	proxy := channelModel.GetSetting().Proxy
 	adaptor := GetTaskAdaptor(constant.TaskPlatform(strconv.Itoa(channelModel.Type)))
 	if adaptor == nil {
+		return nil
+	}
+	key, err := task.SubmissionKey(channelModel)
+	if err != nil {
+		c.Set("seedance_native_fetch_error", service.TaskErrorWrapperLocal(err, "upstream_query_failed", http.StatusBadGateway))
 		return nil
 	}
 	adaptor.Init(&relaycommon.RelayInfo{
 		ChannelMeta: &relaycommon.ChannelMeta{
 			ChannelType:       channelModel.Type,
 			ChannelBaseUrl:    baseURL,
-			ApiKey:            channelModel.Key,
+			ApiKey:            key,
 			ChannelSetting:    channelModel.GetSetting(),
 			UpstreamModelName: task.Properties.UpstreamModelName,
 		},
 	})
-	key := channelModel.Key
-	if task.PrivateData.Key != "" {
-		key = task.PrivateData.Key
-	}
 	sandArk := task.PrivateData.SandArk
 	if sand && returnNativeBody {
 		sandArk = strings.HasPrefix(c.Request.URL.Path, relaycommon.SandArkTasksPath+"/")
@@ -801,7 +1031,7 @@ func tryConfigurableFetch(c *gin.Context, task *model.Task, returnNativeBody boo
 		return nil
 	}
 	if protectSeedance {
-		if identityErr := relaycommon.ValidateSeedanceTaskIdentityForAdaptor(adaptor, body, ti, task.GetUpstreamTaskID(), task.PrivateData.OfficialTaskID); identityErr != nil {
+		if identityErr := task.ValidateVideoIdentity(adaptor, body, ti); identityErr != nil {
 			c.Set("seedance_native_fetch_error", service.TaskErrorWrapperLocal(identityErr, "upstream_query_failed", http.StatusBadGateway))
 			return nil
 		}
@@ -812,7 +1042,7 @@ func tryConfigurableFetch(c *gin.Context, task *model.Task, returnNativeBody boo
 				gjson.GetBytes(body, "upstream_task_id").String() == task.PrivateData.OfficialTaskID &&
 				len(gjson.ParseBytes(body).Map()) == 2 {
 				// Background polling may have advanced the task during this fetch.
-				persisted, exists, reloadErr := model.GetByTaskId(task.UserId, task.TaskID)
+				persisted, exists, reloadErr := task.ReloadByID()
 				if reloadErr != nil || !exists {
 					c.Set("seedance_native_fetch_error", service.TaskErrorWrapperLocal(fmt.Errorf("failed to reload concurrent task result"), "get_task_failed", http.StatusInternalServerError))
 					return nil
@@ -838,8 +1068,10 @@ func tryConfigurableFetch(c *gin.Context, task *model.Task, returnNativeBody boo
 		c.Header("X-Oneapi-Task-Cache", "terminal")
 		return configurableStoredNativeFetchResponse(adaptor, task, returnNativeBody)
 	}
+	observedURL := task.PrivateData.ResultURL
 	if err == nil && ti != nil && (!protectSeedance || (task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure)) {
 		snap := task.Snapshot()
+		body = task.ApplyVideoIdentity(ti, body)
 		now := time.Now().Unix()
 		if ti.Status != "" {
 			task.Status = model.TaskStatus(ti.Status)
@@ -872,40 +1104,48 @@ func tryConfigurableFetch(c *gin.Context, task *model.Task, returnNativeBody boo
 		changed := !snap.Equal(task.Snapshot())
 		reloadConcurrent := false
 		if changed {
-			won, updateErr := service.PersistPolledTask(c.Request.Context(), task, snap.Status)
+			won, updateErr := service.PersistVideoTaskResult(c.Request.Context(), adaptor, task, snap.Status, ti)
 			if magiNative && updateErr != nil {
 				return nil
 			}
-			if protectSeedance && updateErr != nil {
+			newTerminal := snap.Status != model.TaskStatusSuccess && snap.Status != model.TaskStatusFailure &&
+				(task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure || task.PrivateData.PendingVideoSettlement != nil)
+			if (protectSeedance || newTerminal) && updateErr != nil {
 				c.Set("seedance_native_fetch_error", service.TaskErrorWrapperLocal(fmt.Errorf("failed to persist task query result"), "task_persistence_failed", http.StatusInternalServerError))
 				return nil
 			}
-			reloadConcurrent = protectSeedance && !won
-			if updateErr == nil && won && task.Status == model.TaskStatusSuccess && snap.Status != task.Status {
-				service.SettleTaskBillingOnComplete(c.Request.Context(), adaptor, task, ti)
-			}
+			reloadConcurrent = (protectSeedance || newTerminal) && !won
 		}
 		// Even an unchanged upstream response can race a background transition.
 		// Recheck the persisted state before returning the pre-fetch snapshot.
-		if protectSeedance && (reloadConcurrent || !changed) {
-			persisted, exists, reloadErr := model.GetByTaskId(task.UserId, task.TaskID)
+		if reloadConcurrent || (protectSeedance && !changed) {
+			persisted, exists, reloadErr := task.ReloadByID()
 			if reloadErr != nil || !exists {
 				c.Set("seedance_native_fetch_error", service.TaskErrorWrapperLocal(fmt.Errorf("failed to reload concurrent task result"), "get_task_failed", http.StatusInternalServerError))
 				return nil
 			}
-			if reloadConcurrent || persisted.Status != task.Status {
+			if reloadConcurrent || persisted.Status != task.Status || persisted.PrivateData.OfficialTaskID != task.PrivateData.OfficialTaskID {
 				*task = *persisted
-				return configurableStoredNativeFetchResponse(adaptor, task, returnNativeBody)
+				// A losing terminal poll may still be the first with the official ID.
+				if task.PrivateData.TokenStack == nil || (task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure) || string(task.Status) != ti.Status {
+					return configurableStoredNativeFetchResponse(adaptor, task, returnNativeBody)
+				}
 			}
 		}
 		if magiNative {
 			c.Set("magi_status_polled", true)
 		}
 	}
+	if task.PrivateData.TokenStack != nil && (task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure) && ti != nil {
+		if err := task.RefreshTokenStackResult(c.Request.Context(), ti, observedURL); err != nil {
+			c.Set("seedance_native_fetch_error", service.TaskErrorWrapperLocal(errors.New("failed to persist terminal task result"), "task_persistence_failed", http.StatusBadGateway))
+			return nil
+		}
+		body = task.Data
+	}
 	if !returnNativeBody {
 		if sand && task.Status == model.TaskStatusSuccess && ti != nil && ti.Status == string(task.Status) {
-			// Signed URLs can change or be withdrawn without a billing transition.
-			// Use this poll's result for the OpenAI response.
+			// Sand can withdraw a signed URL even after success.
 			task.Data = body
 			task.PrivateData.ResultURL = ti.Url
 		}
@@ -1004,6 +1244,11 @@ func mapTaskStatusToSimple(status model.TaskStatus) string {
 // TaskModel2Dto is also used directly by token-authenticated task endpoints.
 // Administrator controllers explicitly add channel metadata to their responses.
 func TaskModel2Dto(task *model.Task) *dto.TaskDto {
+	if task.AwaitingBilling() || service.StoredVideoReceiptMismatch(task) {
+		copy := *task
+		copy.Data, copy.PrivateData.ResultURL, copy.FailReason = nil, "", ""
+		task = &copy
+	}
 	now := common.GetTimestamp()
 	view, err := task.ImageRetentionView(now)
 	if err != nil {
@@ -1012,6 +1257,11 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		copy := *task
 		copy.Data = nil
 		copy.PrivateData.ResultURL = ""
+		view = &copy
+	}
+	if view.XAIVideoModerated() {
+		copy := *view
+		copy.HideModeratedVideo()
 		view = &copy
 	}
 	task = view

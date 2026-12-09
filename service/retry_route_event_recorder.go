@@ -113,8 +113,11 @@ func MarkRetryRouteFinal(c *gin.Context, success bool, status string) {
 		return
 	}
 	c.Set("relay_route_final_success", success)
-	// The final outcome also drives channel affinity when no retry event exists.
-	// Only requests with a successfully recorded event need a database update.
+	if last, recorded := c.Get(ginKeyRelayErrorLog); success && recorded {
+		if err := model.MarkRetryErrorRecovered(c, last.(relayAttemptLog).id); err != nil {
+			common.SysLog("failed to mark recovered retry error: " + err.Error())
+		}
+	}
 	if _, ok := GetCurrentRetryRouteEventID(c); !ok {
 		return
 	}

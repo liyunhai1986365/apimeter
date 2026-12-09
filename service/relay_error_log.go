@@ -1,7 +1,6 @@
 package service
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,7 +10,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const ginKeyRelayErrorLogID = "relay_error_log_id"
+const ginKeyRelayErrorLog = "relay_error_log"
+
+type relayAttemptLog struct {
+	id            int
+	channelID     int
+	retryIndex    int
+	fallbackModel string
+	err           *types.NewAPIError
+}
 
 // RecordRelayErrorLog records a failed attempt once and links its retry event.
 func RecordRelayErrorLog(c *gin.Context, channelError *types.ChannelError, err *types.NewAPIError) int {
@@ -20,22 +27,48 @@ func RecordRelayErrorLog(c *gin.Context, channelError *types.ChannelError, err *
 
 // RecordRelayErrorLogForGroup can attribute a distribution failure before a channel is selected.
 func RecordRelayErrorLogForGroup(c *gin.Context, channelError *types.ChannelError, err *types.NewAPIError, group string) int {
+	return recordRelayError(c, channelError, err, group, false)
+}
+
+// A local terminal error following a recorded upstream attempt is the outcome
+// returned to the client. It has no upstream request or failed channel.
+func RecordFinalLocalRelayError(c *gin.Context, err *types.NewAPIError) {
+	if _, recorded := c.Get(ginKeyRelayErrorLog); recorded {
+		recordRelayError(c, nil, err, "", true)
+	}
+}
+
+func recordRelayError(c *gin.Context, channelError *types.ChannelError, err *types.NewAPIError, group string, local bool) int {
 	if c == nil || err == nil {
 		return 0
 	}
-	if channelError == nil {
-		if existing, ok := c.Get(ginKeyRelayErrorLogID); ok {
-			if id, ok := existing.(int); ok && id > 0 {
-				return id
-			}
+	channelId := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+	if channelError != nil && channelError.ChannelId > 0 {
+		channelId = channelError.ChannelId
+	}
+	if local {
+		channelId = 0
+	}
+	attempt := relayAttemptLog{
+		channelID: channelId, retryIndex: c.GetInt("relay_retry_index"),
+		fallbackModel: c.GetString("model_fallback_model"), err: err,
+	}
+	if raw, ok := c.Get(ginKeyRelayErrorLog); ok {
+		last := raw.(relayAttemptLog)
+		// A failed channel selection can return the preceding upstream error.
+		if channelError == nil && last.err == err {
+			return last.id
+		}
+		// A fallback model starts its own retry index. Only coalesce repeated
+		// reporting of one attempt (including a rewrapped final error).
+		if last.channelID == attempt.channelID && last.retryIndex == attempt.retryIndex && last.fallbackModel == attempt.fallbackModel &&
+			last.err.StatusCode == err.StatusCode && last.err.GetErrorCode() == err.GetErrorCode() && last.err.Error() == err.Error() {
+			return last.id
 		}
 	}
-	if existing, ok := c.Get(relayErrorLogDedupKey(c, channelError, err)); ok {
-		if id, ok := existing.(int); ok && id > 0 {
-			return id
-		}
-	}
-	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
+	// A local outcome following a logged upstream failure must remain visible
+	// even when standalone quota rejections are excluded from error logs.
+	if !constant.ErrorLogEnabled || (!local && !types.IsRecordErrorLog(err)) {
 		return 0
 	}
 
@@ -49,14 +82,15 @@ func RecordRelayErrorLogForGroup(c *gin.Context, channelError *types.ChannelErro
 			group = common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 		}
 	}
-	channelId := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 	channelName := common.GetContextKeyString(c, constant.ContextKeyChannelName)
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
-	if channelError != nil && channelId == 0 {
-		channelId = channelError.ChannelId
-	}
 
 	other := buildRelayErrorLogOther(c, err, channelId, channelName, channelType)
+	if local {
+		other["local_error"] = true
+		other["channel_name"], other["channel_type"] = "", 0
+		delete(other, "retry_route_event_ids")
+	}
 	startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)
 	if startTime.IsZero() {
 		startTime = time.Now()
@@ -64,21 +98,13 @@ func RecordRelayErrorLogForGroup(c *gin.Context, channelError *types.ChannelErro
 	useTimeSeconds := int(time.Since(startTime).Seconds())
 	logID := model.CreateErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), group, other)
 	if logID > 0 {
-		c.Set(ginKeyRelayErrorLogID, logID)
-		c.Set(relayErrorLogDedupKey(c, channelError, err), logID)
-		AttachRetryRouteLog(c, logID)
+		attempt.id = logID
+		c.Set(ginKeyRelayErrorLog, attempt)
+		if !local {
+			AttachRetryRouteLog(c, logID)
+		}
 	}
 	return logID
-}
-
-func relayErrorLogDedupKey(c *gin.Context, channelError *types.ChannelError, err *types.NewAPIError) string {
-	channelId := 0
-	if channelError != nil {
-		channelId = channelError.ChannelId
-	} else {
-		channelId = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
-	}
-	return fmt.Sprintf("relay_error_log_id:%d:%d:%s:%s", channelId, err.StatusCode, err.GetErrorCode(), err.Error())
 }
 
 func buildRelayErrorLogOther(c *gin.Context, err *types.NewAPIError, channelId int, channelName string, channelType int) map[string]interface{} {
@@ -98,7 +124,11 @@ func buildRelayErrorLogOther(c *gin.Context, err *types.NewAPIError, channelId i
 	if eventID, ok := GetCurrentRetryRouteEventID(c); ok {
 		other["retry_route_event_ids"] = []int{eventID}
 	}
-	other["admin_info"] = buildRelayErrorAdminInfo(c)
+	adminInfo := buildRelayErrorAdminInfo(c)
+	if err.AdminTransportReason != "" {
+		adminInfo["upstream_transport_reason"] = err.AdminTransportReason
+	}
+	other["admin_info"] = adminInfo
 	return other
 }
 

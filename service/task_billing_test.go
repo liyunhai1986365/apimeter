@@ -45,10 +45,10 @@ func TestMain(m *testing.M) {
 	model.InitColForTest()
 
 	if err := db.AutoMigrate(
-		&model.Task{},
+		&model.Task{}, &model.SystemTask{},
 		&model.User{},
 		&model.Token{},
-		&model.Log{},
+		&model.Log{}, &model.BillingUsageItem{},
 		&model.Channel{},
 		&model.Midjourney{},
 		&model.TopUp{},
@@ -79,6 +79,7 @@ func truncate(t *testing.T) {
 		model.DB.Exec("DELETE FROM users")
 		model.DB.Exec("DELETE FROM tokens")
 		model.DB.Exec("DELETE FROM logs")
+		model.DB.Exec("DELETE FROM billing_usage_items")
 		model.DB.Exec("DELETE FROM channels")
 		model.DB.Exec("DELETE FROM midjourneys")
 		model.DB.Exec("DELETE FROM top_ups")
@@ -1657,6 +1658,7 @@ func TestVideoTieredSettlementUsesReportedTokenSplit(t *testing.T) {
 		name, usage                      string
 		prompt, completion, total, quota int
 	}{
+		{"reported_zero", `{"total_tokens":0}`, 0, 0, 0, 0},
 		{"explicit", `{"prompt_tokens":20,"completion_tokens":80,"total_tokens":100}`, 20, 80, 100, 820},
 		{"aliases", `{"input_tokens":20,"output_tokens":80}`, 20, 80, 100, 820},
 		{"mixed_alias", `{"input_tokens":20,"completion_tokens":80}`, 20, 80, 100, 820},
@@ -1694,6 +1696,24 @@ func TestVideoTieredSettlementUsesReportedTokenSplit(t *testing.T) {
 	}
 }
 
+func TestTaskInfoFromNewAPIResponseTokenPresence(t *testing.T) {
+	for _, tc := range []struct {
+		body     string
+		reported bool
+		total    int
+	}{
+		{`{"usage":null}`, false, 0},
+		{`{"usage":{"tool_calls":0}}`, false, 0},
+		{`{"usage":{"total_tokens":-1,"completion_tokens":null}}`, false, 0},
+		{`{"data":{"metadata":{"usage":{"output_tokens":0}}}}`, true, 0},
+		{`{"usage":{"total_tokens":0},"task":{"usage":{"output_tokens":8}}}`, true, 8},
+	} {
+		info := taskInfoFromNewAPIResponse(&model.Task{Data: json.RawMessage(tc.body)})
+		require.Equal(t, tc.reported, info.TokenUsageReported, tc.body)
+		require.Equal(t, tc.total, info.TotalTokens, tc.body)
+	}
+}
+
 func TestTaskInfoFromNewAPIResponseReadsMetadataUsage(t *testing.T) {
 	upstreamTask := &model.Task{
 		TaskID: "task_service_inference_metadata_usage",
@@ -1721,4 +1741,30 @@ func TestTaskInfoFromNewAPIResponseReadsMetadataUsage(t *testing.T) {
 	})
 	require.Equal(t, 100, result.TotalTokens)
 	require.Equal(t, 80, result.CompletionTokens)
+}
+
+func TestLegacyTaskChargeLogFunding(t *testing.T) {
+	truncate(t)
+	issue := &model.TaskSubmissionIssue{FundingSource: BillingSourceSubscription, SubscriptionID: 73}
+	for _, tc := range []struct {
+		name, other string
+	}{
+		{"null", "  \t null \n"},
+		{"object", `{"request_counter":9007199254740993,"tag":"old"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			charge := &model.TaskSubmissionCharge{Log: &model.Log{Other: tc.other}}
+			require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error { return postTaskCharge(tx, issue, charge) }))
+			var persisted model.Log
+			require.NoError(t, model.DB.First(&persisted, charge.Log.Id).Error)
+			var fields map[string]json.RawMessage
+			require.NoError(t, common.UnmarshalJsonStr(persisted.Other, &fields))
+			require.Equal(t, `"subscription"`, string(fields["billing_source"]))
+			require.Equal(t, "73", string(fields["subscription_id"]))
+			if tc.name == "object" {
+				require.Equal(t, "9007199254740993", string(fields["request_counter"]))
+				require.Equal(t, `"old"`, string(fields["tag"]))
+			}
+		})
+	}
 }

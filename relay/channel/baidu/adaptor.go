@@ -133,8 +133,11 @@ func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dt
 }
 
 func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.EmbeddingRequest) (any, error) {
-	baiduEmbeddingRequest := embeddingRequestOpenAI2Baidu(request)
-	return baiduEmbeddingRequest, nil
+	input, err := request.PlainTextInput()
+	if err != nil {
+		return nil, err
+	}
+	return &BaiduEmbeddingRequest{Input: input}, nil
 }
 
 func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.OpenAIResponsesRequest) (any, error) {

@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import dayjs from '@/lib/dayjs'
 import {
+  formatBillingSource,
   formatNumber,
   formatQuota,
   formatTimestampToDate,
@@ -761,6 +762,7 @@ function BillingBreakdownTable({
               <TableHead>{t('Period')}</TableHead>
               <TableHead>{t('Model')}</TableHead>
               <TableHead>{t('Supplier')}</TableHead>
+              <TableHead>{t('Billing Source')}</TableHead>
               <TableHead className='text-right'>{t('Requests')}</TableHead>
               <TableHead className='text-right'>{t('Input tokens')}</TableHead>
               <TableHead className='text-right'>{t('Output tokens')}</TableHead>
@@ -790,6 +792,9 @@ function BillingBreakdownTable({
                 </TableCell>
                 <TableCell className='whitespace-nowrap'>
                   {row.group || '-'}
+                </TableCell>
+                <TableCell>
+                  {formatBillingSource(row.billing_source, t)}
                 </TableCell>
                 <TableCell className='text-right tabular-nums'>
                   {formatNumber(row.request_count)}

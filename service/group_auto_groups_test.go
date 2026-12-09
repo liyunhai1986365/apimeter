@@ -7,8 +7,10 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,4 +71,33 @@ func TestGetRequestAutoGroupsDoesNotFallBackAfterPermissionChange(t *testing.T) 
 	groups := GetRequestAutoGroups(ctx, "default")
 
 	assert.Empty(t, groups)
+}
+
+func TestAgentAutoGroupSnapshotAcrossRoutingAndDiscovery(t *testing.T) {
+	configureRequestAutoGroupsTest(t)
+	db := openChannelSelectTestDB(t)
+	createChannelSelectFixture(t, db, 1481, "default", 10)
+	createChannelSelectFixture(t, db, 1482, "vip", 10)
+	model.InitChannelCache()
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(ctx, constant.ContextKeyUsingGroup, "auto")
+	common.SetContextKey(ctx, constant.ContextKeyUserGroup, "member")
+	common.SetContextKey(ctx, constant.ContextKeyAgentContext, &types.AgentContext{AgentID: 3, Groups: map[string]types.AgentGroup{
+		"public": {GroupName: "public", SystemGroupName: "default", Visible: true, Available: true},
+		"gold":   {GroupName: "gold", SystemGroupName: "vip", Visible: true, Available: true},
+		"hidden": {GroupName: "hidden", SystemGroupName: "vip", Available: true},
+	}})
+	require.Equal(t, []string{"default", "vip"}, GetRequestAutoGroups(ctx, "member"))
+	common.SetContextKey(ctx, constant.ContextKeyTokenAutoGroups, []string{"hidden", "gold", "vip"})
+	require.Equal(t, []string{"vip"}, ResourceRoutingGroups(ctx))
+	ch, selected, err := CacheGetRandomSatisfiedChannel(&RetryParam{Ctx: ctx, TokenGroup: "auto", ModelName: "gpt-test"})
+	require.NoError(t, err)
+	require.Equal(t, 1482, ch.Id)
+	require.Equal(t, "vip", selected)
+	require.Equal(t, "gold", common.GetContextKeyString(ctx, constant.ContextKeyAgentSelectedGroup))
+	common.SetContextKey(ctx, constant.ContextKeyTokenAutoGroups, []string{"hidden", "removed"})
+	require.Empty(t, GetRequestAutoGroups(ctx, "member"))
+	ch, _, err = CacheGetRandomSatisfiedChannel(&RetryParam{Ctx: ctx, TokenGroup: "auto", ModelName: "gpt-test"})
+	require.Error(t, err)
+	require.Nil(t, ch)
 }

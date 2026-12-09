@@ -27,6 +27,9 @@ Usage:
 The release id is a directory name under <remote-dir>/releases. The script
 stops the current runtime, switches current atomically, starts and health-checks
 the selected release, and restores the previous link if verification fails.
+Before crossing into a legacy release, stop all other services and task workers
+using the same database. On a multi-node deployment set MODELSELL_ROLLBACK_PEERS_STOPPED=true
+after stopping them. Keep them stopped through the release switch.
 EOF
 }
 
@@ -85,34 +88,114 @@ wait_healthy() {
   return 1
 }
 
+has_systemd_unit() {
+  command -v systemctl >/dev/null 2>&1 &&
+    [[ "$(systemctl show "$SERVICE_NAME" -p LoadState --value 2>/dev/null)" == loaded ]]
+}
+
 stop_runtime() {
-  if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files "${SERVICE_NAME}.service" >/dev/null 2>&1; then
-    log "Stopping systemd service: $SERVICE_NAME"
-    local stop_rc=0
-    systemctl stop "$SERVICE_NAME" || stop_rc=$?
-    if systemctl is-active --quiet "$SERVICE_NAME"; then
-      fail "systemd service is still active after ${STOP_TIMEOUT}s (exit=$stop_rc)"
-    fi
-    if (( stop_rc != 0 )); then
-      log "systemctl stop returned $stop_rc, but the service is stopped"
-    fi
+  local runtime_pid="" from="$1" to="$2"
+  HANDOFF_ENV=()
+  HANDOFF_CWD=""
+  if has_systemd_unit; then
+    runtime_pid="$(systemctl show "$SERVICE_NAME" -p MainPID --value)" || fail "Cannot identify active service"
   fi
-  if [[ -x "$START_SCRIPT" ]]; then
-    "$START_SCRIPT" --stop || true
-    return
+  if [[ ! "$runtime_pid" =~ ^[1-9][0-9]*$ && -f "$PID_FILE" ]]; then
+    runtime_pid="$(tr -d '[:space:]' <"$PID_FILE")"
+  fi
+  if [[ "$runtime_pid" =~ ^[1-9][0-9]*$ && -e "/proc/$runtime_pid/exe" ]]; then
+    [[ "/proc/$runtime_pid/exe" -ef "$CURRENT_LINK/$BINARY_NAME" ]] || fail "Active binary differs from the release being stopped"
+    HANDOFF_CWD="$(readlink -e "/proc/$runtime_pid/cwd")" || fail "Cannot read active working directory"
+    mapfile -d '' -t HANDOFF_ENV <"/proc/$runtime_pid/environ" || fail "Cannot read active runtime environment"
+  fi
+  if needs_legacy_handoff "$from" "$to"; then
+    if [[ -n "${MODELSELL_PEER_UPSTREAM:-}" && "${MODELSELL_ROLLBACK_PEERS_STOPPED:-false}" != true ]]; then
+      fail "Stop peer services using this database before preparing the legacy release"
+    fi
+    save_handoff_context "$from"
+  fi
+  if has_systemd_unit; then
+    log "Stopping systemd service: $SERVICE_NAME"
+    systemctl stop "$SERVICE_NAME" || fail "Could not stop $SERVICE_NAME cleanly"
+    if systemctl is-active --quiet "$SERVICE_NAME"; then
+      fail "systemd service is still active: $SERVICE_NAME"
+    fi
   fi
   if [[ -f "$PID_FILE" ]]; then
-    local pid
+    local pid deadline
     pid="$(tr -d '[:space:]' <"$PID_FILE")"
-    if is_number "$pid" && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
+    if is_number "$pid" && [[ -e "/proc/$pid/exe" ]]; then
+      [[ "/proc/$pid/exe" -ef "$CURRENT_LINK/$BINARY_NAME" ]] ||
+        fail "Tracked PID $pid does not match the current release"
+      kill -TERM "$pid" || fail "Could not stop PID $pid"
+      deadline=$((SECONDS + STOP_TIMEOUT))
+      while [[ -e "/proc/$pid/exe" ]]; do
+        (( SECONDS < deadline )) || fail "Timed out waiting for PID $pid to stop cleanly"
+        sleep 0.25
+      done
     fi
     rm -f "$PID_FILE"
   fi
+  if (exec 3<>"/dev/tcp/127.0.0.1/$APP_PORT") 2>/dev/null; then
+    fail "Port $APP_PORT still accepts connections after stopping the current release"
+  fi
+}
+
+needs_legacy_handoff() {
+  local from="$1" to="$2" from_help to_help
+  [[ -n "$from" && "$from" != "$to" ]] || return 1
+  from_help="$("$from/$BINARY_NAME" --help)" || fail "Cannot inspect current release"
+  [[ "$from_help" == *--prepare-rollback* ]] || return 1
+  to_help="$("$to/$BINARY_NAME" --help)" || fail "Cannot inspect target release"
+  [[ "$to_help" != *--prepare-rollback* ]]
+}
+
+save_handoff_context() {
+  local from="$1"
+  # Keep the stopped process context through a refused handoff. On retry the
+  # service has no MainPID and the operator shell can point at a different DB.
+  local context_dir="/run/lock/${SERVICE_NAME}-handoff" context tmp identity cwd dotfile
+  mkdir -m 700 -- "$context_dir" 2>/dev/null || :
+  [[ -d "$context_dir" && ! -L "$context_dir" && -O "$context_dir" &&
+     "$(stat -c %a "$context_dir")" == 700 ]] || fail "Invalid handoff context directory"
+  context="$context_dir/runtime"
+  identity="$(stat -Lc '%d:%i' "$from/$BINARY_NAME")" || fail "Cannot identify release binary"
+  if [[ -n "$HANDOFF_CWD" ]]; then
+    dotfile=absent
+    if [[ -f "$HANDOFF_CWD/.env" ]]; then
+      dotfile="$(sha256sum <"$HANDOFF_CWD/.env")" || fail "Cannot verify runtime .env"
+    fi
+    tmp="$(mktemp "$context_dir/.capture.XXXXXX")" || fail "Cannot save runtime context"
+    { printf '%s\0' "$from" "$identity" "$HANDOFF_CWD" "$dotfile"
+      if (( ${#HANDOFF_ENV[@]} )); then printf '%s\0' "${HANDOFF_ENV[@]}"; fi
+    } >"$tmp" && mv -fT -- "$tmp" "$context" || fail "Cannot commit runtime context"
+  fi
+  [[ -f "$context" ]] || fail "No verified runtime context. Start the current release with its original configuration before retrying."
+}
+
+prepare_handoff() {
+  local from="$1" to="$2" context_dir="/run/lock/${SERVICE_NAME}-handoff" identity cwd
+  needs_legacy_handoff "$from" "$to" || return 0
+  identity="$(stat -Lc '%d:%i' "$from/$BINARY_NAME")" || fail "Cannot identify release binary"
+  local context="$context_dir/runtime"
+  if ! (
+    local release saved checksum actual=absent
+    IFS= read -r -d '' release && IFS= read -r -d '' saved &&
+      IFS= read -r -d '' cwd && IFS= read -r -d '' checksum || exit 1
+    [[ "$release" == "$from" && "$saved" == "$identity" ]] || exit 1
+    cd "$cwd" || exit 1
+    if [[ -f .env ]]; then actual="$(sha256sum <.env)" || exit 1; fi
+    [[ "$actual" == "$checksum" ]] || exit 1
+    env -i /bin/bash -c 'while IFS= read -r -d "" item; do export "$item"; done; exec "$@"' _ "$from/$BINARY_NAME" --prepare-rollback --log-dir "$LOG_DIR"
+  ) <"$context"; then
+    fail "Handoff incomplete. The current release and configuration are retained with admission stopped. Retry after settlement."
+  fi
+  rm -f -- "$context"
+  rmdir -- "$context_dir"
 }
 
 start_runtime() {
-  if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files "${SERVICE_NAME}.service" >/dev/null 2>&1; then
+  if has_systemd_unit; then
     systemctl daemon-reload
     if systemctl start "$SERVICE_NAME" && wait_healthy; then
       return 0
@@ -180,25 +263,26 @@ if (( ASSUME_YES == 0 )); then
   [[ "$answer" =~ ^[Yy]$ ]] || { log "Cancelled"; exit 0; }
 fi
 
-LOCK_DIR="$REMOTE_DIR/.manual-rollback.lock"
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  fail "Another manual rollback is already running: $LOCK_DIR"
-fi
-trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+# Serialize switches with the deploy script on the same host.
+exec 9>"/run/lock/${SERVICE_NAME}-deploy.lock"
+flock -n 9 || fail "Another deployment or rollback is running"
+[[ "$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)" == "$PREVIOUS_TARGET" ]] || fail "The active release changed"
 
-stop_runtime
+stop_runtime "$PREVIOUS_TARGET" "$TARGET"
+prepare_handoff "$PREVIOUS_TARGET" "$TARGET"
 ln -sfnT "$TARGET" "$CURRENT_LINK"
 
-if start_runtime && wait_healthy; then
+if start_runtime 9>&- && wait_healthy; then
   log "Rollback completed: $(basename "$TARGET")"
   exit 0
 fi
 
 log "Selected release failed verification; restoring previous release"
 if [[ -n "$PREVIOUS_TARGET" && -d "$PREVIOUS_TARGET" ]]; then
-  stop_runtime
+  stop_runtime "$TARGET" "$PREVIOUS_TARGET"
+  prepare_handoff "$TARGET" "$PREVIOUS_TARGET"
   ln -sfnT "$PREVIOUS_TARGET" "$CURRENT_LINK"
-  if start_runtime && wait_healthy; then
+  if start_runtime 9>&- && wait_healthy; then
     show_debug
     fail "Rollback target failed; previous release restored successfully"
   fi

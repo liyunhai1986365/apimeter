@@ -1,14 +1,49 @@
 package model
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestRefundSubscriptionPreConsumeUsesOneTransaction(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = pool.Close() })
+	require.NoError(t, db.AutoMigrate(&UserSubscription{}, &SubscriptionPreConsumeRecord{}))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	original := DB
+	DB = db.WithContext(ctx)
+	t.Cleanup(func() { DB = original })
+	sub := &UserSubscription{UserId: 1, AmountTotal: 1000, AmountUsed: 800}
+	require.NoError(t, DB.Create(sub).Error)
+	reservation := &SubscriptionPreConsumeRecord{RequestId: "rejected-video", UserId: 1, UserSubscriptionId: sub.Id, PreConsumed: 500, Status: "consumed"}
+	require.NoError(t, DB.Create(reservation).Error)
+	require.NoError(t, DB.Exec(`CREATE TEMP TRIGGER fail_refund_record BEFORE UPDATE OF status ON subscription_pre_consume_records
+		BEGIN SELECT RAISE(ABORT, 'refund record unavailable'); END`).Error)
+	require.ErrorContains(t, RefundSubscriptionPreConsume(reservation.RequestId), "refund record unavailable")
+	require.NoError(t, DB.First(sub, sub.Id).Error)
+	require.EqualValues(t, 800, sub.AmountUsed)
+	require.NoError(t, DB.Exec("DROP TRIGGER fail_refund_record").Error)
+	for range 2 {
+		require.NoError(t, RefundSubscriptionPreConsume(reservation.RequestId))
+	}
+	require.NoError(t, DB.First(sub, sub.Id).Error)
+	require.EqualValues(t, 300, sub.AmountUsed)
+	require.NoError(t, DB.First(reservation, reservation.Id).Error)
+	require.Equal(t, "refunded", reservation.Status)
+}
 
 func seedSubscriptionTokenUser(t *testing.T, id int) {
 	t.Helper()
@@ -256,6 +291,7 @@ func TestPreConsumeUserSubscriptionCanRequireBoundSubscription(t *testing.T) {
 
 func TestSyncSubscriptionTokensForPlanUpdatesExistingDedicatedKeys(t *testing.T) {
 	truncateTables(t)
+	useUserCacheMiniRedis(t)
 
 	seedSubscriptionTokenUser(t, 7005)
 	plan := seedSubscriptionTokenPlan(t, 8005, SubscriptionResetMonthly)
@@ -269,8 +305,12 @@ func TestSyncSubscriptionTokensForPlanUpdatesExistingDedicatedKeys(t *testing.T)
 	require.NotNil(t, sub)
 	require.NoError(t, PostConsumeUserSubscriptionDelta(sub.Id, 3000))
 	require.NoError(t, DecreaseTokenQuota(sub.TokenId, getSubscriptionTokenBySubscriptionID(t, sub.Id).Key, 3000))
+	tokenKey := getSubscriptionTokenBySubscriptionID(t, sub.Id).Key
+	_, err = GetTokenByKey(tokenKey, false)
+	require.NoError(t, err)
 
 	plan.Title = "Updated Pro"
+	plan.TotalAmount += 1000
 	plan.ModelLimitsEnabled = true
 	plan.ModelLimits = "gpt-4.1-mini"
 	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
@@ -283,6 +323,13 @@ func TestSyncSubscriptionTokensForPlanUpdatesExistingDedicatedKeys(t *testing.T)
 	assert.Equal(t, "gpt-4.1-mini", token.ModelLimits)
 	assert.Equal(t, int(plan.TotalAmount)-3000, token.RemainQuota)
 	assert.Equal(t, 3000, token.UsedQuota)
+	cached, err := GetTokenByKey(tokenKey, false)
+	require.NoError(t, err)
+	assert.Equal(t, token.Name, cached.Name)
+	assert.Equal(t, token.RemainQuota, cached.RemainQuota)
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return RefreshSubscriptionTokenQuotaTx(tx, sub, plan)
+	}))
 }
 
 func TestUserTokenQueriesExcludeSubscriptionDedicatedKeys(t *testing.T) {
@@ -320,4 +367,107 @@ func TestUserTokenQueriesExcludeSubscriptionDedicatedKeys(t *testing.T) {
 	assert.Equal(t, int64(1), total)
 	require.Len(t, tokens, 1)
 	assert.Equal(t, "normal-key", tokens[0].Name)
+}
+
+func TestSubscriptionResetDoesNotLoseQueuedTokenDebit(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+	common.BatchUpdateEnabled = true
+	user := createReserveTestUser(t, 0)
+	plan := seedSubscriptionTokenPlan(t, 8113, SubscriptionResetDaily)
+	now := time.Now().Unix()
+	sub := UserSubscription{UserId: user.Id, PlanId: plan.Id, AmountTotal: plan.TotalAmount, StartTime: now - 2*86400, EndTime: now + 7*86400, Status: "active", LastResetTime: now - 2*86400, NextResetTime: now - 86400}
+	require.NoError(t, DB.Create(&sub).Error)
+	token, err := EnsureSubscriptionTokenForSubscription(DB, &sub, plan)
+	require.NoError(t, err)
+	_, err = GetTokenByKey(token.Key, false)
+	require.NoError(t, err)
+
+	// A previous gateway queued this ordinary debit before the new version started.
+	result, err := cacheTryReserveTokenQuota(token.Id, token.Key, 70)
+	require.NoError(t, err)
+	require.Equal(t, cacheQuotaOK, result)
+	addNewRecord(BatchUpdateTypeTokenQuota, token.Id, -70)
+	before := int(plan.TotalAmount) - 70
+	_, err = PreConsumeUserSubscriptionForSubscription("reset-aborts", user.Id, sub.Id, "test", plan.TotalAmount+1)
+	require.ErrorIs(t, err, errQuotaCacheMutationPending)
+	count, err := ResetDueSubscriptions(1)
+	require.ErrorIs(t, err, errQuotaCacheMutationPending)
+	require.Zero(t, count)
+	// The first page is blocked. The same scan must still reach another
+	// subscription due at the identical timestamp, even with a page size of one.
+	healthy := sub
+	healthy.Id, healthy.AmountUsed = 0, 400
+	require.NoError(t, DB.Create(&healthy).Error)
+	var scan SubscriptionResetScan
+	scanned, reset, err := scan.NextBatch(1)
+	require.ErrorIs(t, err, errQuotaCacheMutationPending)
+	require.ErrorContains(t, err, fmt.Sprintf("subscription %d:", sub.Id))
+	require.Equal(t, 1, scanned)
+	require.Zero(t, reset)
+	scanned, reset, err = scan.NextBatch(1)
+	require.NoError(t, err)
+	require.Equal(t, 1, scanned)
+	require.Equal(t, 1, reset)
+	require.NoError(t, DB.First(&healthy, healthy.Id).Error)
+	require.Zero(t, healthy.AmountUsed)
+	require.Greater(t, healthy.NextResetTime, now)
+	scanned, _, err = scan.NextBatch(1)
+	require.NoError(t, err)
+	require.Zero(t, scanned)
+	cached, err := GetTokenByKey(token.Key, false)
+	require.NoError(t, err)
+	require.Equal(t, before, cached.RemainQuota)
+	require.Equal(t, 70, cached.UsedQuota)
+
+	batchUpdate()
+	require.Equal(t, before, getTokenFromDB(t, token.Id).RemainQuota)
+	// A failed request can also roll back after a clean marker has been placed.
+	_, err = PreConsumeUserSubscriptionForSubscription("insufficient-after-flush", user.Id, sub.Id, "test", plan.TotalAmount+1)
+	require.ErrorContains(t, err, "quota insufficient")
+	cached, err = GetTokenByKey(token.Key, false)
+	require.NoError(t, err)
+	require.Equal(t, before, cached.RemainQuota)
+	count, err = ResetDueSubscriptions(1)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	cached, err = GetTokenByKey(token.Key, false)
+	require.NoError(t, err)
+	require.Equal(t, int(plan.TotalAmount), cached.RemainQuota)
+	require.Zero(t, cached.UsedQuota)
+}
+
+func TestSubscriptionTokenBatchModeWritesThroughBeforeReset(t *testing.T) {
+	for _, redis := range []bool{false, true} {
+		t.Run(map[bool]string{false: "database", true: "redis"}[redis], func(t *testing.T) {
+			truncateTables(t)
+			resetBatchUpdateTestState(t)
+			if redis {
+				useUserCacheMiniRedis(t)
+			}
+			common.BatchUpdateEnabled = true
+			token := createReserveTestToken(t, 100)
+			require.NoError(t, DB.Model(&token).Update("billing_source", "subscription").Error)
+			if redis {
+				_, err := GetTokenByKey(token.Key, false)
+				require.NoError(t, err)
+				// An older release cached the same balances without billing metadata.
+				require.NoError(t, common.RDB.HDel(t.Context(), getTokenCacheKey(token.Key), "BillingSource").Err())
+			}
+			ok, err := TryReserveTokenQuota(token.Id, token.Key, 20, false)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, 80, getTokenFromDB(t, token.Id).RemainQuota)
+			require.NoError(t, DecreaseTokenQuota(token.Id, token.Key, 10))
+			require.Equal(t, 70, getTokenFromDB(t, token.Id).RemainQuota)
+			require.NoError(t, IncreaseTokenQuota(token.Id, token.Key, 3))
+			require.Equal(t, 73, getTokenFromDB(t, token.Id).RemainQuota)
+			batchUpdate()
+			require.Equal(t, 73, getTokenFromDB(t, token.Id).RemainQuota)
+			cached, err := GetTokenByKey(token.Key, false)
+			require.NoError(t, err)
+			require.Equal(t, 73, cached.RemainQuota)
+		})
+	}
 }

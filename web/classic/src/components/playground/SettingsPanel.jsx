@@ -28,6 +28,7 @@ import ConfigManager from './ConfigManager';
 import CustomRequestEditor from './CustomRequestEditor';
 
 const SettingsPanel = ({
+  storage,
   inputs,
   parameterEnabled,
   models,
@@ -94,6 +95,7 @@ const SettingsPanel = ({
       {styleState.isMobile && (
         <div className='mb-4 flex-shrink-0'>
           <ConfigManager
+            storage={storage}
             currentConfig={currentConfig}
             onConfigImport={onConfigImport}
             onConfigReset={onConfigReset}
@@ -230,6 +232,7 @@ const SettingsPanel = ({
       {!styleState.isMobile && (
         <div className='flex-shrink-0 pt-3'>
           <ConfigManager
+            storage={storage}
             currentConfig={currentConfig}
             onConfigImport={onConfigImport}
             onConfigReset={onConfigReset}

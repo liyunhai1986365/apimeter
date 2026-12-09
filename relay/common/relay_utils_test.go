@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,11 +69,11 @@ func TestTaskDurationBoundsUsesMappedSeedanceModel(t *testing.T) {
 	req := TaskSubmitReq{
 		Model:    "video-model-alias",
 		Prompt:   "a cat",
-		Duration: 30,
+		Duration: lo.ToPtr(30),
 	}
 
 	require.Nil(t, ValidateTaskDurationBounds(req, "dreamina-seedance-2-0-260128"))
-	req.Duration = 31
+	req.Duration = lo.ToPtr(31)
 	taskErr := ValidateTaskDurationBounds(req, "dreamina-seedance-2-0-260128")
 
 	require.NotNil(t, taskErr)

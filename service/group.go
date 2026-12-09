@@ -1,14 +1,17 @@
 package service
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	agentservice "github.com/QuantumNous/new-api/service/agent"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -121,8 +124,32 @@ func FilterUserTokenAutoGroups(userGroup string, groups []string) []string {
 // The absence of the context value means that the token inherits the complete
 // global Auto list; a present (even empty) value is an explicit token snapshot.
 func GetRequestAutoGroups(c *gin.Context, userGroup string) []string {
-	value, ok := common.GetContextKey(c, constant.ContextKeyTokenAutoGroups)
-	if !ok {
+	value, explicit := common.GetContextKey(c, constant.ContextKeyTokenAutoGroups)
+	if agent, ok := common.GetContextKeyType[*types.AgentContext](c, constant.ContextKeyAgentContext); ok && agent != nil {
+		if explicit {
+			snapshot, _ := value.([]string)
+			choices := agentservice.AutoGroupSnapshotChoices(agent, userGroup)
+			groups := make([]string, 0, len(snapshot))
+			for _, name := range snapshot {
+				group, ok := choices[name]
+				if !ok || slices.Contains(groups, group.SystemGroupName) {
+					continue
+				}
+				groups = append(groups, group.SystemGroupName)
+				common.SetContextKey(c, agentPolicyGroupContextKey(group.SystemGroupName), group.GroupName)
+				if len(groups) >= setting.GetMaxTokenAutoGroups() {
+					break
+				}
+			}
+			return groups
+		}
+		visible, aliases := agentAutoGroups(agent, userGroup)
+		for _, system := range visible {
+			common.SetContextKey(c, agentPolicyGroupContextKey(system), aliases[system])
+		}
+		return visible
+	}
+	if !explicit {
 		return GetUserAutoGroup(userGroup)
 	}
 	groups, ok := value.([]string)

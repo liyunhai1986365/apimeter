@@ -22,6 +22,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 type TokenDetails struct {
@@ -224,8 +225,172 @@ func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
 	return common.QuotaFromDecimalChecked(quota)
 }
 
+// Personal provider logs and channel statistics retain the provider's estimated
+// spend. Only the actual platform charge counts toward user spend and agent profit.
+func settleRelayUsage(ctx *gin.Context, info *relaycommon.RelayInfo, estimate int) (int, bool) {
+	platformQuota := estimate
+	if info.BillingSource == BillingSourceUserOwnedProvider {
+		platformQuota = 0
+		info.AgentBillingSnapshot = nil
+	}
+	if err := SettleBilling(ctx, info, platformQuota); err != nil {
+		logger.LogError(ctx, "error settling billing: "+err.Error())
+		if info.BillingSource == BillingSourceSubscription {
+			return 0, false
+		}
+	}
+	if settlement := info.SubscriptionSettlement; settlement != nil {
+		estimate = int(settlement.Consumed)
+		platformQuota = estimate
+	}
+	agentservice.UpdateBillingSnapshotQuota(info.AgentBillingSnapshot, platformQuota)
+	return estimate, true
+}
+
+func recordRelayUsage(ctx *gin.Context, info *relaycommon.RelayInfo, params model.RecordConsumeLogParams, hasUsage bool) {
+	session, ok := info.Billing.(*BillingSession)
+	if !info.IsDurableTaskSubmission() && info.RequestId != "" && (info.BillingSource == BillingSourceWallet || (info.BillingSource == "" && info.SubscriptionId == 0)) && (ok || info.Billing == nil) {
+		recordWalletUsage(ctx, session, info, params, hasUsage)
+		return
+	}
+	if ok && info.BillingSource == BillingSourceSubscription && !info.IsDurableTaskSubmission() {
+		if hold := ImageSubscriptionHold(info); hold != nil && hold.ReceiptID > 0 {
+			recordSubscriptionUsage(ctx, session, info, params, hasUsage)
+			return
+		}
+	}
+	quota, ok := settleRelayUsage(ctx, info, params.Quota)
+	if !ok {
+		return
+	}
+	params.Quota = quota
+	appendSettlementInfo(info, params.Other)
+	appendChannelCostInfo(params.Other, info, quota)
+	if hasUsage {
+		platformQuota := params.Quota
+		if info.BillingSource == BillingSourceUserOwnedProvider {
+			platformQuota = 0
+		}
+		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, platformQuota)
+		model.UpdateChannelUsedQuota(info.ChannelId, params.Quota)
+	}
+	params.Force = info.AgentBillingSnapshot != nil && hasUsage
+	logID := model.RecordConsumeLog(ctx, info.UserId, params)
+	if params.Force {
+		if err := agentservice.SettleConsume(info.AgentBillingSnapshot, info.UserId, logID, params.Quota); err != nil {
+			logger.LogError(ctx, "error settling agent ledger: "+err.Error())
+		}
+	}
+}
+
+// Persist the measured usage before debiting either balance. A restart can then
+// finish the same request using its frozen quota, log and revenue attribution.
+func recordWalletUsage(ctx *gin.Context, session *BillingSession, info *relaycommon.RelayInfo, params model.RecordConsumeLogParams, hasUsage bool) {
+	reserved := info.FinalPreConsumedQuota
+	tokenReserved := reserved
+	if session != nil {
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		if session.walletUsage && session.settled {
+			return
+		}
+		if session.refunded || session.refundRequested {
+			logger.LogError(ctx, "cannot charge refunded wallet request "+info.RequestId)
+			return
+		}
+		reserved, tokenReserved = session.preConsumedQuota, session.tokenConsumed
+	}
+	agentservice.UpdateBillingSnapshotQuota(info.AgentBillingSnapshot, params.Quota)
+	appendSettlementInfo(info, params.Other)
+	appendChannelCostInfo(params.Other, info, params.Quota)
+	params.Force = info.AgentBillingSnapshot != nil && hasUsage
+	log := model.PrepareConsumeLog(ctx, info.UserId, params)
+	if log != nil {
+		log.RequestId = info.RequestId
+	}
+	work := model.TaskSubmissionCharge{Quota: params.Quota, Log: log, Agent: info.AgentBillingSnapshot, TrackUsage: hasUsage, SkipToken: info.IsPlayground}
+	payload, err := common.Marshal(work)
+	if err == nil {
+		issue := model.TaskSubmissionIssue{RequestID: info.RequestId, Status: model.WalletUsagePending, UserID: info.UserId,
+			TokenID: info.TokenId, ChannelID: params.ChannelId, FundingSource: BillingSourceWallet, ModelName: params.ModelName,
+			ReservedQuota: reserved, TokenQuota: tokenReserved, ChargeData: string(payload)}
+		if session != nil && session.walletUsage {
+			if delivery := info.DeliverWalletResponse; delivery != nil {
+				err = issue.FinishWalletUsageBeforeDelivery(delivery)
+			} else {
+				err = issue.FinishWalletUsage()
+			}
+		} else {
+			err = issue.Record()
+		}
+	}
+	if err != nil {
+		logger.LogError(ctx, fmt.Sprintf("stage wallet request %s user=%d token=%d channel=%d reserved=%d actual=%d: %v", info.RequestId, info.UserId, info.TokenId, params.ChannelId, reserved, params.Quota, err))
+		return
+	}
+	if session != nil {
+		session.settled = true
+	}
+	posted, err := completeTaskSubmission(ctx, info.RequestId, ctx)
+	if err != nil {
+		logger.LogError(ctx, fmt.Sprintf("post wallet request %s: %v", info.RequestId, err))
+		return
+	}
+	if posted != nil {
+		notifyBillingSettlement(info, posted.Quota, reserved)
+	}
+}
+
+// A log outage or process exit after the debit must leave enough committed
+// data for the accounting worker to reproduce this response's original bill.
+func recordSubscriptionUsage(ctx *gin.Context, session *BillingSession, info *relaycommon.RelayInfo, params model.RecordConsumeLogParams, hasUsage bool) {
+	reserved := session.GetPreConsumedQuota()
+	logEnabled := common.LogConsumeEnabled || info.AgentBillingSnapshot != nil && hasUsage
+	// Obtain request and user settings before locking a database connection.
+	// For an overage, retain evidence even when ordinary logging is disabled.
+	params.Force = logEnabled || params.Quota > reserved
+	log := model.PrepareConsumeLog(ctx, info.UserId, params)
+	issue := model.TaskSubmissionIssue{RequestID: info.RequestId, UserID: info.UserId, TokenID: info.TokenId,
+		ChannelID: params.ChannelId, ModelName: params.ModelName, FundingSource: BillingSourceSubscription, SubscriptionID: info.SubscriptionId}
+	err := session.settle(params.Quota, func(tx *gorm.DB, result types.SubscriptionSettlement) error {
+		final := int(result.Consumed)
+		// Calculate billing-dependent metadata from the same receipt being
+		// committed. A replay can arrive with a different quote.
+		frozenInfo := *info
+		frozenInfo.SubscriptionSettlement = &result
+		frozenInfo.SubscriptionPostDelta = result.Applied
+		agentservice.UpdateBillingSnapshotQuota(frozenInfo.AgentBillingSnapshot, final)
+		if !logEnabled && result.Uncollected == 0 {
+			log = nil
+		}
+		if log != nil {
+			log.RequestId, log.Quota = issue.RequestID, final
+			appendSettlementInfo(&frozenInfo, params.Other)
+			appendChannelCostInfo(params.Other, &frozenInfo, final)
+			if result.Uncollected > 0 {
+				params.Other["settlement_error"] = "subscription_limit"
+				params.Other["requested_quota"] = params.Quota
+				params.Other["uncollected_quota"] = result.Uncollected
+				log.Content += fmt.Sprintf(" (subscription limit: charged %d of %d quota)", final, params.Quota)
+			}
+			log.Other = common.MapToJsonStr(params.Other)
+		}
+		work := model.TaskSubmissionCharge{Quota: final, Log: log, Agent: frozenInfo.AgentBillingSnapshot,
+			TrackUsage: hasUsage || final > 0, ReplayedUsage: result.Replayed}
+		return model.StageSubscriptionUsage(tx, &issue, &work)
+	})
+	if err != nil {
+		logger.LogError(ctx, fmt.Sprintf("settle subscription request %s: %v", info.RequestId, err))
+		return
+	}
+	notifyBillingSettlement(info, int(info.SubscriptionSettlement.Consumed), reserved)
+	if _, err := completeTaskSubmission(ctx, info.RequestId, ctx); err != nil {
+		logger.LogError(ctx, fmt.Sprintf("post subscription request %s: %v", info.RequestId, err))
+	}
+}
+
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
-	if relayInfo.UsePrice {
+	if relayInfo.PriceData.UsePrice || relayInfo.UsePrice || relayInfo.BillingSource == BillingSourceUserOwnedProvider {
 		return nil
 	}
 	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
@@ -348,6 +513,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		},
 		ModelName:  modelName,
 		UsePrice:   usePrice,
+		ModelPrice: modelPrice,
 		ModelRatio: modelRatio,
 		GroupRatio: groupRatio,
 	}
@@ -378,20 +544,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logContent += "（可能是上游超时）"
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, "+
 			"tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		if relayInfo.AgentBillingSnapshot != nil {
-			baseQuota := agentservice.BaseQuotaFromCharged(relayInfo.AgentBillingSnapshot, quota)
-			relayInfo.AgentBillingSnapshot.BaseEstimatedQuota = baseQuota
-			relayInfo.AgentBillingSnapshot.ChargedEstimatedQuota = quota
-		}
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
-
-	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
-	}
-
 	logModel := modelName
 	if extraContent != "" {
 		logContent += ", " + extraContent
@@ -402,9 +555,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
-	appendChannelCostInfo(other, relayInfo, quota)
-	logID := model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
-		Force:            relayInfo.AgentBillingSnapshot != nil && totalTokens > 0,
+	recordRelayUsage(ctx, relayInfo, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.InputTokens,
 		CompletionTokens: usage.OutputTokens,
@@ -417,12 +568,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		IsStream:         relayInfo.IsStream,
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
-	})
-	if relayInfo.AgentBillingSnapshot != nil && totalTokens > 0 {
-		if err := agentservice.SettleConsume(relayInfo.AgentBillingSnapshot, relayInfo.UserId, logID, quota); err != nil {
-			logger.LogError(ctx, "error settling agent ledger: "+err.Error())
-		}
-	}
+	}, totalTokens > 0)
 }
 
 func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData) int {
@@ -492,6 +638,7 @@ func postAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		},
 		ModelName:  relayInfo.OriginModelName,
 		UsePrice:   usePrice,
+		ModelPrice: modelPrice,
 		ModelRatio: modelRatio,
 		GroupRatio: groupRatio,
 	}
@@ -522,20 +669,7 @@ func postAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logContent += "（可能是上游超时）"
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, "+
 			"tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, relayInfo.OriginModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		if relayInfo.AgentBillingSnapshot != nil {
-			baseQuota := agentservice.BaseQuotaFromCharged(relayInfo.AgentBillingSnapshot, quota)
-			relayInfo.AgentBillingSnapshot.BaseEstimatedQuota = baseQuota
-			relayInfo.AgentBillingSnapshot.ChargedEstimatedQuota = quota
-		}
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
-
-	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
-	}
-
 	logModel := relayInfo.OriginModelName
 	if extraContent != "" {
 		logContent += ", " + extraContent
@@ -546,9 +680,7 @@ func postAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
-	appendChannelCostInfo(other, relayInfo, quota)
-	logID := model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
-		Force:            relayInfo.AgentBillingSnapshot != nil && totalTokens > 0,
+	recordRelayUsage(ctx, relayInfo, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.PromptTokens,
 		CompletionTokens: usage.CompletionTokens,
@@ -561,12 +693,7 @@ func postAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		IsStream:         relayInfo.IsStream,
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
-	})
-	if relayInfo.AgentBillingSnapshot != nil && totalTokens > 0 {
-		if err := agentservice.SettleConsume(relayInfo.AgentBillingSnapshot, relayInfo.UserId, logID, quota); err != nil {
-			logger.LogError(ctx, "error settling agent ledger: "+err.Error())
-		}
-	}
+	}, totalTokens > 0)
 	if recordSuccess {
 		perfmetrics.RecordRelaySample(relayInfo, true, int64(usage.CompletionTokens))
 	}
@@ -579,7 +706,11 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 	if relayInfo.IsPlayground {
 		return nil
 	}
-	reserved, err := model.TryReserveTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, quota, relayInfo.TokenUnlimited)
+	reserve := model.TryReserveTokenQuota
+	if relayInfo.IsDurableTaskSubmission() {
+		reserve = model.TryReserveTaskTokenQuota
+	}
+	reserved, err := reserve(relayInfo.TokenId, relayInfo.TokenKey, quota, relayInfo.TokenUnlimited)
 	if err != nil {
 		return err
 	}
@@ -717,19 +848,19 @@ func checkAndSendSubscriptionQuotaNotify(relayInfo *relaycommon.RelayInfo) {
 		if relayInfo == nil {
 			return
 		}
-		if relayInfo.SubscriptionId == 0 || relayInfo.SubscriptionAmountTotal <= 0 {
+		usage := relayInfo.SubscriptionUsage()
+		if relayInfo.SubscriptionId == 0 || usage.Total <= 0 {
 			return
 		}
 
-		usedAfter := relayInfo.SubscriptionAmountUsedAfterPreConsume + relayInfo.SubscriptionPostDelta
-		remaining := relayInfo.SubscriptionAmountTotal - usedAfter
+		remaining := usage.Total - usage.Used
 		userSetting := relayInfo.UserSetting
 		if userSetting.QuotaNotifyState == nil {
 			userSetting.QuotaNotifyState = map[string]int{}
 		}
 		stateChanged := normalizeQuotaNotifyState(userSetting.QuotaNotifyState, int(remaining))
 		plans := filterQuotaNotifyPlansByState(
-			quotaNotifyPlans(int(relayInfo.SubscriptionAmountTotal), int(usedAfter), userSetting.QuotaWarningThreshold),
+			quotaNotifyPlans(int(usage.Total), int(usage.Used), userSetting.QuotaWarningThreshold),
 			userSetting.QuotaNotifyState,
 		)
 		if stateChanged && len(plans) == 0 {

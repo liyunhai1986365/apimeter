@@ -193,3 +193,31 @@ func TestAssetListCancellationDoesNotReturnPartialResults(t *testing.T) {
 	require.NotContains(t, got.Body.String(), "owned-first")
 	require.EqualValues(t, 2, calls.Load())
 }
+
+func TestAssetListSkipsAmbiguousIdentities(t *testing.T) {
+	router := assetSecurityRouter(t, "https://provider.invalid", "tgxmaas", "")
+	useSubmissionTransport(t, func(*http.Request) (*http.Response, error) {
+		return tokenStackTestResponse(`{"Result":{"TotalCount":4,"Items":[
+            {"Id":"asset-A","id":"asset-B","Name":"ambiguous"},
+            {"Id":"asset-B","Id":"asset-A","Name":"ambiguous"},
+            {"Id":"asset-A","id":"asset-A","Name":"normal A","upstream_asset_id":"supplier-A"},
+            {"Id":"asset-B","Name":"normal B"}
+        ]}}`), nil
+	})
+	for index, id := range []string{"asset-A", "asset-B"} {
+		seedAssetOwnershipForTest(t, 20, index+1, "asset", id)
+	}
+	for index, id := range []string{"asset-A", "asset-B"} {
+		res := seedanceCall(router, http.MethodPost, "/?Action=ListAssets&Version=2024-01-01", `{}`, index+1)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		result := gjson.GetBytes(res.Body.Bytes(), "Result")
+		require.EqualValues(t, 1, result.Get("TotalCount").Int())
+		require.Len(t, result.Get("Items").Array(), 1)
+		item := result.Get("Items.0")
+		require.Equal(t, id, item.Get("Id").Str)
+		require.Equal(t, "normal "+id[len("asset-"):], item.Get("Name").Str)
+		if index == 0 {
+			require.Equal(t, "supplier-A", item.Get("upstream_asset_id").Str)
+		}
+	}
+}

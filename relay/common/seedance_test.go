@@ -69,7 +69,7 @@ func TestSeedanceOmniReferenceOptionalJSON(t *testing.T) {
 }
 
 func TestSeedanceAutomaticDurationUsesChannelForAliases(t *testing.T) {
-	req := TaskSubmitReq{Model: "video-alias", Duration: -1}
+	req := TaskSubmitReq{Model: "video-alias", Duration: common.GetPointer(-1)}
 	for _, meta := range []*ChannelMeta{
 		{ChannelType: constant.ChannelTypeVolcEngine, UpstreamModelName: "ep-123"},
 		{ChannelType: constant.ChannelTypeConfigurable, UpstreamModelName: "ep-123", ChannelSetting: dto.ChannelSettings{Protocol: &dto.ChannelProtocolSettings{ProfileID: "seedance2-service-inference"}}},
@@ -77,5 +77,5 @@ func TestSeedanceAutomaticDurationUsesChannelForAliases(t *testing.T) {
 		require.Nil(t, ValidateTaskDurationBoundsForRelay(req, &RelayInfo{ChannelMeta: meta}))
 	}
 	require.NotNil(t, ValidateTaskDurationBoundsForRelay(req, &RelayInfo{ChannelMeta: &ChannelMeta{ChannelType: constant.ChannelTypeOpenAI}}))
-	require.NotNil(t, ValidateTaskDurationBounds(TaskSubmitReq{Model: "sora-2", Duration: 5, Seconds: "-1"}))
+	require.NotNil(t, ValidateTaskDurationBounds(TaskSubmitReq{Model: "sora-2", Duration: common.GetPointer(5), Seconds: "-1"}))
 }

@@ -15,6 +15,8 @@ type BillingSettler interface {
 	// Refund 退还所有预扣费额度（资金来源 + 令牌），幂等安全。
 	// 通过 gopool 异步执行。如果已经结算或退款则不做任何操作。
 	Refund(c *gin.Context)
+	// RefundNow releases an unused reservation before replying to a confirmed rejection or duplicate.
+	RefundNow(c *gin.Context) error
 
 	// RefundImageTask refunds the reservation owned by the task after its
 	// versioned transition to failure, including a debit whose COMMIT reply was lost.

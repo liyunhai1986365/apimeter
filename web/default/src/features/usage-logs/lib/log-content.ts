@@ -367,6 +367,11 @@ function matchLegacyContent(content: string): LegacyMatch | null {
  */
 export function getLocalizedLogContent(log: UsageLog, t: TFunction): string {
   const content = log.content ?? ''
+  if (log.type === 5) {
+    const reason = parseLogOther(log.other)?.admin_info
+      ?.upstream_transport_reason
+    return reason ? [t(reason), content].filter(Boolean).join(' · ') : content
+  }
   if (![3, 4, 7].includes(log.type)) return content
 
   const structured = renderStructuredContent(parseLogOther(log.other), t)

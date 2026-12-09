@@ -18,9 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useViewerQueryKey } from '@/lib/viewer-query'
 import { AlertTriangle, HeartPulse, Timer } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useViewerQueryKey } from '@/lib/viewer-query'
 import { getPerfMetrics } from '@/features/performance-metrics/api'
 import {
   toGroupedLatencySeries,

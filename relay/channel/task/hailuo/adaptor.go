@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	taskcommon "github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 )
@@ -39,7 +40,21 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 }
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) (taskErr *taskdto.TaskError) {
-	return relaycommon.ValidateBasicTaskRequest(c, info, constant.TaskActionGenerate)
+	return relaycommon.ValidateBasicTaskRequestWithNormalizer(c, info, constant.TaskActionGenerate, func(req *relaycommon.TaskSubmitReq) error {
+		items, _ := req.Metadata["content"].([]any)
+		if strings.TrimSpace(req.Prompt) != "" || len(items) == 0 {
+			return nil
+		}
+		// Validation runs before the common submit path maps model aliases.
+		mapped := &relaycommon.RelayInfo{OriginModelName: req.Model, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: req.Model}}
+		if err := helper.ModelMappedHelper(c, mapped, nil); err != nil {
+			return err
+		}
+		if isH3(mapped.UpstreamModelName) {
+			req.Prompt = h3ContentText(items)
+		}
+		return nil
+	})
 }
 
 func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
@@ -103,13 +118,18 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		return
 	}
 
+	hResp.TaskID = strings.TrimSpace(hResp.TaskID)
 	if hResp.BaseResp.StatusCode != StatusSuccess {
+		if hResp.TaskID == "" {
+			c.Set(relaycommon.TaskSubmitAcceptedKey, false)
+		}
 		taskErr = service.TaskErrorWrapper(
 			fmt.Errorf("hailuo api error: %s", hResp.BaseResp.StatusMsg),
 			strconv.Itoa(hResp.BaseResp.StatusCode),
 			http.StatusBadRequest,
 		)
-		return
+		taskErr.SkipRetry = true
+		return hResp.TaskID, nil, taskErr
 	}
 
 	if hResp.TaskID == "" {
@@ -165,8 +185,8 @@ func (a *TaskAdaptor) GetChannelName() string {
 func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, info *relaycommon.RelayInfo) (*VideoRequest, error) {
 	modelConfig := GetModelConfig(info.UpstreamModelName)
 	duration := DefaultDuration
-	if req.Duration > 0 {
-		duration = req.Duration
+	if req.Duration != nil && *req.Duration > 0 {
+		duration = *req.Duration
 	}
 	resolution := modelConfig.DefaultResolution
 	if req.Size != "" {
@@ -247,6 +267,9 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 }
 
 func (a *TaskAdaptor) ConvertToOpenAIVideo(originTask *model.Task) ([]byte, error) {
+	if service.StoredVideoReceiptMismatch(originTask) {
+		return nil, fmt.Errorf("invalid stored H3 task receipt")
+	}
 	var hailuoResp QueryTaskResponse
 	if err := common.Unmarshal(originTask.Data, &hailuoResp); err != nil {
 		return nil, errors.Wrap(err, "unmarshal hailuo task data failed")

@@ -141,6 +141,11 @@ export const FALLBACK_PROTOCOL_PROFILE_OPTIONS: {
     value: 'doubao-seedance-2',
   },
   {
+    label: 'TokenStack Seedance',
+    family: 'Seedance',
+    value: 'seedance-tokenstack',
+  },
+  {
     label: 'Doubao Seedance 2.0 API Assets',
     family: 'Seedance',
     value: 'doubao-seedance-2-api-assets',

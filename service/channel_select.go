@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/conversion"
 	agentservice "github.com/QuantumNous/new-api/service/agent"
 	"github.com/QuantumNous/new-api/types"
@@ -118,7 +119,7 @@ func (p *RetryParam) AdvanceToNextTokenGroup() bool {
 // request-wide Attempt does not. Smart policies filter failed credentials and
 // choose the highest remaining priority, with at most three retries per group.
 // Legacy policies retain their priority cursor and configured group budget.
-func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
+func CacheGetRandomSatisfiedChannel(param *RetryParam) (selected *model.Channel, selectedGroup string, selectErr error) {
 	param.ensureAttemptInitialized()
 	param.nextTokenGroupAvailable = false
 	param.currentTokenGroupIndex = -1
@@ -126,7 +127,11 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	param.tokenGroupFailover = false
 	var channel *model.Channel
 	defer func() {
-		if channel != nil && param.GetAttempt() == 0 {
+		if selected == nil {
+			return
+		}
+		SetChannelBillingSource(param.Ctx, selected)
+		if param.GetAttempt() == 0 {
 			initial := *param
 			initial.SetRetry(param.GetRetry())
 			param.Ctx.Set(initialRetryParamKey, initial)
@@ -137,11 +142,6 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	channelGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 	agentCtx, _ := common.GetContextKeyType[*types.AgentContext](param.Ctx, constant.ContextKeyAgentContext)
-	systemChannelGroups := []string{channelGroup}
-	if agentCtx != nil {
-		systemChannelGroups = []string{strings.TrimSpace(param.TokenGroup)}
-		channelGroup = strings.TrimSpace(param.TokenGroup)
-	}
 	protocolFilter, prefer := protocolChannelFilters(param)
 	filter := combineChannelFilters(protocolFilter, RetryPolicyRecoveryFilter(param.Ctx), SmartRetryChannelFilter(param.Ctx, param.ModelName))
 
@@ -159,8 +159,6 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				if err == nil && ValidateProtocolChannel(param, channel) != nil {
 					err = model.ErrNoChannelMatchedFilter
 					channel = nil
-				} else if err == nil {
-					common.SetContextKey(param.Ctx, constant.ContextKeyTokenBillingSource, BillingSourceUserOwnedProvider)
 				}
 			} else {
 				channel, err = model.GetRandomSatisfiedChannelWithPreference(recoveryGroup, param.ModelName, 0, filter, prefer)
@@ -219,9 +217,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 					if shouldStopOnProtocolMismatch(param) {
 						return nil, policyGroup, unsupportedProtocolError(param)
 					}
-				} else if err == nil {
-					common.SetContextKey(param.Ctx, constant.ContextKeyTokenBillingSource, BillingSourceUserOwnedProvider)
-				} else if shouldStopOnProtocolMismatch(param) {
+				} else if err != nil && shouldStopOnProtocolMismatch(param) {
 					return nil, policyGroup, err
 				}
 			} else {
@@ -261,10 +257,6 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		}
 	} else if param.TokenGroup == "auto" {
 		autoGroups := GetRequestAutoGroups(param.Ctx, userGroup)
-		agentAutoGroupNames := map[string]string{}
-		if agentCtx, ok := common.GetContextKeyType[*types.AgentContext](param.Ctx, constant.ContextKeyAgentContext); ok && agentCtx != nil {
-			autoGroups, agentAutoGroupNames = agentAutoGroups(agentCtx, userGroup)
-		}
 		if len(autoGroups) == 0 {
 			return nil, selectGroup, errors.New("auto groups is not enabled")
 		}
@@ -314,7 +306,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				param.SetRetry(0)
 				continue
 			}
-			setSelectedGroupContext(param.Ctx, autoGroup, agentAutoGroupNames[autoGroup])
+			SetSelectedAutoGroup(param.Ctx, autoGroup)
 			selectGroup = autoGroup
 			param.currentTokenGroupIndex = i
 			param.tokenGroupCount = len(autoGroups)
@@ -338,22 +330,17 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		for _, group := range systemChannelGroups {
-			channel, err = model.GetRandomSatisfiedChannelWithPreference(group, param.ModelName, param.channelPriorityRetry(param.GetRetry()), filter, prefer)
-			if err != nil && !errors.Is(err, model.ErrNoChannelMatchedFilter) {
-				return nil, param.TokenGroup, err
-			}
-			if errors.Is(err, model.ErrNoChannelMatchedFilter) {
-				if shouldStopOnProtocolMismatch(param) {
-					return nil, param.TokenGroup, unsupportedProtocolError(param)
-				}
-				continue
-			}
-			if channel != nil {
-				setSelectedGroupContext(param.Ctx, group, "")
-				selectGroup = group
-				break
-			}
+		group := FixedRoutingGroup(param.Ctx, channelGroup)
+		channel, err = model.GetRandomSatisfiedChannelWithPreference(group, param.ModelName, param.channelPriorityRetry(param.GetRetry()), filter, prefer)
+		if err != nil && !errors.Is(err, model.ErrNoChannelMatchedFilter) {
+			return nil, param.TokenGroup, err
+		}
+		if errors.Is(err, model.ErrNoChannelMatchedFilter) && shouldStopOnProtocolMismatch(param) {
+			return nil, param.TokenGroup, unsupportedProtocolError(param)
+		}
+		if channel != nil {
+			setSelectedGroupContext(param.Ctx, group, agentPolicyGroupName(param.Ctx, group, nil))
+			selectGroup = group
 		}
 	}
 	return channel, selectGroup, nil
@@ -496,7 +483,7 @@ func protocolChannelFilters(param *RetryParam) (model.ChannelFilter, model.Chann
 					return false
 				}
 				for _, id := range profileIDs {
-					if settings.Protocol.ProfileID == id {
+					if relaycommon.CanonicalTaskProfile(settings.Protocol.ProfileID) == id {
 						return true
 					}
 				}
@@ -517,9 +504,13 @@ func protocolChannelFilters(param *RetryParam) (model.ChannelFilter, model.Chann
 	}
 	channelReq := conversion.CanonicalRequirement(req)
 	var prefer model.ChannelFilter
-	if req.Conversion == "" && (req.SourceMode == conversion.RequestModeOpenAIChat || req.SourceMode == conversion.RequestModeClaudeMessages) {
-		prefer = func(ch *model.Channel) bool {
-			return conversion.ExplicitNativeModeSupported(ch.GetSetting(), req.SourceMode)
+	if req.Conversion == "" {
+		switch req.SourceMode {
+		case conversion.RequestModeOpenAIChat, conversion.RequestModeClaudeMessages, conversion.RequestModeOpenAIResponses, conversion.RequestModeOpenAIResponsesCompact:
+			prefer = func(ch *model.Channel) bool {
+				settings := ch.GetSetting()
+				return settings.Protocol != nil && len(settings.Protocol.NativeModes) > 0 && channelReq.Supports(settings)
+			}
 		}
 	}
 	return func(channel *model.Channel) bool {
@@ -535,7 +526,9 @@ func ValidateProtocolChannel(param *RetryParam, channel *model.Channel) error {
 		return nil
 	}
 	requirement := conversion.RequirementFromHTTPRequest(param.Ctx, param.ModelName)
-	if requirement.Intent != conversion.MediaIntentImageGenerate {
+	if requirement.Intent != conversion.MediaIntentImageGenerate &&
+		requirement.SourceMode != conversion.RequestModeOpenAIResponses &&
+		requirement.SourceMode != conversion.RequestModeOpenAIResponsesCompact {
 		return nil
 	}
 	filter := BuildProtocolChannelFilter(param)

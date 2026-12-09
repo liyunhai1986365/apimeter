@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/inflight"
+	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/configurable"
 	"github.com/gin-gonic/gin"
 )
@@ -60,7 +61,10 @@ func readAssetListPageInScope(client *http.Client, req *http.Request, scope stri
 		}
 		resp, err := client.Do(request)
 		if err != nil {
-			return assetListPage{}, err
+			if ctx.Err() != nil {
+				return assetListPage{}, ctx.Err()
+			}
+			return assetListPage{}, channel.NewUpstreamTransportError(ctx, request, err, http.StatusBadGateway)
 		}
 		defer resp.Body.Close()
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20+1))

@@ -64,3 +64,25 @@ func TestFetchOmniInteractionAfterRestart(t *testing.T) {
 	require.Equal(t, "data:video/mp4;base64,YWJj", result.Url)
 	require.Equal(t, 2, calls)
 }
+
+func TestOmniCompletedUsagePresence(t *testing.T) {
+	for _, tc := range []struct {
+		usage             string
+		reported          bool
+		completion, total int
+	}{
+		{`{}`, false, 0, 0},
+		{`{"total_output_tokens":null}`, false, 0, 0},
+		{`{"total_output_tokens":0}`, true, 0, 0},
+		{`{"output_tokens_by_modality":[{"tokens":0}]}`, true, 0, 0},
+		{`{"total_input_tokens":3,"total_output_tokens":7,"total_thought_tokens":2}`, true, 9, 12},
+		{`{"output_tokens_by_modality":[{}],"total_output_tokens":8}`, true, 8, 8},
+	} {
+		raw := `{"object":"interaction","status":"completed","steps":[{"type":"model_output","content":[{"type":"video","uri":"video.mp4"}]}],"usage":` + tc.usage + `}`
+		info, err := (&TaskAdaptor{}).ParseTaskResult([]byte(raw))
+		require.NoError(t, err)
+		require.Equal(t, tc.reported, info.TokenUsageReported, tc.usage)
+		require.Equal(t, tc.completion, info.CompletionTokens, tc.usage)
+		require.Equal(t, tc.total, info.TotalTokens, tc.usage)
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/require"
@@ -84,33 +83,19 @@ func TestRecordConsumeLogWritesUsageToOriginalDatabase(t *testing.T) {
 	replacement, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 
-	queryStarted, resume, inserted := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	require.NoError(t, original.Callback().Query().Before("gorm:query").Register("test:pause_log_lookup", func(tx *gorm.DB) {
-		if tx.Statement.Table == "logs" {
-			close(queryStarted)
-			<-resume
-		}
-	}))
-	require.NoError(t, original.Callback().Create().After("gorm:create").Register("test:usage_inserted", func(tx *gorm.DB) {
-		if _, ok := tx.Statement.Dest.(*BillingUsageItem); ok {
-			close(inserted)
+	// Rotate the global handle after the log insert, before its usage insert.
+	require.NoError(t, replacement.AutoMigrate(&BillingUsageItem{}))
+	require.NoError(t, original.Callback().Create().After("gorm:create").Register("test:rotate_log_store", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*Log); ok {
+			LOG_DB = replacement
 		}
 	}))
 	logID := RecordConsumeLog(newLogIPRecordContext(), 1, RecordConsumeLogParams{Quota: 850})
 	require.NotZero(t, logID)
-	select {
-	case <-queryStarted:
-	case <-time.After(5 * time.Second):
-		close(resume)
-		t.Fatal("background log lookup did not start")
-	}
-	LOG_DB = replacement
-	close(resume)
-	select {
-	case <-inserted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("usage item did not reach original database")
-	}
+	require.Same(t, replacement, LOG_DB)
+	var replacementUsage int64
+	require.NoError(t, replacement.Model(&BillingUsageItem{}).Count(&replacementUsage).Error)
+	require.Zero(t, replacementUsage)
 	var usage BillingUsageItem
 	require.NoError(t, original.Where("log_id = ?", logID).First(&usage).Error)
 	require.EqualValues(t, 850, usage.SettlementAmount)

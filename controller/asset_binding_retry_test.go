@@ -49,7 +49,7 @@ func TestAssetBindingRetryNeverReplaysAcceptedOperation(t *testing.T) {
 					}))
 				}
 				var otherStateBefore []model.ConfigurableResourceState
-				require.NoError(t, model.DB.Where("profile_id NOT IN ?", []string{"asset-access-v1", "asset-access-lock-v1"}).Order("id").Find(&otherStateBefore).Error)
+				require.NoError(t, model.DB.Where("profile_id NOT IN ?", []string{"asset-access-v1", "asset-access-lock-v1", "asset-create-receipt-v1"}).Order("id").Find(&otherStateBefore).Error)
 				attempts := 0
 				fail := func(tx *gorm.DB) {
 					attempts++
@@ -81,6 +81,9 @@ func TestAssetBindingRetryNeverReplaysAcceptedOperation(t *testing.T) {
 				}
 				if exhausted {
 					expectedStatus = http.StatusBadGateway
+					if operation == "create" {
+						expectedStatus = http.StatusAccepted
+					}
 				}
 				response := seedanceCall(router, method, path, body, 1)
 				require.Equal(t, expectedStatus, response.Code, response.Body.String())
@@ -88,7 +91,11 @@ func TestAssetBindingRetryNeverReplaysAcceptedOperation(t *testing.T) {
 				expectedAttempts := 2
 				if exhausted {
 					expectedAttempts = 4
-					require.Contains(t, response.Body.String(), "asset_binding_failed")
+					if operation == "create" {
+						require.Contains(t, response.Body.String(), "asset_binding_pending")
+					} else {
+						require.Contains(t, response.Body.String(), "asset_binding_failed")
+					}
 				}
 				require.Equal(t, expectedAttempts, attempts)
 				for _, binding := range []model.AssetBinding{asset, task} {
@@ -104,7 +111,7 @@ func TestAssetBindingRetryNeverReplaysAcceptedOperation(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, groups, remainingGroups)
 				var otherStateAfter []model.ConfigurableResourceState
-				require.NoError(t, model.DB.Where("profile_id NOT IN ?", []string{"asset-access-v1", "asset-access-lock-v1"}).Order("id").Find(&otherStateAfter).Error)
+				require.NoError(t, model.DB.Where("profile_id NOT IN ?", []string{"asset-access-v1", "asset-access-lock-v1", "asset-create-receipt-v1"}).Order("id").Find(&otherStateAfter).Error)
 				require.Equal(t, otherStateBefore, otherStateAfter, "other profiles sharing the state table must be unchanged")
 			})
 		}

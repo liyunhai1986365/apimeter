@@ -35,7 +35,12 @@ import {
   formatBillingCurrencyFromUSD,
   getCurrencyDisplay,
 } from '@/lib/currency'
-import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
+import {
+  formatLogQuota,
+  formatTimestamp,
+  formatTokens,
+  formatUseTime,
+} from '@/lib/format'
 import { getDiscountSavingsLabel } from '@/lib/group-discount'
 import { cn } from '@/lib/utils'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
@@ -792,10 +797,37 @@ export function DetailsDialog(props: DetailsDialogProps) {
                   />
                 )}
                 <DetailRow
-                  label={t('Refund Amount')}
-                  value={formatLogQuota(other.refund_quota ?? props.log.quota)}
+                  label={
+                    other.subscription_refunded != null
+                      ? t('Subscription quota restored')
+                      : t('Refund Amount')
+                  }
+                  value={formatLogQuota(
+                    other.subscription_refunded ??
+                      other.refund_quota ??
+                      props.log.quota
+                  )}
                   mono
                 />
+                {other.token_refunded != null && (
+                  <DetailRow
+                    label={t('Key quota restored')}
+                    value={formatLogQuota(other.token_refunded)}
+                    mono
+                  />
+                )}
+                {!!other.reservation_period && (
+                  <DetailRow
+                    label={t('Reservation period start')}
+                    value={formatTimestamp(other.reservation_period)}
+                  />
+                )}
+                {!!other.subscription_period && (
+                  <DetailRow
+                    label={t('Refund period start')}
+                    value={formatTimestamp(other.subscription_period)}
+                  />
+                )}
                 {other.actual_total_tokens != null && (
                   <DetailRow
                     label={t('Actual Total Tokens')}

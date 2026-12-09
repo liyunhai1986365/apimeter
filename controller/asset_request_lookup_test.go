@@ -29,6 +29,63 @@ func assetLookupTestContext(method, path, body string) *gin.Context {
 	return c
 }
 
+func TestAssetDetailPollingSQL(t *testing.T) {
+	for _, tc := range []struct{ kind, path, response string }{
+		{"asset", "/api/assets/owned", `{"Result":{"Id":"owned","GroupId":"parent","ProjectName":"project","Status":"Processing"}}`},
+		{"group", "/api/asset-groups/owned", `{"Result":{"Id":"owned","ProjectName":"project"}}`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			assetSecurityRouter(t, "http://127.0.0.1:1", "youniyouju", "")
+			ch, err := model.GetChannelById(20, true)
+			require.NoError(t, err)
+			profile, ok := configurable.AssetProfile(ch.GetSetting().Protocol)
+			require.True(t, ok)
+			scope, err := assetAccountScope(ch, profile)
+			require.NoError(t, err)
+			binding := model.AssetBinding{ChannelID: 20, UserID: 1, Scope: scope, Backend: profile.ID, Project: "project", Kind: tc.kind, ID: "owned"}
+			if tc.kind == "asset" {
+				parent := binding
+				parent.Kind, parent.ID = "group", "parent"
+				require.NoError(t, model.SaveAssetBindings([]model.AssetBinding{parent}))
+				binding.GroupID = parent.ID
+			}
+			require.NoError(t, model.SaveAssetBindings([]model.AssetBinding{binding}))
+
+			db := model.DB
+			selects, writes, locks := 0, 0, 0
+			require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:poll_selects", func(tx *gorm.DB) {
+				if !tx.DryRun {
+					selects++
+					if _, ok := tx.Statement.Clauses["FOR"]; ok {
+						locks++
+					}
+				}
+			}))
+			recordWrite := func(*gorm.DB) { writes++ }
+			require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:poll_creates", recordWrite))
+			require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:poll_updates", recordWrite))
+			t.Cleanup(func() {
+				db.Callback().Query().Remove("test:poll_selects")
+				db.Callback().Create().Remove("test:poll_creates")
+				db.Callback().Update().Remove("test:poll_updates")
+			})
+			for range 2 {
+				selects, writes, locks = 0, 0, 0
+				c := assetLookupTestContext(http.MethodGet, tc.path, "")
+				a, err := resolveAssetAccessRoute(c, "", "")
+				require.NoError(t, err)
+				require.NoError(t, prepareAssetAccess(c, a.channel, a.profile, a.resource))
+				pre := selects
+				require.NoError(t, rememberAssetResponse(c, a.resource, []byte(tc.response)))
+				t.Logf("route queries=%d, response queries=%d, writes=%d", pre, selects-pre, writes)
+				require.Equal(t, 1, selects-pre, "a stable upstream response needs one live check")
+				require.Zero(t, writes)
+				require.Zero(t, locks)
+			}
+		})
+	}
+}
+
 func TestAssetRequestLookupReusesRoutingReadsAndKeepsOwnershipLive(t *testing.T) {
 	assetSecurityRouter(t, "http://127.0.0.1:1", "youniyouju", "")
 	seedAssetOwnershipForTest(t, 20, 1, "asset", "owned")

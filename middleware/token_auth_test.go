@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -602,6 +603,7 @@ func TestTokenAuthOwnedProviderPolicySkipsGroupsWithoutRequestedModel(t *testing
 }
 
 func TestDistributeAffinityRespectsRoutingStrategyGroupOrder(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	db := openTokenAuthTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.RoutingStrategySnapshot{}))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"默认分组","cheap":"低价分组","expensive":"高价分组"}`))
@@ -729,6 +731,52 @@ func TestDistributeAffinityRespectsRoutingStrategyGroupOrder(t *testing.T) {
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 	require.Equal(t, 10101, response.ChannelId)
 	require.Equal(t, "cheap", response.AutoGroup)
+
+	token.GroupPolicy = `{"type":"routing_strategy","strategy":"price_first","excluded_groups":["cheap","expensive","default"]}`
+	require.NoError(t, token.Update())
+	recorder = httptest.NewRecorder()
+	request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-test"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer affinitypricekey")
+	request.Header.Set("X-Affinity-Key", affinityValue)
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+}
+
+func TestPlaygroundUsesAgentMembershipForRouting(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db := openTokenAuthTestDB(t)
+	seedTokenAuthAutoGroupFixture(t, db)
+	require.NoError(t, db.AutoMigrate(&model.AgentUser{}))
+	require.NoError(t, db.Create(&model.AgentUser{AgentId: 7, UserId: 1, Group: "member", Status: model.AgentUserStatusEnabled}).Error)
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"vip":1,"default":1}`))
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 1001).Update("group", "vip").Error)
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", 1001).Update("group", "vip").Error)
+	model.InitChannelCache()
+	agent := &types.AgentContext{AgentID: 7, Groups: map[string]types.AgentGroup{
+		"vip": {GroupName: "vip", SystemGroupName: "vip", Available: true},
+	}, UserGroups: map[string]types.AgentUserGroup{"member": {VisibleGroups: []string{"vip"}}}}
+	router := gin.New()
+	router.POST("/pg/chat/completions", func(c *gin.Context) {
+		c.Set("id", 1)
+		common.SetContextKey(c, constant.ContextKeyAgentContext, agent)
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		c.Next()
+	}, Distribute(), func(c *gin.Context) {
+		require.Equal(t, "member", common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+		require.Equal(t, 1001, common.GetContextKeyInt(c, constant.ContextKeyChannelId))
+		c.Status(http.StatusOK)
+	})
+	for _, tc := range []struct {
+		group string
+		want  int
+	}{{"vip", http.StatusOK}, {"", http.StatusOK}, {"default", http.StatusForbidden}} {
+		req := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":"gpt-test","group":%q}`, tc.group)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, tc.want, w.Code, "%s: %s", tc.group, w.Body.String())
+	}
 }
 
 func TestTokenAuthAllowsSubscriptionKeyWithZeroTokenQuota(t *testing.T) {

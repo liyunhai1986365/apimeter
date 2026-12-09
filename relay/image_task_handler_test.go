@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/configurable"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -25,7 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/types"
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
@@ -47,6 +49,7 @@ func (s *imageAsyncBillingStub) Settle(int) error {
 func (s *imageAsyncBillingStub) Refund(*gin.Context) { s.refundCalls++ }
 
 func (s *imageAsyncBillingStub) RefundImageTask(c *gin.Context, _ int) { s.Refund(c) }
+func (s *imageAsyncBillingStub) RefundNow(c *gin.Context) error        { s.Refund(c); return nil }
 
 func (s *imageAsyncBillingStub) NeedsRefund() bool { return s.refundCalls == 0 }
 
@@ -71,19 +74,12 @@ func setupImageTaskTestDB(t *testing.T) {
 
 	originalDB := model.DB
 	originalLogDB := model.LOG_DB
-	originalSQLite := common.UsingSQLite
-	originalMySQL := common.UsingMySQL
-	originalPostgreSQL := common.UsingPostgreSQL
 	originalRedisEnabled := common.RedisEnabled
 	originalLogConsumeEnabled := common.LogConsumeEnabled
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Channel{}))
+	db := testdb.AssetOpener(t, "file:"+t.Name()+"?mode=memory&cache=shared")()
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.SystemTask{}, &model.Channel{}, &model.BillingUsageItem{}))
 	model.DB = db
 	model.LOG_DB = db
-	common.UsingSQLite = true
-	common.UsingMySQL = false
-	common.UsingPostgreSQL = false
 	common.RedisEnabled = false
 	common.LogConsumeEnabled = false
 
@@ -91,15 +87,29 @@ func setupImageTaskTestDB(t *testing.T) {
 		waitForRelayTaskTestWorkers(t)
 		model.DB = originalDB
 		model.LOG_DB = originalLogDB
-		common.UsingSQLite = originalSQLite
-		common.UsingMySQL = originalMySQL
-		common.UsingPostgreSQL = originalPostgreSQL
 		common.RedisEnabled = originalRedisEnabled
 		common.LogConsumeEnabled = originalLogConsumeEnabled
-		sqlDB, err := db.DB()
-		if err == nil {
-			_ = sqlDB.Close()
-		}
+	})
+	if addr := os.Getenv("TASK_TEST_REDIS_ADDR"); addr != "" {
+		useImageTaskTestRedis(t, addr)
+	}
+}
+
+func useImageTaskTestRedis(t *testing.T, addr string) {
+	t.Helper()
+	// This database is reserved for relay's isolated integration-test Redis.
+	client := redis.NewClient(&redis.Options{Addr: addr, DB: 14})
+	t.Cleanup(func() { _ = client.Close() })
+	size, err := client.DBSize(t.Context()).Result()
+	require.NoError(t, err)
+	require.Zero(t, size, "the integration-test Redis database must be empty")
+	previous, enabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = client, true
+	t.Cleanup(func() {
+		waitForRelayTaskTestWorkers(t)
+		common.RDB, common.RedisEnabled = previous, enabled
+		assertErr := client.FlushDB(context.Background()).Err()
+		require.NoError(t, assertErr)
 	})
 }
 

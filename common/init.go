@@ -16,18 +16,19 @@ import (
 )
 
 var (
-	Port         = flag.Int("port", 3000, "the listening port")
-	ListenHost   = flag.String("listen-host", "", "the HTTP listening host (default: all interfaces)")
-	PrintVersion = flag.Bool("version", false, "print version and exit")
-	PrintHelp    = flag.Bool("help", false, "print help and exit")
-	LogDir       = flag.String("log-dir", "./logs", "specify the log directory")
+	Port            = flag.Int("port", 3000, "the listening port")
+	ListenHost      = flag.String("listen-host", "", "the HTTP listening host (default: all interfaces)")
+	PrintVersion    = flag.Bool("version", false, "print version and exit")
+	PrepareRollback = flag.Bool("prepare-rollback", false, "settle tasks and receipts that a legacy release cannot process, then exit")
+	PrintHelp       = flag.Bool("help", false, "print help and exit")
+	LogDir          = flag.String("log-dir", "./logs", "specify the log directory")
 )
 
 func printHelp() {
 	fmt.Println("NewAPI(Based OneAPI) " + Version + " - The next-generation LLM gateway and AI asset management system supports multiple languages.")
 	fmt.Println("Original Project: OneAPI by JustSong - https://github.com/songquanpeng/one-api")
 	fmt.Println("Maintainer: QuantumNous - https://github.com/QuantumNous/new-api")
-	fmt.Println("Usage: newapi [--port <port>] [--listen-host <host>] [--log-dir <log directory>] [--version] [--help]")
+	fmt.Println("Usage: newapi [--port <port>] [--listen-host <host>] [--log-dir <log directory>] [--version] [--help] [--prepare-rollback]")
 }
 
 func InitEnv() {

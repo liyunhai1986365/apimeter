@@ -44,6 +44,11 @@ func (r Requirement) Supports(settings dto.ChannelSettings) bool {
 	if r.Conversion != "" {
 		return SupportsConversion(settings, r.SourceMode, r.TargetMode, r.Conversion)
 	}
+	// The channel editor declares the Responses API as a family. Also accept
+	// an API-configured compact-only channel for the compact endpoint.
+	if r.SourceMode == RequestModeOpenAIResponsesCompact && ExplicitNativeModeSupported(settings, RequestModeOpenAIResponses) {
+		return true
+	}
 	return NativeModeSupported(settings, r.SourceMode)
 }
 

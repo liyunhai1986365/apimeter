@@ -137,6 +137,7 @@ export interface LogOtherData {
   login_method?: string
   user_agent?: string
   admin_info?: {
+    upstream_transport_reason?: string
     is_multi_key?: boolean
     multi_key_index?: number
     use_channel?: number[]
@@ -243,9 +244,14 @@ export interface LogOtherData {
   reject_reason?: string
   // Task-related fields (for refund logs, type=6)
   is_task?: boolean
+  task_cost_state?: string
   task_id?: string
   reason?: string
   refund_quota?: number
+  subscription_refunded?: number
+  token_refunded?: number
+  reservation_period?: number
+  subscription_period?: number
   pre_consumed_quota?: number
   actual_quota?: number
   actual_total_tokens?: number

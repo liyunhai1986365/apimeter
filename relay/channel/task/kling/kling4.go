@@ -38,7 +38,7 @@ func kling4Submission(req *relaycommon.TaskSubmitReq) (string, map[string]any, e
 		}
 		settings["aspect_ratio"] = closest
 	}
-	if req.Duration != 0 || req.Seconds != "" {
+	if req.Duration != nil || req.Seconds != "" {
 		d, err := taskcommon.VideoDuration(req, 5, 3, 30)
 		if err != nil {
 			return "", nil, err

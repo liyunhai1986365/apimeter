@@ -16,119 +16,71 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useAuthStore } from '@/stores/auth-store'
 import { STORAGE_KEYS } from '../constants'
 import type { PlaygroundConfig, ParameterEnabled, Message } from '../types'
 import { sanitizeMessagesOnLoad } from './message-utils'
 
-/**
- * Load playground config from localStorage
- */
-export function loadConfig(): Partial<PlaygroundConfig> {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEYS.CONFIG)
-    if (saved) {
-      return JSON.parse(saved)
-    }
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to load config:', error)
-  }
-  return {}
-}
-
-/**
- * Save playground config to localStorage
- */
-export function saveConfig(config: Partial<PlaygroundConfig>): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(config))
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to save config:', error)
-  }
-}
-
-/**
- * Load parameter enabled state from localStorage
- */
-export function loadParameterEnabled(): Partial<ParameterEnabled> {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEYS.PARAMETER_ENABLED)
-    if (saved) {
-      return JSON.parse(saved)
-    }
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to load parameter enabled:', error)
-  }
-  return {}
-}
-
-/**
- * Save parameter enabled state to localStorage
- */
-export function saveParameterEnabled(
-  parameterEnabled: Partial<ParameterEnabled>
-): void {
-  try {
-    localStorage.setItem(
-      STORAGE_KEYS.PARAMETER_ENABLED,
-      JSON.stringify(parameterEnabled)
+export function createPlaygroundStorage() {
+  const { auth, viewerRevision } = useAuthStore.getState()
+  const owner = auth.user
+  const prefix =
+    owner && owner.id > 0
+      ? `playground:default:${owner.id}:${owner.parent_user_id || 0}:`
+      : null
+  function active() {
+    return (
+      prefix !== null &&
+      viewerRevision === useAuthStore.getState().viewerRevision
     )
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to save parameter enabled:', error)
   }
-}
 
-/**
- * Load messages from localStorage
- */
-export function loadMessages(): Message[] | null {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEYS.MESSAGES)
-    if (saved) {
-      const parsed: unknown = JSON.parse(saved)
-      if (!Array.isArray(parsed)) {
-        localStorage.removeItem(STORAGE_KEYS.MESSAGES)
-        return null
-      }
-      const sanitized = sanitizeMessagesOnLoad(parsed as Message[])
-      // Persist sanitized result to avoid re-sanitizing on subsequent loads
-      if (sanitized !== parsed) {
-        saveMessages(sanitized)
-      }
-      return sanitized
+  function read<T>(key: string): T | null {
+    if (!active()) return null
+    try {
+      const saved = localStorage.getItem(prefix + key)
+      return saved ? JSON.parse(saved) : null
+    } catch {
+      return null
     }
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to load messages:', error)
   }
-  return null
-}
 
-/**
- * Save messages to localStorage
- */
-export function saveMessages(messages: Message[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(messages))
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to save messages:', error)
+  function write(key: string, value: unknown) {
+    if (!active()) return
+    try {
+      localStorage.setItem(prefix + key, JSON.stringify(value))
+    } catch {
+      // Keep the current session usable when browser storage is full.
+    }
   }
-}
 
-/**
- * Clear all playground data
- */
-export function clearPlaygroundData(): void {
-  try {
-    localStorage.removeItem(STORAGE_KEYS.CONFIG)
-    localStorage.removeItem(STORAGE_KEYS.PARAMETER_ENABLED)
-    localStorage.removeItem(STORAGE_KEYS.MESSAGES)
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to clear playground data:', error)
+  return {
+    requestUserId(): string | null {
+      if (!active() || !owner) return null
+      try {
+        const stored = JSON.parse(localStorage.getItem('user') || 'null')
+        if (
+          stored?.id === owner.id &&
+          (stored.parent_user_id || 0) === (owner.parent_user_id || 0)
+        )
+          return String(owner.id)
+      } catch {
+        // A login can be removed or replaced in another tab before its storage event.
+      }
+      return null
+    },
+    loadConfig: () =>
+      read<Partial<PlaygroundConfig>>(STORAGE_KEYS.CONFIG) ?? {},
+    saveConfig: (value: PlaygroundConfig) => write(STORAGE_KEYS.CONFIG, value),
+    loadParameterEnabled: () =>
+      read<Partial<ParameterEnabled>>(STORAGE_KEYS.PARAMETER_ENABLED) ?? {},
+    saveParameterEnabled: (value: ParameterEnabled) =>
+      write(STORAGE_KEYS.PARAMETER_ENABLED, value),
+    loadMessages() {
+      const saved = read<Message[]>(STORAGE_KEYS.MESSAGES)
+      if (!Array.isArray(saved)) return []
+      return sanitizeMessagesOnLoad(saved)
+    },
+    saveMessages: (value: Message[]) => write(STORAGE_KEYS.MESSAGES, value),
   }
 }

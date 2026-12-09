@@ -785,7 +785,11 @@ export function useCommonLogsColumns(
                 </TooltipTrigger>
                 <TooltipContent>
                   <span>
-                    {t('Deducted by subscription')}: {formatSignedLogQuota(log)}
+                    {log.type === 6 && other?.subscription_refunded != null
+                      ? t('Subscription quota restored')
+                      : t('Deducted by subscription')}: {log.type === 6 && other?.subscription_refunded != null
+                      ? formatLogQuota(other.subscription_refunded)
+                      : formatSignedLogQuota(log)}
                   </span>
                 </TooltipContent>
               </Tooltip>

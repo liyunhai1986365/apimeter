@@ -59,6 +59,9 @@ func appendChannelCostInfo(other map[string]interface{}, relayInfo *relaycommon.
 	if other == nil {
 		return
 	}
+	if relayInfo != nil && relayInfo.BillingSource == BillingSourceUserOwnedProvider {
+		revenueQuota = 0
+	}
 	groupRatio := 1.0
 	if relayInfo != nil && relayInfo.PriceData.GroupRatioInfo.GroupRatio != 0 {
 		groupRatio = relayInfo.PriceData.GroupRatioInfo.GroupRatio
@@ -213,15 +216,6 @@ func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other map[string]interf
 		other["agent_id"] = relayInfo.AgentContext.AgentID
 		other["agent_domain"] = relayInfo.AgentContext.Domain
 	}
-	if relayInfo.AgentBillingSnapshot != nil {
-		snap := relayInfo.AgentBillingSnapshot
-		other["agent_group"] = snap.Group
-		other["agent_base_group_ratio"] = snap.BaseGroupRatio
-		other["agent_group_ratio"] = snap.ChargedGroupRatio
-		other["base_quota"] = snap.BaseEstimatedQuota
-		other["charged_quota"] = snap.ChargedEstimatedQuota
-		other["agent_profit_quota"] = snap.ChargedEstimatedQuota - snap.BaseEstimatedQuota
-	}
 	// billing_source: "wallet", "subscription", or "user_owned_provider"
 	if relayInfo.BillingSource != "" {
 		other["billing_source"] = relayInfo.BillingSource
@@ -234,6 +228,19 @@ func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other map[string]interf
 	if relayInfo.UserSetting.BillingPreference != "" {
 		other["billing_preference"] = relayInfo.UserSetting.BillingPreference
 	}
+	appendSettlementInfo(relayInfo, other)
+}
+
+func appendSettlementInfo(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	if relayInfo.AgentBillingSnapshot != nil && relayInfo.BillingSource != BillingSourceUserOwnedProvider {
+		snap := relayInfo.AgentBillingSnapshot
+		other["agent_group"] = snap.Group
+		other["agent_base_group_ratio"] = snap.BaseGroupRatio
+		other["agent_group_ratio"] = snap.ChargedGroupRatio
+		other["base_quota"] = snap.BaseEstimatedQuota
+		other["charged_quota"] = snap.ChargedEstimatedQuota
+		other["agent_profit_quota"] = snap.ChargedEstimatedQuota - snap.BaseEstimatedQuota
+	}
 	if relayInfo.BillingSource == "subscription" {
 		if relayInfo.SubscriptionId != 0 {
 			other["subscription_id"] = relayInfo.SubscriptionId
@@ -244,6 +251,8 @@ func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other map[string]interf
 		// post_delta: settlement delta applied after actual usage is known (can be negative for refund)
 		if relayInfo.SubscriptionPostDelta != 0 {
 			other["subscription_post_delta"] = relayInfo.SubscriptionPostDelta
+		} else {
+			delete(other, "subscription_post_delta")
 		}
 		if relayInfo.SubscriptionPlanId != 0 {
 			other["subscription_plan_id"] = relayInfo.SubscriptionPlanId
@@ -251,26 +260,18 @@ func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other map[string]interf
 		if relayInfo.SubscriptionPlanTitle != "" {
 			other["subscription_plan_title"] = relayInfo.SubscriptionPlanTitle
 		}
-		// Compute "this request" subscription consumed + remaining
-		consumed := relayInfo.SubscriptionPreConsumed + relayInfo.SubscriptionPostDelta
-		usedFinal := relayInfo.SubscriptionAmountUsedAfterPreConsume + relayInfo.SubscriptionPostDelta
-		if consumed < 0 {
-			consumed = 0
+		usage := relayInfo.SubscriptionUsage()
+		if usage.Total > 0 {
+			other["subscription_total"] = usage.Total
+			other["subscription_used"] = usage.Used
+			other["subscription_remain"] = max(usage.Total-usage.Used, 0)
+		} else {
+			delete(other, "subscription_total")
+			delete(other, "subscription_used")
+			delete(other, "subscription_remain")
 		}
-		if usedFinal < 0 {
-			usedFinal = 0
-		}
-		if relayInfo.SubscriptionAmountTotal > 0 {
-			remain := relayInfo.SubscriptionAmountTotal - usedFinal
-			if remain < 0 {
-				remain = 0
-			}
-			other["subscription_total"] = relayInfo.SubscriptionAmountTotal
-			other["subscription_used"] = usedFinal
-			other["subscription_remain"] = remain
-		}
-		if consumed > 0 {
-			other["subscription_consumed"] = consumed
+		if usage.Consumed > 0 || relayInfo.SubscriptionSettlement != nil {
+			other["subscription_consumed"] = usage.Consumed
 		}
 		// Wallet quota is not deducted when billed from subscription.
 		other["wallet_quota_deducted"] = 0

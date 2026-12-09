@@ -35,15 +35,17 @@ func parseAssetListPage(resp *http.Response, body []byte, kind string) (parsedAs
 	if err != nil {
 		return p, err
 	}
-	keys := []string{"Id", "id", "asset_id", "AssetId"}
-	if kind != "asset" {
-		keys = append(keys, "GroupId", "group_id")
-	}
 	for _, row := range p.items.Array() {
-		ids := assetResponseStrings([]byte(row.Raw), keys...)
-		id := ""
-		if len(ids) > 0 {
-			id = ids[0]
+		id, _, _, err := assetRecordHandles(row)
+		if err == nil && id == "" && kind == "group" {
+			if ids := assetObjectIDs(row, assetGroupIDFields...); len(ids) == 1 {
+				id = ids[0]
+			}
+		}
+		// An ambiguous row still counts towards upstream pagination. It has
+		// no usable identity for ownership, totals, or per-user deduplication.
+		if err != nil {
+			id = ""
 		}
 		p.rows = append(p.rows, assetListRow{id, row.Raw})
 	}

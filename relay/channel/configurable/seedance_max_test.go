@@ -59,7 +59,7 @@ func TestSeedanceMaxPreservesNativeContentAndOptions(t *testing.T) {
 			parsed, err := relaycommon.GetTaskRequest(c)
 			require.NoError(t, err)
 			require.Equal(t, gjson.GetBytes(body, "content.1.text").String(), parsed.Prompt)
-			require.Equal(t, 15, parsed.Duration)
+			require.Equal(t, common.GetPointer(15), parsed.Duration)
 			reader, err := a.BuildRequestBody(c, info)
 			require.NoError(t, err)
 			got, err := io.ReadAll(reader)

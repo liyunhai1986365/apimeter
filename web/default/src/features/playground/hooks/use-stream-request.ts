@@ -16,9 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { SSE } from 'sse.js'
-import { getCommonHeaders } from '@/lib/api'
 import { API_ENDPOINTS, ERROR_MESSAGES } from '../constants'
 import type { ChatCompletionRequest, ChatCompletionChunk } from '../types'
 
@@ -32,12 +31,14 @@ export function useStreamRequest() {
   const sendStreamRequest = useCallback(
     (
       payload: ChatCompletionRequest,
+      userId: string,
       onUpdate: (type: 'reasoning' | 'content', chunk: string) => void,
       onComplete: () => void,
       onError: (error: string, errorCode?: string) => void
     ) => {
+      sseSourceRef.current?.close()
       const source = new SSE(API_ENDPOINTS.CHAT_COMPLETIONS, {
-        headers: getCommonHeaders(),
+        headers: { 'Content-Type': 'application/json', 'New-Api-User': userId },
         method: 'POST',
         payload: JSON.stringify(payload),
       })
@@ -46,18 +47,19 @@ export function useStreamRequest() {
       isStreamCompleteRef.current = false
 
       const closeSource = () => {
+        if (sseSourceRef.current === source) sseSourceRef.current = null
         source.close()
-        sseSourceRef.current = null
       }
 
       const handleError = (errorMessage: string, errorCode?: string) => {
-        if (!isStreamCompleteRef.current) {
+        if (sseSourceRef.current === source && !isStreamCompleteRef.current) {
           onError(errorMessage, errorCode)
           closeSource()
         }
       }
 
       source.addEventListener('message', (e: MessageEvent) => {
+        if (sseSourceRef.current !== source) return
         if (e.data === '[DONE]') {
           isStreamCompleteRef.current = true
           closeSource()
@@ -137,10 +139,13 @@ export function useStreamRequest() {
 
   const stopStream = useCallback(() => {
     if (sseSourceRef.current) {
-      sseSourceRef.current.close()
+      const source = sseSourceRef.current
       sseSourceRef.current = null
+      source.close()
     }
   }, [])
+
+  useEffect(() => stopStream, [stopStream])
 
   // eslint-disable-next-line react-hooks/refs
   const isStreaming = sseSourceRef.current !== null

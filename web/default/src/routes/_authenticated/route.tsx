@@ -16,18 +16,34 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import {
+  createFileRoute,
+  Navigate,
+  redirect,
+  useLocation,
+} from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
 import { getSelf } from '@/lib/api'
 import { getWorkspaceAccountRedirect } from '@/lib/workspace-account'
 import { AuthenticatedLayout } from '@/components/layout'
 
 // 内存中的验证标记，避免同一会话中重复验证
-let sessionVerified = false
+let verifiedRevision: number | undefined
+
+function AuthenticatedPage() {
+  const viewerRevision = useAuthStore((state) =>
+    state.auth.user ? state.viewerRevision : null
+  )
+  const href = useLocation({ select: (location) => location.href })
+  if (viewerRevision === null) {
+    return <Navigate to='/sign-in' search={{ redirect: href }} replace />
+  }
+  return <AuthenticatedLayout key={viewerRevision} />
+}
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ location }) => {
-    const { auth } = useAuthStore.getState()
+    const { auth, viewerRevision } = useAuthStore.getState()
 
     // 如果本地没有用户信息，直接跳转登录页
     if (!auth.user) {
@@ -40,7 +56,7 @@ export const Route = createFileRoute('/_authenticated')({
     let currentUser = auth.user
 
     // 本地有用户信息，但需要验证 session 是否有效（每个会话只验证一次）
-    if (!sessionVerified) {
+    if (verifiedRevision !== viewerRevision) {
       // 仅 401 视为 session 失效；网络错误/超时/5xx 返回 null 放行，下次导航重验
       const res = await getSelf().catch((err: unknown) =>
         (err as { response?: { status?: number } })?.response?.status === 401
@@ -51,7 +67,7 @@ export const Route = createFileRoute('/_authenticated')({
         // 验证成功，更新用户信息（可能有变化）
         auth.setUser(res.data)
         currentUser = res.data
-        sessionVerified = true
+        verifiedRevision = useAuthStore.getState().viewerRevision
       } else if (res) {
         // 验证失败，清除本地缓存并跳转登录页
         auth.reset()
@@ -70,5 +86,5 @@ export const Route = createFileRoute('/_authenticated')({
       throw redirect({ to: workspaceAccountRedirect })
     }
   },
-  component: AuthenticatedLayout,
+  component: AuthenticatedPage,
 })

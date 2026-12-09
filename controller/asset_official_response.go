@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // ArkAssetResponse is installed before authentication on the official Action
@@ -112,6 +113,10 @@ func officialAssetResponse(c *gin.Context, status int, body []byte) (int, []byte
 	root := map[string]json.RawMessage{}
 	parseErr := common.Unmarshal(filtered, &root)
 	action := c.Query("Action")
+	var access *assetAccessRequest
+	if raw, ok := c.Get(assetAccessContextKey); ok {
+		access, _ = raw.(*assetAccessRequest)
+	}
 	if parseErr != nil && strings.HasPrefix(action, "List") && common.GetJsonType(filtered) == "array" {
 		root = map[string]json.RawMessage{"Items": filtered}
 		parseErr = nil
@@ -148,11 +153,9 @@ func officialAssetResponse(c *gin.Context, status int, body []byte) (int, []byte
 	}
 	if rawAssetString(metadata, "Region") == "" {
 		region := "cn-beijing"
-		if raw, ok := c.Get(assetAccessContextKey); ok {
-			if a, ok := raw.(*assetAccessRequest); ok && a.channel != nil {
-				if cfg := assetLibrary(a.channel); cfg != nil && cfg.Region != "" {
-					region = cfg.Region
-				}
+		if access != nil && access.channel != nil {
+			if cfg := assetLibrary(access.channel); cfg != nil && cfg.Region != "" {
+				region = cfg.Region
 			}
 		}
 		setString("Region", region)
@@ -168,7 +171,11 @@ func officialAssetResponse(c *gin.Context, status int, body []byte) (int, []byte
 		if parseErr != nil && !emptySuccess {
 			return status, nil, fmt.Errorf("asset response is not a JSON object")
 		}
-		result, err := officialAssetResult(action, root)
+		backend := ""
+		if access != nil && access.profile != nil {
+			backend = access.profile.ID
+		}
+		result, err := officialAssetResult(action, root, filtered, backend)
 		if err != nil {
 			return status, nil, err
 		}
@@ -247,24 +254,49 @@ func rawAssetString(fields map[string]json.RawMessage, names ...string) string {
 	return ""
 }
 
-func officialAssetResult(action string, root map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+func officialAssetResult(action string, root map[string]json.RawMessage, body []byte, backend string) (map[string]json.RawMessage, error) {
 	if action == "DeleteAsset" || action == "DeleteAssetGroup" {
 		return map[string]json.RawMessage{}, nil
 	}
 	result := root
-	bareResource := rawAssetString(root, "Id", "id", "asset_id", "AssetId", "GroupId", "group_id", "BytedToken", "bytedToken", "byted_token") != ""
-	for _, name := range []string{"Result", "data", "result"} {
-		if name != "Result" && bareResource {
-			continue
+	var groupIDs []string
+	exchange := action == "GetVisualValidateResult"
+	var record gjson.Result
+	switch action {
+	case "CreateAssetGroup", "GetAssetGroup", "GetVisualValidateResult":
+		record, groupIDs = assetGroupResult(body, backend, exchange)
+		if len(groupIDs) == 0 && !exchange {
+			return nil, fmt.Errorf("asset group response has no group ID")
 		}
-		if raw, ok := root[name]; ok {
-			result = nil
-			if strings.HasPrefix(action, "List") && common.GetJsonType(raw) == "array" {
-				result = map[string]json.RawMessage{"Items": raw}
-			} else if err := common.Unmarshal(raw, &result); err != nil {
-				return nil, fmt.Errorf("invalid asset result object: %w", err)
+	case "CreateAsset", "GetAsset":
+		var err error
+		record, _, _, err = assetResultHandles(body)
+		if err != nil {
+			return nil, err
+		}
+	case "CreateVisualValidateSession":
+		record, _ = assetSessionResult(body)
+	}
+	if record.Exists() {
+		result = nil
+		if err := common.UnmarshalJsonStr(record.Raw, &result); err != nil {
+			return nil, fmt.Errorf("invalid asset result object: %w", err)
+		}
+	} else {
+		bareResource := rawAssetString(root, "Id", "id", "asset_id", "AssetId", "GroupId", "group_id", "BytedToken", "bytedToken", "byted_token") != ""
+		for _, name := range []string{"Result", "data", "result"} {
+			if name != "Result" && bareResource {
+				continue
 			}
-			break
+			if raw, ok := root[name]; ok {
+				result = nil
+				if strings.HasPrefix(action, "List") && common.GetJsonType(raw) == "array" {
+					result = map[string]json.RawMessage{"Items": raw}
+				} else if err := common.Unmarshal(raw, &result); err != nil {
+					return nil, fmt.Errorf("invalid asset result object: %w", err)
+				}
+				break
+			}
 		}
 	}
 	if result == nil {
@@ -281,7 +313,15 @@ func officialAssetResult(action string, root map[string]json.RawMessage) (map[st
 	for _, field := range []string{"ResponseMetadata", "code", "message", "msg", "success", "request_id", "requestId", "RequestId"} {
 		delete(result, field)
 	}
-	return normalizeOfficialAssetFields(action, result)
+	result, err := normalizeOfficialAssetFields(action, result)
+	if err == nil && len(groupIDs) > 0 {
+		field := "Id"
+		if exchange {
+			field = "GroupId"
+		}
+		result[field], _ = common.Marshal(groupIDs[0])
+	}
+	return result, err
 }
 
 // Items are resource objects, not response envelopes. In particular, a data

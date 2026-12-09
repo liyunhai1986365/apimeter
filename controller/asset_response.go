@@ -3,9 +3,13 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -87,4 +91,24 @@ func filterAssetResponseFields(body []byte, depth int) ([]byte, error) {
 func assetInternalError(c *gin.Context, status int, code string, err error) {
 	common.SysError(code + ": " + err.Error())
 	c.JSON(status, gin.H{"error": gin.H{"code": code, "message": "asset service is temporarily unavailable; contact the administrator with the request ID"}})
+}
+
+// Record the supplier status without replaying asset operations, changing
+// video-channel health, or persisting signed URLs and response bodies.
+func recordAssetHTTPFailure(c *gin.Context, channelID, status int, header http.Header, body []byte) {
+	var failure error
+	if status >= http.StatusBadRequest {
+		failure = fmt.Errorf("asset upstream returned %d %s", status, http.StatusText(status))
+	} else if len(body) != 0 && assetResponseBusinessError(gjson.ParseBytes(body)) && gjson.ValidBytes(body) {
+		failure = fmt.Errorf("asset upstream reported a business error (HTTP %d)", status)
+	} else {
+		return
+	}
+	c.Set("resource_business_failed", true)
+	if !constant.ErrorLogEnabled {
+		return
+	}
+	service.CaptureUpstreamRequestID(c, header)
+	apiErr := types.NewErrorWithStatusCode(failure, types.ErrorCodeBadResponseStatusCode, status)
+	service.RecordRelayErrorLog(c, &types.ChannelError{ChannelId: channelID}, apiErr)
 }

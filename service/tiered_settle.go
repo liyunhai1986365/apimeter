@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	agentservice "github.com/QuantumNous/new-api/service/agent"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -154,11 +155,14 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 	return snap, nil
 }
 
-// PrepareTieredBillingForSelectedGroup refreshes routing-dependent billing
+// PrepareBillingForSelectedGroup refreshes routing-dependent billing
 // state before an upstream attempt. An existing session reserves any higher
 // estimate before sending. If the initial group was free and skipped
 // pre-consume, switching to a paid group creates the session at that point.
-func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
+func PrepareBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
+	if relayInfo == nil {
+		return nil
+	}
 	snap, err := refreshTieredBillingGroup(relayInfo)
 	if err != nil {
 		return types.NewErrorWithStatusCode(
@@ -168,28 +172,35 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 			types.ErrOptionWithSkipRetry(),
 		)
 	}
-	if snap == nil {
-		return nil
+	if snap != nil {
+		relayInfo.PriceData.QuotaToPreConsume = snap.EstimatedQuotaAfterGroup
+		agentservice.UpdateBillingSnapshotQuota(relayInfo.AgentBillingSnapshot, snap.EstimatedQuotaAfterGroup)
+		if snap.GroupRatio == 0 {
+			return PrepareFreeWalletUsage(relayInfo)
+		}
+		relayInfo.PriceData.FreeModel = false
 	}
-	if snap.GroupRatio == 0 {
-		// Paid-to-free keeps FreeModel as-is: FreeModel means "pre-consume was
-		// skipped", which is not true once a session exists, and settlement
-		// already yields 0 for a zero group ratio.
-		return nil
+	if relayInfo.PriceData.FreeModel {
+		return PrepareFreeWalletUsage(relayInfo)
 	}
-
-	// The selected group is paid; clear a FreeModel flag frozen when the
-	// initial group was free so downstream state stays consistent.
-	relayInfo.PriceData.FreeModel = false
-
-	if relayInfo.Billing == nil {
-		return PreConsumeBilling(c, snap.EstimatedQuotaAfterGroup, relayInfo)
+	target := relayInfo.PriceData.QuotaToPreConsume
+	session, _ := relayInfo.Billing.(*BillingSession)
+	if relayInfo.Billing == nil || session != nil && session.freeWalletAdmission {
+		return PreConsumeBilling(c, target, relayInfo)
 	}
-	if err := relayInfo.Billing.Reserve(snap.EstimatedQuotaAfterGroup); err != nil {
+	if err := relayInfo.Billing.Reserve(target); err != nil {
 		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 	}
 	relayInfo.FinalPreConsumedQuota = relayInfo.Billing.GetPreConsumedQuota()
 	return nil
+}
+
+// PrepareTieredBillingForSelectedGroup applies only to expression-based callers.
+func PrepareTieredBillingForSelectedGroup(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	if info == nil || info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.BillingMode != "tiered_expr" {
+		return nil
+	}
+	return PrepareBillingForSelectedGroup(c, info)
 }
 
 // TryTieredSettle checks if the request uses tiered_expr billing and, if so,

@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -32,16 +33,38 @@ type EmbeddingRequest struct {
 }
 
 func (r *EmbeddingRequest) GetTokenCountMeta() *types.TokenCountMeta {
-	var texts = make([]string, 0)
-
-	inputs := r.ParseInput()
-	for _, input := range inputs {
-		texts = append(texts, input)
+	if text, ok := r.Input.(string); ok {
+		return &types.TokenCountMeta{CombineText: text}
 	}
-
-	return &types.TokenCountMeta{
-		CombineText: strings.Join(texts, "\n"),
+	items, _ := r.Input.([]any)
+	meta := &types.TokenCountMeta{}
+	var texts []string
+	for _, item := range items {
+		switch value := item.(type) {
+		case string:
+			texts = append(texts, value)
+		case map[string]any:
+			kind, _ := value["type"].(string)
+			switch kind {
+			case ContentTypeText:
+				if text, ok := value["text"].(string); ok {
+					texts = append(texts, text)
+				}
+			case ContentTypeImageURL:
+				part := MediaContent{Type: kind, ImageUrl: value[kind]}
+				if source := part.ToFileSource(); source != nil {
+					meta.Files = append(meta.Files, types.NewImageFileMeta(source, part.GetImageMedia().Detail))
+				}
+			case ContentTypeVideoUrl:
+				part := MediaContent{Type: kind, VideoUrl: value[kind]}
+				if source := part.ToFileSource(); source != nil {
+					meta.Files = append(meta.Files, types.NewFileMeta(types.FileTypeVideo, source))
+				}
+			}
+		}
 	}
+	meta.CombineText = strings.Join(texts, "\n")
+	return meta
 }
 
 func (r *EmbeddingRequest) IsStream(c *http.Request) bool {
@@ -71,6 +94,16 @@ func (r *EmbeddingRequest) ParseInput() []string {
 		}
 	}
 	return input
+}
+
+// PlainTextInput rejects a partial batch before a text-only provider can receive
+// fewer inputs than the gateway estimated.
+func (r *EmbeddingRequest) PlainTextInput() ([]string, error) {
+	input := r.ParseInput()
+	if items, ok := r.Input.([]any); ok && len(input) != len(items) {
+		return nil, types.NewErrorWithStatusCode(errors.New("embedding conversion accepts only plain text input"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	return input, nil
 }
 
 type EmbeddingResponseItem struct {

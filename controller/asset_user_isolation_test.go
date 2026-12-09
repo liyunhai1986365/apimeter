@@ -150,22 +150,31 @@ func TestAssetUserIsolationVideoPreservesTokenGroup(t *testing.T) {
 			var before, after model.User
 			require.NoError(t, model.DB.First(&before, 1).Error)
 			got := seedanceCall(r, "POST", "/api/v3/contents/generations/tasks", payload, 3)
-			require.Equal(t, http.StatusNotFound, got.Code, got.Body.String())
-			require.Zero(t, assetCalls.Load(), "shared ownership cannot move a video request into another billing group")
-			require.NoError(t, model.DB.First(&after, 1).Error)
-			require.Equal(t, before.Quota, after.Quota)
-			var count int64
-			require.NoError(t, model.DB.Model(&model.Task{}).Where("channel_id = ?", 20).Count(&count).Error)
-			require.Zero(t, count)
+			var originalCalls int32
+			if policy == "ordered" {
+				require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+				originalCalls = 1
+				var task model.Task
+				require.NoError(t, model.DB.Where("channel_id = ?", 20).First(&task).Error)
+				require.Equal(t, "backup", task.Group)
+				require.Equal(t, float64(2), task.PrivateData.BillingContext.GroupRatio)
+				require.NoError(t, model.DB.First(&after, 1).Error)
+				require.Equal(t, before.Quota-task.Quota, after.Quota)
+			} else {
+				require.Equal(t, http.StatusNotFound, got.Code, got.Body.String())
+				require.NoError(t, model.DB.First(&after, 1).Error)
+				require.Equal(t, before.Quota, after.Quota)
+			}
+			require.Equal(t, originalCalls, assetCalls.Load())
 			// Same-user tokens can still reuse assets when the original channel
 			// supports the concrete group authorized for this video request.
 			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 20).Update("group", "backup,primary").Error)
 			require.NoError(t, model.DB.Create(&model.Ability{ChannelId: 20, Group: "primary", Model: tgxRegressionModel, Enabled: true, Priority: common.GetPointer(int64(1))}).Error)
 			got = seedanceCall(r, "POST", "/api/v3/contents/generations/tasks", payload, 3)
 			require.Equal(t, http.StatusOK, got.Code, got.Body.String())
-			require.EqualValues(t, 1, assetCalls.Load())
+			require.Equal(t, originalCalls+1, assetCalls.Load())
 			var task model.Task
-			require.NoError(t, model.DB.Where("channel_id = ?", 20).First(&task).Error)
+			require.NoError(t, model.DB.Where("channel_id = ?", 20).Last(&task).Error)
 			require.Equal(t, 1, task.UserId)
 			require.Equal(t, 3, task.TokenId)
 			require.Equal(t, "primary", task.Group)
@@ -174,7 +183,7 @@ func TestAssetUserIsolationVideoPreservesTokenGroup(t *testing.T) {
 			require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", 3).Update("model_limits", "unrelated-model").Error)
 			denied = seedanceCall(r, "POST", "/api/v3/contents/generations/tasks", payload, 3)
 			require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
-			require.EqualValues(t, 1, assetCalls.Load(), "asset ownership does not grant permission to a video model")
+			require.Equal(t, originalCalls+1, assetCalls.Load(), "asset ownership does not grant permission to a video model")
 		})
 	}
 }

@@ -32,8 +32,10 @@ func openConfigurableResourceTestDB(t *testing.T) *gorm.DB {
 	originUsingPostgreSQL := common.UsingPostgreSQL
 	originRedisEnabled := common.RedisEnabled
 	originMemoryCacheEnabled := common.MemoryCacheEnabled
+	originGroups := setting.UserUsableGroups2JSONString()
+	originRatios := ratio_setting.GroupRatio2JSONString()
 	db := testdb.AssetOpener(t, "file:"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared")()
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.ConfigurableResourceState{}, &model.Task{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.ConfigurableResourceState{}, &model.Task{}, &model.SystemTask{}, &model.Log{}, &model.BillingUsageItem{}))
 	model.DB = db
 	model.LOG_DB = db
 	common.UsingSQLite = db.Dialector.Name() == "sqlite"
@@ -51,8 +53,8 @@ func openConfigurableResourceTestDB(t *testing.T) *gorm.DB {
 		common.RedisEnabled = originRedisEnabled
 		common.MemoryCacheEnabled = originMemoryCacheEnabled
 		model.InitColForTest()
-		_ = setting.UpdateUserUsableGroupsByJSONString(`{"default":"默认分组"}`)
-		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originGroups))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originRatios))
 	})
 	return db
 }
@@ -660,7 +662,7 @@ func TestRelayConfigurableResourceBillsAnyProfileWhenResourceBillingEnabled(t *t
 	info, apiErr := beginConfigurableResourceBilling(c, &configurable.Profile{ID: "generic-resource"}, &configurable.ResourceConfig{
 		Model:   "generic_resource_model",
 		Billing: configurable.ResourceBillingConfig{Enabled: true},
-	}, "generic_resource_model")
+	}, "generic_resource_model", &configurableTaskReservation{})
 
 	require.Nil(t, apiErr)
 	require.NotNil(t, info)

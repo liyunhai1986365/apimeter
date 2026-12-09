@@ -46,9 +46,9 @@ export const api = axios.create({
 const inFlightGet = new Map<string, Promise<unknown>>()
 const originalGet = api.get.bind(api)
 
-type ViewerGetConfig = AxiosRequestConfig & { viewerRevision: number }
-
-function previousViewerRequest(config?: Partial<ViewerGetConfig>) {
+function previousViewerRequest(
+  config?: AxiosRequestConfig & { viewerRevision?: number }
+) {
   return (
     config?.viewerRevision !== undefined &&
     config.viewerRevision !== useAuthStore.getState().viewerRevision
@@ -57,12 +57,11 @@ function previousViewerRequest(config?: Partial<ViewerGetConfig>) {
 
 api.get = ((url: string, config: AxiosRequestConfig = {}) => {
   const viewerRevision = useAuthStore.getState().viewerRevision
-  const scopedConfig: ViewerGetConfig = { ...config, viewerRevision }
   const disableDuplicate = (config as unknown as Record<string, unknown>)
     ?.disableDuplicate
   // Cancellable requests belong to their caller and must not share its lifetime.
   if (disableDuplicate || config.signal || config.cancelToken)
-    return originalGet(url, scopedConfig)
+    return originalGet(url, config)
 
   const params = (config as unknown as Record<string, unknown>)?.params
     ? JSON.stringify((config as unknown as Record<string, unknown>).params)
@@ -73,9 +72,7 @@ api.get = ((url: string, config: AxiosRequestConfig = {}) => {
   if (inFlightGet.has(key)) return inFlightGet.get(key)!
 
   // Create new request and clean up after completion
-  const req = originalGet(url, scopedConfig).finally(() =>
-    inFlightGet.delete(key)
-  )
+  const req = originalGet(url, config).finally(() => inFlightGet.delete(key))
   inFlightGet.set(key, req)
   return req
 }) as typeof api.get
@@ -175,15 +172,18 @@ export function getCommonHeaders(): Record<string, string> {
 // Request Interceptor
 // ============================================================================
 
-// Attach user ID header for all requests
-api.interceptors.request.use((config) => {
-  const uid = getUserId()
-  if (uid) {
-    // Custom header for user identification
-    ;(config.headers as Record<string, string>)['New-Api-User'] = uid
-  }
-  return config
-})
+// Capture the viewer at dispatch, including mutations that may outlive a login.
+api.interceptors.request.use(
+  (config) => {
+    const uid = getUserId()
+    if (uid) config.headers.set('New-Api-User', uid, false)
+    return Object.assign(config, {
+      viewerRevision: useAuthStore.getState().viewerRevision,
+    })
+  },
+  undefined,
+  { synchronous: true }
+)
 
 // ============================================================================
 // Common API Functions

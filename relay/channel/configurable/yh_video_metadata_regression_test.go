@@ -56,7 +56,8 @@ func TestYHMetadataDurationFormats(t *testing.T) {
 				require.Nil(t, a.ValidateRequestAndSetAction(c, info))
 				req, err := relaycommon.GetTaskRequest(c)
 				require.NoError(t, err)
-				require.Equal(t, duration, req.Duration)
+				require.NotNil(t, req.Duration)
+				require.Equal(t, duration, *req.Duration)
 				want := float64(duration)
 				if duration == -1 {
 					want = 30
@@ -140,7 +141,7 @@ func TestYHMetadataDurationValidationAndPrecedence(t *testing.T) {
 	require.Nil(t, a.ValidateRequestAndSetAction(c, info))
 	req, err := relaycommon.GetTaskRequest(c)
 	require.NoError(t, err)
-	require.Zero(t, req.Duration)
+	require.Nil(t, req.Duration)
 }
 
 func TestYHMetadataEditDuration(t *testing.T) {

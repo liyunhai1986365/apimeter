@@ -156,13 +156,18 @@ func (t *Task) updateWithImageVersion(query *gorm.DB) (bool, error) {
 	// Advance their revision even before any result exists: stale timeout
 	// snapshots must not overwrite a newer reservation. This also makes a
 	// same-value reservation write a real update on MySQL (changed rows).
-	if updated.PrivateData.AsyncImage || updated.PrivateData.ImageQuotaReceipts != nil ||
+	// TokenStack can publish its official ID without changing status. A stale
+	// poll must lose the same row-version CAS before it can erase that ID.
+	if updated.AwaitingBilling() || updated.PrivateData.TokenStack != nil || updated.PrivateData.AsyncImage || updated.PrivateData.ImageQuotaReceipts != nil ||
 		updated.ImageBase64State == TaskImagePresent || updated.ImageBase64State == TaskImageCleared {
 		updated.ImageBase64Version++
 	}
 	// Do not use Model(t): GORM assigns update fields into that pointer even
 	// when the CAS affects zero rows, allowing a stale object's version to advance.
-	result := query.Model(&Task{}).Where("image_base64_version = ?", t.ImageBase64Version).Select("*").Updates(&updated)
+	if len(query.Statement.Selects) == 0 {
+		query = query.Select("*")
+	}
+	result := query.Model(&Task{}).Where("image_base64_version = ?", t.ImageBase64Version).Updates(&updated)
 	if result.Error != nil {
 		return false, result.Error
 	}

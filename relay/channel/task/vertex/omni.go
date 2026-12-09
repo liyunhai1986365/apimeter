@@ -3,6 +3,7 @@ package vertex
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -115,17 +116,40 @@ func omniResult(raw gjson.Result) (*relaycommon.TaskInfo, error) {
 		if u.IsObject() {
 			ti.BillingResponse, _ = common.Marshal(map[string]any{"usage": u.Value()})
 		}
-		ti.PromptTokens = int(u.Get("total_input_tokens").Int())
-		ti.CompletionTokens = int(u.Get("total_thought_tokens").Int())
+		ti.PromptTokens, _ = omniTokenCount(u.Get("total_input_tokens"))
+		thought, _ := omniTokenCount(u.Get("total_thought_tokens"))
+		output, hasOutput := omniTokenCount(u.Get("total_output_tokens"))
+		var modalityTokens int
+		var hasModalities bool
 		for _, item := range u.Get("output_tokens_by_modality").Array() {
-			ti.CompletionTokens += int(item.Get("tokens").Int())
+			count, ok := omniTokenCount(item.Get("tokens"))
+			if !ok {
+				hasModalities = false
+				break
+			}
+			modalityTokens += count
+			hasModalities = true
 		}
-		if !u.Get("output_tokens_by_modality").Exists() {
-			ti.CompletionTokens += int(u.Get("total_output_tokens").Int())
+		if hasModalities {
+			output = modalityTokens
 		}
-		ti.TotalTokens = ti.PromptTokens + ti.CompletionTokens
+		ti.CompletionTokens = thought + output
+		total, hasTotal := omniTokenCount(u.Get("total_tokens"))
+		ti.TotalTokens = max(total, ti.PromptTokens+ti.CompletionTokens)
+		ti.TokenUsageReported = hasOutput || hasModalities || hasTotal
 	default:
 		return nil, fmt.Errorf("unknown interaction status %q", status)
 	}
 	return ti, nil
+}
+
+func omniTokenCount(value gjson.Result) (int, bool) {
+	if value.Type != gjson.Number {
+		return 0, false
+	}
+	n, err := strconv.Atoi(value.Raw)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }

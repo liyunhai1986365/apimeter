@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -41,16 +42,20 @@ func VideoProxy(c *gin.Context) {
 	userID := c.GetInt("id")
 	// Gateway IDs take precedence on the content route and use the task_id
 	// index. Only native IDs need the more expensive private_data lookup.
-	task, exists, err := model.GetByTaskId(userID, taskID)
+	tokenID := c.GetInt("token_id")
+	task, exists, err := service.FindVideoTask(userID, tokenID, taskID, false)
 	if err == nil && !exists {
-		task, exists, err = model.GetByTaskIDOrUpstreamID(userID, taskID)
+		task, exists, err = service.FindVideoTask(userID, tokenID, taskID, true)
+	}
+	if errors.Is(err, model.ErrAmbiguousVideoTask) {
+		videoProxyError(c, http.StatusConflict, "ambiguous_task_id", err.Error())
+		return
 	}
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to query task %s: %s", taskID, err.Error()))
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
 		return
 	}
-	tokenID := c.GetInt("token_id")
 	if !exists || task == nil || (tokenID > 0 && !task.AllowsVideoToken(tokenID)) {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
@@ -73,6 +78,18 @@ func VideoProxy(c *gin.Context) {
 			return
 		}
 	}
+	if task.PrivateData.SubmissionPending {
+		pending := service.VideoSettlementPendingError(c)
+		videoProxyError(c, pending.StatusCode, pending.Code, pending.Message)
+		return
+	}
+	if task.PrivateData.PendingVideoSettlement != nil {
+		if won, _ := service.RetryPendingVideoSettlement(c.Request.Context(), task); !won {
+			pending := service.VideoSettlementPendingError(c)
+			videoProxyError(c, pending.StatusCode, pending.Code, pending.Message)
+			return
+		}
+	}
 	view, viewErr := task.ImageRetentionView(common.GetTimestamp())
 	if viewErr != nil {
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Invalid saved task result")
@@ -90,6 +107,10 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
+	if task.XAIVideoModerated() {
+		videoProxyError(c, http.StatusNotFound, "moderation_blocked", model.XAIVideoModerationNotice)
+		return
+	}
 	channel, err := model.RequirePlatformChannel(model.CacheGetChannel(task.ChannelId))
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to get channel for task %s: %s", taskID, err.Error()))
@@ -100,6 +121,8 @@ func VideoProxy(c *gin.Context) {
 	if baseURL == "" {
 		baseURL = constant.GetChannelBaseURL(channel.Type)
 	}
+
+	baseURL = task.VideoBaseURL(baseURL)
 
 	var videoURL string
 	platformEndpoint := false
@@ -143,6 +166,9 @@ func VideoProxy(c *gin.Context) {
 			videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to resolve Vertex video URL")
 			return
 		}
+	case channel.Type == constant.ChannelTypeMiniMax && service.StoredVideoReceiptMismatch(task):
+		videoProxyError(c, http.StatusBadGateway, "server_error", "Invalid saved video receipt")
+		return
 	case channel.Type == constant.ChannelTypeConfigurable:
 		protocol := channel.GetSetting().Protocol
 		if protocol != nil && protocol.ProfileID == "seedance-yh" {
@@ -159,7 +185,12 @@ func VideoProxy(c *gin.Context) {
 	case channel.Type == constant.ChannelTypeOpenAI || channel.Type == constant.ChannelTypeSora:
 		platformEndpoint = true
 		videoURL = fmt.Sprintf("%s/v1/videos/%s/content", baseURL, url.PathEscape(task.GetUpstreamTaskID()))
-		req.Header.Set("Authorization", "Bearer "+channel.Key)
+		key, keyErr := task.SubmissionKey(channel)
+		if keyErr != nil {
+			videoProxyError(c, http.StatusBadGateway, "upstream_query_failed", keyErr.Error())
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
 	default:
 		// Video URL is stored in PrivateData.ResultURL (fallback to FailReason for old data)
 		videoURL = task.GetResultURL()

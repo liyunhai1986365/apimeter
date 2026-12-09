@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -135,12 +136,12 @@ func TestAssetResponseGroupLookupDeduplicatesAndPreservesProjects(t *testing.T) 
 		{name: "different scope is not reusable", body: `{"Result":{"GroupId":"original-group"}}`, known: []model.AssetBinding{other}, wantReads: 2},
 		{name: "project conflict", body: `{"Result":{"GroupId":"original-group"}}`, project: "conflicting-project", wantReads: 2, conflict: true},
 		{name: "reused project conflict", body: `{"Result":{"GroupId":"original-group"}}`, project: "conflicting-project", known: []model.AssetBinding{group}, conflict: true},
-		{name: "different groups", body: `{"GroupId":"original-group","Result":{"GroupId":"different-group"}}`, wantReads: 3, conflict: true},
+		{name: "different groups", body: `{"group_id":"original-group","GroupId":"different-group"}`, wantReads: 3, conflict: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			binding := model.AssetBinding{ChannelID: 20, UserID: 1, Scope: "account", Kind: "asset", Project: tc.project}
 			reads = 0
-			err := applyAssetResponseMetadata(context.Background(), &binding, []byte(tc.body), tc.known...)
+			err := applyAssetResponseMetadata(context.Background(), &binding, assetResultRecords([]byte(tc.body))[0], tc.known...)
 			require.Equal(t, tc.wantReads, reads)
 			if tc.conflict {
 				require.ErrorIs(t, err, model.ErrAssetNotOwned)
@@ -156,7 +157,7 @@ func TestAssetResponseGroupLookupDeduplicatesAndPreservesProjects(t *testing.T) 
 	incomplete.Project = ""
 	reads = 0
 	binding := model.AssetBinding{ChannelID: 20, UserID: 1, Scope: "account", Kind: "asset"}
-	require.NoError(t, applyAssetResponseMetadata(context.Background(), &binding, []byte(`{"GroupId":"original-group"}`), incomplete))
+	require.NoError(t, applyAssetResponseMetadata(context.Background(), &binding, gjson.Parse(`{"GroupId":"original-group"}`), incomplete))
 	require.Equal(t, 2, reads)
 	require.Equal(t, "project", binding.Project)
 }

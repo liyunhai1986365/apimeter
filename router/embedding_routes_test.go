@@ -20,7 +20,7 @@ func TestEmbeddingRoutesUseOpenAIRequests(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	require.NoError(t, i18n.Init())
 	db := openChannelRouteAuthTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.Log{}, &model.RetryRouteEvent{}))
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.Log{}, &model.RetryRouteEvent{}, &model.SystemTask{}, &model.BillingUsageItem{}, &model.AccountLedgerEntry{}))
 	oldCache := common.MemoryCacheEnabled
 	oldRatios := ratio_setting.ModelRatio2JSONString()
 	common.MemoryCacheEnabled = false

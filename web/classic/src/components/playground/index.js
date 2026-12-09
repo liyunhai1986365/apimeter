@@ -30,11 +30,7 @@ export { default as FloatingButtons } from './FloatingButtons';
 export { default as ConfigManager } from './ConfigManager';
 
 export {
-  saveConfig,
-  loadConfig,
-  clearConfig,
-  hasStoredConfig,
-  getConfigTimestamp,
+  createPlaygroundStorage,
   exportConfig,
   importConfig,
 } from './configStorage';

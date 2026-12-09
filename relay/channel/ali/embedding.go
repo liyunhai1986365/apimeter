@@ -1,8 +1,10 @@
 package ali
 
 import (
+	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // Bailian multimodal embedding models (qwen3-vl-embedding, qwen2.5-vl-embedding,
@@ -44,7 +47,7 @@ type AliMultimodalEmbeddingParameters struct {
 }
 
 type AliMultimodalEmbeddingItem struct {
-	Index     int       `json:"index"`
+	Index     *int      `json:"index"`
 	Embedding []float64 `json:"embedding"`
 }
 
@@ -77,6 +80,9 @@ func convertToMultimodalEmbeddingRequest(request dto.EmbeddingRequest) (*AliMult
 	aliReq.Input.Contents = make([]AliMultimodalContent, 0, len(items))
 	for _, item := range items {
 		if text, ok := item.(string); ok {
+			if text == "" {
+				return nil, fmt.Errorf("text input requires a nonempty string")
+			}
 			aliReq.Input.Contents = append(aliReq.Input.Contents, AliMultimodalContent{Text: text})
 			continue
 		}
@@ -90,7 +96,11 @@ func convertToMultimodalEmbeddingRequest(request dto.EmbeddingRequest) (*AliMult
 		case "":
 			return nil, fmt.Errorf("multimodal input item missing required 'type' field")
 		case dto.ContentTypeText:
-			content.Text, _ = part[dto.ContentTypeText].(string)
+			text, ok := part[dto.ContentTypeText].(string)
+			if !ok || text == "" {
+				return nil, fmt.Errorf("text input requires a nonempty string")
+			}
+			content.Text = text
 		case dto.ContentTypeImageURL:
 			url, err := parseURLField(part, dto.ContentTypeImageURL)
 			if err != nil {
@@ -126,6 +136,22 @@ func parseURLField(m map[string]any, key string) (string, error) {
 	return url, nil
 }
 
+const embeddingCountKey = "ali_native_embedding_count"
+
+// Capture the requested output count after channel parameter overrides.
+func RecordMultimodalEmbeddingCount(c *gin.Context, payload []byte) {
+	count := int(gjson.GetBytes(payload, "input.contents.#").Int())
+	model := gjson.GetBytes(payload, "model").String()
+	c.Set(embeddingCountKey, embeddingCount(model, count, gjson.GetBytes(payload, "parameters.enable_fusion").Bool()))
+}
+
+func embeddingCount(model string, contents int, fusion bool) int {
+	if strings.HasPrefix(model, "qwen2.5-vl-embedding") || (strings.HasPrefix(model, "qwen3-vl-embedding") && fusion) {
+		return 1
+	}
+	return contents
+}
+
 func MultimodalEmbeddingHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*types.NewAPIError, *dto.Usage) {
 	responseBody, err := io.ReadAll(resp.Body)
 	service.CloseResponseBodyGracefully(resp)
@@ -135,7 +161,7 @@ func MultimodalEmbeddingHandler(c *gin.Context, resp *http.Response, info *relay
 
 	var aliResponse AliMultimodalEmbeddingResponse
 	if err = common.Unmarshal(responseBody, &aliResponse); err != nil {
-		return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError), nil
+		return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway), nil
 	}
 	// The native endpoint can answer 200 with an error code in the body; the
 	// client must not receive that failure as a 200.
@@ -148,12 +174,37 @@ func MultimodalEmbeddingHandler(c *gin.Context, resp *http.Response, info *relay
 		}, http.StatusInternalServerError), nil
 	}
 
-	data := make([]dto.EmbeddingResponseItem, 0, len(aliResponse.Output.Embeddings))
+	if len(aliResponse.Output.Embeddings) == 0 {
+		return types.NewOpenAIError(fmt.Errorf("upstream returned no embeddings"), types.ErrorCodeBadResponseBody, http.StatusBadGateway), nil
+	}
+	expected := c.GetInt(embeddingCountKey)
+	if len(aliResponse.Output.Embeddings) != expected {
+		return types.NewOpenAIError(fmt.Errorf("expected %d embeddings, received %d", expected, len(aliResponse.Output.Embeddings)), types.ErrorCodeBadResponseBody, http.StatusBadGateway), nil
+	}
+	seen := make([]bool, expected)
+	request, _ := info.Request.(*dto.EmbeddingRequest)
+	data := make([]dto.FlexibleEmbeddingResponseItem, 0, len(aliResponse.Output.Embeddings))
 	for _, embedding := range aliResponse.Output.Embeddings {
-		data = append(data, dto.EmbeddingResponseItem{
+		if embedding.Index == nil || *embedding.Index < 0 || *embedding.Index >= expected || seen[*embedding.Index] {
+			return types.NewOpenAIError(fmt.Errorf("upstream returned a missing, duplicate or out-of-range embedding index"), types.ErrorCodeBadResponseBody, http.StatusBadGateway), nil
+		}
+		seen[*embedding.Index] = true
+		if len(embedding.Embedding) == 0 {
+			return types.NewOpenAIError(fmt.Errorf("upstream returned an empty vector at index %d", *embedding.Index), types.ErrorCodeBadResponseBody, http.StatusBadGateway), nil
+		}
+		var vector any = embedding.Embedding
+		if request != nil && request.EncodingFormat == "base64" {
+			// JSON encodes []byte as base64. Each component is little-endian float32.
+			raw := make([]byte, 0, 4*len(embedding.Embedding))
+			for _, value := range embedding.Embedding {
+				raw = binary.LittleEndian.AppendUint32(raw, math.Float32bits(float32(value)))
+			}
+			vector = raw
+		}
+		data = append(data, dto.FlexibleEmbeddingResponseItem{
 			Object:    "embedding",
-			Index:     embedding.Index,
-			Embedding: embedding.Embedding,
+			Index:     *embedding.Index,
+			Embedding: vector,
 		})
 	}
 
@@ -179,7 +230,7 @@ func MultimodalEmbeddingHandler(c *gin.Context, resp *http.Response, info *relay
 	}
 	usage.TotalTokens = usage.PromptTokens
 
-	embeddingResponse := dto.EmbeddingResponse{
+	embeddingResponse := dto.FlexibleEmbeddingResponse{
 		Object: "list",
 		Data:   data,
 		Model:  info.UpstreamModelName,

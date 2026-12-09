@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import dayjs from '@/lib/dayjs'
 import {
+  formatBillingSource,
   formatNumber,
   formatQuota,
   formatTimestampToDate,
@@ -825,6 +826,7 @@ function BillingAdminDetail({
               <TableRow>
                 <TableHead>{t('Model')}</TableHead>
                 <TableHead>{t('Supplier')}</TableHead>
+                <TableHead>{t('Billing Source')}</TableHead>
                 <TableHead className='text-right'>{t('Requests')}</TableHead>
                 <TableHead className='text-right'>
                   {t('Input tokens')}
@@ -849,6 +851,9 @@ function BillingAdminDetail({
                   <TableCell>{item.model_name || '-'}</TableCell>
                   <TableCell className='whitespace-nowrap'>
                     {item.group || '-'}
+                  </TableCell>
+                  <TableCell>
+                    {formatBillingSource(item.billing_source, t)}
                   </TableCell>
                   <TableCell className='text-right tabular-nums'>
                     {formatNumber(item.request_count)}

@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -40,8 +41,8 @@ func TestAgentPricingAndPerformanceVisibility(t *testing.T) {
 	for id := 1; id <= 4; id++ {
 		require.NoError(t, db.Create(&model.Channel{OwnerUserId: id, Group: "owned-group", Scope: model.ChannelScopeUserOwned}).Error)
 	}
-	for _, group := range []string{"public", "private-route", "owned-group"} {
-		for _, name := range []string{"shared", group + "-model"} {
+	for namePrefix, group := range map[string]string{"public": "default", "private-route": "internal", "owned-group": "owned-group"} {
+		for _, name := range []string{"shared", namePrefix + "-model"} {
 			require.NoError(t, db.Create(&model.PerfMetric{Group: group, ModelName: name, BucketTs: time.Now().Add(-time.Hour).Unix(), RequestCount: 1}).Error)
 		}
 	}
@@ -91,12 +92,76 @@ func TestAgentPricingAndPerformanceVisibility(t *testing.T) {
 		}
 	}
 
+	agent.Groups["second"] = types.AgentGroup{GroupName: "second", SystemGroupName: "default", Visible: true, Available: true}
+	for _, name := range []string{"public", "second", "default", "private-route", "internal"} {
+		rec := request("/api/perf-metrics?model=shared&group="+name, GetPerfMetrics, 0)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var response struct {
+			Data struct{ Groups []struct{ Group string } }
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+		if name == "public" || name == "second" {
+			require.Len(t, response.Data.Groups, 1)
+			require.Equal(t, name, response.Data.Groups[0].Group)
+		} else {
+			require.Empty(t, response.Data.Groups)
+		}
+	}
+
 	require.NoError(t, db.Migrator().DropTable(&model.AgentUser{}))
 	for _, endpoint := range endpoints {
 		rec := request(endpoint.path, endpoint.handler, 1)
 		require.Equal(t, http.StatusInternalServerError, rec.Code, endpoint.path)
 		require.NotContains(t, rec.Body.String(), "private")
 		require.NotContains(t, rec.Body.String(), "agent_users")
+	}
+}
+
+func TestPricingPerformanceGroupAliases(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
+	const system = "priced-route"
+	require.NoError(t, db.Create(&model.PerfMetric{Group: system, ModelName: "model", BucketTs: time.Now().Add(-time.Hour).Unix(), RequestCount: 7, SuccessCount: 7}).Error)
+	for _, tc := range []struct {
+		name    string
+		aliases []string
+	}{
+		{"same_name", []string{system}},
+		{"two_aliases", []string{"storefront", "partner"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &types.AgentContext{Groups: map[string]types.AgentGroup{
+				"hidden": {GroupName: "hidden", SystemGroupName: system, Available: true},
+			}}
+			for _, name := range tc.aliases {
+				agent.Groups[name] = types.AgentGroup{GroupName: name, SystemGroupName: system, Visible: true, Available: true}
+			}
+			request := func(path string, handler gin.HandlerFunc, body any) {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(rec)
+				ctx.Request = httptest.NewRequest(http.MethodGet, path, nil)
+				common.SetContextKey(ctx, constant.ContextKeyAgentContext, agent)
+				handler(ctx)
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.NoError(t, common.Unmarshal(rec.Body.Bytes(), body))
+			}
+			var pricing struct {
+				Groups map[string]perfmetrics.GroupSummary `json:"group_perf"`
+			}
+			var metrics struct {
+				Data perfmetrics.GroupSummaryResult
+			}
+			request("/api/pricing", GetPricing, &pricing)
+			request("/api/perf-metrics/groups", GetPerfMetricsGroups, &metrics)
+			require.Len(t, pricing.Groups, len(tc.aliases))
+			require.Len(t, metrics.Data.Groups, len(tc.aliases))
+			for _, row := range metrics.Data.Groups {
+				require.Contains(t, tc.aliases, row.Group)
+				require.EqualValues(t, 7, row.RequestCount)
+				require.Equal(t, row, pricing.Groups[row.Group])
+			}
+		})
 	}
 }
 

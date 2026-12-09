@@ -42,7 +42,7 @@ func TestAssetCredentialResubmissionPreservesOwnership(t *testing.T) {
 					require.Contains(t, r.Header.Get("Authorization"), "Credential="+wantCredentials.AccessKeyID+"/")
 				}
 				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Query().Get("Action") == "GetAssetGroup" {
+				if r.URL.Query().Get("Action") == "GetAssetGroup" || r.URL.Path == "/v1/private-avatar/groups/group-owned" {
 					_, _ = w.Write([]byte(`{"Result":{"Id":"group-owned"}}`))
 				} else {
 					_, _ = w.Write([]byte(`{"Result":{"Id":"asset-owned","Status":"Active"}}`))

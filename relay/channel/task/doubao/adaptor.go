@@ -94,8 +94,8 @@ type responseTask struct {
 		Type string `json:"type"`
 	} `json:"tools"`
 	Usage struct {
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
+		CompletionTokens *int `json:"completion_tokens"`
+		TotalTokens      *int `json:"total_tokens"`
 		ToolUsage        struct {
 			WebSearch int `json:"web_search"`
 		} `json:"tool_usage"`
@@ -132,6 +132,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		if err != nil {
 			return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
 		}
+		if req.Duration != nil && *req.Duration == 0 {
+			return service.TaskErrorWrapperLocal(errors.New("duration must be a non-zero integer"), "invalid_request", http.StatusBadRequest)
+		}
 		if taskErr := relaycommon.ValidateTaskDurationBoundsForRelay(req, info); taskErr != nil {
 			return taskErr
 		}
@@ -140,7 +143,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		return nil
 	}
 	// Accept only POST /v1/video/generations as "generate" action.
-	return relaycommon.ValidateSeedanceTaskRequest(c, info, constant.TaskActionGenerate)
+	return relaycommon.ValidateSeedanceTaskRequestWithNormalizer(c, info, constant.TaskActionGenerate, func(req *relaycommon.TaskSubmitReq) error {
+		return relaycommon.NormalizeSeedanceDuration(c, req)
+	})
 }
 
 // BuildRequestURL constructs the upstream URL.
@@ -411,8 +416,9 @@ func seedanceNativeTaskSubmitReq(c *gin.Context) (relaycommon.TaskSubmitReq, err
 		OmniReferenceTaskType: native.OmniReferenceTaskType,
 	}
 	if native.Duration != nil {
-		req.Duration = int(*native.Duration)
-		req.Seconds = strconv.Itoa(req.Duration)
+		duration := int(*native.Duration)
+		req.Duration = &duration
+		req.Seconds = strconv.Itoa(duration)
 	}
 	if native.Ratio != "" {
 		req.Metadata["ratio"] = native.Ratio
@@ -465,9 +471,16 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		taskResult.Status = model.TaskStatusSuccess
 		taskResult.Progress = "100%"
 		taskResult.Url = resTask.Content.VideoURL
+		taskResult.BillingResponse = respBody
 		// 解析 usage 信息用于按倍率计费
-		taskResult.CompletionTokens = resTask.Usage.CompletionTokens
-		taskResult.TotalTokens = resTask.Usage.TotalTokens
+		if n := resTask.Usage.CompletionTokens; n != nil && *n >= 0 {
+			taskResult.CompletionTokens = *n
+			taskResult.TokenUsageReported = true
+		}
+		if n := resTask.Usage.TotalTokens; n != nil && *n >= 0 {
+			taskResult.TotalTokens = *n
+			taskResult.TokenUsageReported = true
+		}
 	case "failed", "cancelled", "canceled", "expired":
 		taskResult.Status = model.TaskStatusFailure
 		taskResult.Progress = "100%"

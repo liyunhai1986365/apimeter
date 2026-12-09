@@ -107,8 +107,8 @@ func ResponseStarted(c *gin.Context) bool {
 // handing writes to a stream scanner with its own write mutex.
 func StopStreamKeepAlive(c *gin.Context) {
 	if c != nil {
-		if writer, ok := c.Writer.(*streamKeepAliveWriter); ok {
-			writer.stop()
+		if writer, ok := c.Writer.(interface{ StopStreamKeepAlive() }); ok {
+			writer.StopStreamKeepAlive()
 		}
 	}
 }
@@ -120,6 +120,11 @@ func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
 		return func() {}
 	}
 	started := &atomic.Bool{}
+	if writer, ok := c.Writer.(*WalletResponse); ok {
+		if _, active := writer.ResponseWriter.(*streamKeepAliveWriter); active {
+			return func() {}
+		}
+	}
 	if previous, ok := c.Writer.(*streamKeepAliveWriter); ok {
 		if previous.started.Load() {
 			return func() {}

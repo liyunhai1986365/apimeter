@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,8 +28,9 @@ func TestAssetBackendPreservesKlingVideoResources(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var videoCalls, assetCalls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				videoCalls.Add(1)
-				assert.Equal(t, "/v1/videos/text2video/kling-task", r.URL.Path)
+				id := videoCalls.Add(1)
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/v1/videos/text2video", r.URL.Path)
 				token, err := jwt.Parse(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), func(token *jwt.Token) (any, error) { return []byte("mock-sk"), nil }, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer("mock-ak"))
 				if !assert.NoError(t, err) {
 					w.WriteHeader(401)
@@ -36,7 +38,7 @@ func TestAssetBackendPreservesKlingVideoResources(t *testing.T) {
 				}
 				assert.True(t, token.Valid, "video request must retain video JWT authentication")
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"code":0,"data":{"task_id":"kling-task","task_status":"succeed"}}`))
+				fmt.Fprintf(w, `{"code":0,"data":{"task_id":"kling-task-%d","task_status":"succeed"}}`, id)
 			}))
 			defer upstream.Close()
 			assetUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +48,7 @@ func TestAssetBackendPreservesKlingVideoResources(t *testing.T) {
 			defer assetUpstream.Close()
 			r := tgxMaasResourceTestRouter(t, upstream.URL, "mock-ak|mock-sk", "kling-v1")
 			r.GET("/kling/v1/videos/text2video/:id", middleware.ConfigurableResource("", ""), middleware.TokenAuth(), RelayConfigurableResource)
+			r.POST("/kling/v1/videos/text2video", middleware.ConfigurableResource("", ""), middleware.TokenAuth(), RelayConfigurableResource)
 			r.GET("/fixed/kling/:id", middleware.ConfigurableResource("kling-video", "text2video_get"), middleware.TokenAuth(), RelayConfigurableResource)
 			if smart {
 				require.NoError(t, model.DB.AutoMigrate(&model.RoutingStrategySnapshot{}))
@@ -69,13 +72,16 @@ func TestAssetBackendPreservesKlingVideoResources(t *testing.T) {
 					ch.SetSetting(dto.ChannelSettings{Protocol: &dto.ChannelProtocolSettings{ProfileID: "kling-video", ProjectName: "nmyk", AssetLibrary: cfg}})
 					require.NoError(t, prepareAssetCredentials(ch, nil, credentials))
 					require.NoError(t, model.DB.Save(ch).Error)
-					for _, path := range []string{"/kling/v1/videos/text2video/kling-task", "/fixed/kling/kling-task"} {
+					create := seedanceCall(r, "POST", "/kling/v1/videos/text2video", `{"model_name":"kling-v1","prompt":"scene"}`, 1)
+					require.Equal(t, http.StatusOK, create.Code, create.Body.String())
+					id := fmt.Sprintf("kling-task-%d", videoCalls.Load())
+					for _, path := range []string{"/kling/v1/videos/text2video/" + id, "/fixed/kling/" + id} {
 						w := seedanceCall(r, "GET", path, "", 1)
 						require.Equal(t, 200, w.Code, "asset setting broke video query: %s", w.Body.String())
 					}
 				})
 			}
-			require.EqualValues(t, 8, videoCalls.Load())
+			require.EqualValues(t, 4, videoCalls.Load())
 			require.Zero(t, assetCalls.Load(), "video requests must never reach the asset backend")
 		})
 	}

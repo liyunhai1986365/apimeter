@@ -156,7 +156,7 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 		}
 		agentUsableGroup := map[string]string{}
 		agentGroupRatio := map[string]float64{}
-		agentSystemGroups := make(map[string]struct{})
+		groupsBySystem := make(map[string][]string)
 		visibleGroups := agentservice.VisibleGroupsForUser(agentCtx, group)
 		groupDisplay := setting.GetGroupDisplayConfig()
 		displayBySystemGroup := make(map[string]setting.GroupDisplayGroup, len(groupDisplay.Groups))
@@ -171,14 +171,16 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 			}
 			agentUsableGroup[agentGroup.GroupName] = desc
 			agentGroupRatio[agentGroup.GroupName] = agentGroup.EffectiveRatio
-			agentSystemGroups[agentGroup.SystemGroupName] = struct{}{}
+			if agentGroup.SystemGroupName != "" {
+				groupsBySystem[agentGroup.SystemGroupName] = append(groupsBySystem[agentGroup.SystemGroupName], agentGroup.GroupName)
+			}
 			if displayGroup, ok := displayBySystemGroup[agentGroup.SystemGroupName]; ok {
 				displayGroup.Group = agentGroup.GroupName
 				groupDisplay.Groups = append(groupDisplay.Groups, displayGroup)
 			}
 		}
-		systemUsableGroup := make(map[string]string, len(agentSystemGroups))
-		for systemGroup := range agentSystemGroups {
+		systemUsableGroup := make(map[string]string, len(groupsBySystem))
+		for systemGroup := range groupsBySystem {
 			systemUsableGroup[systemGroup] = setting.GetUsableGroupDescription(systemGroup)
 		}
 		pricing := filterPricingByUsableGroups(model.GetPricing(), systemUsableGroup)
@@ -193,23 +195,12 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 			}
 			enableGroups := make([]string, 0, len(pricing[i].EnableGroup))
 			for _, systemGroup := range pricing[i].EnableGroup {
-				if _, ok := agentSystemGroups[systemGroup]; !ok {
-					continue
-				}
-				for _, agentGroup := range visibleGroups {
-					if agentGroup.SystemGroupName == systemGroup && agentGroup.Available {
-						enableGroups = append(enableGroups, agentGroup.GroupName)
-					}
-				}
+				enableGroups = append(enableGroups, groupsBySystem[systemGroup]...)
 			}
 			pricing[i].EnableGroup = enableGroups
 		}
-		visibleGroupByName := make(map[string]types.AgentGroup, len(visibleGroups))
-		for _, visibleGroup := range visibleGroups {
-			visibleGroupByName[visibleGroup.GroupName] = visibleGroup
-		}
 		groupModelRatio := buildPricingGroupModelRatios(pricing, agentGroupRatio, func(modelName, displayGroup string) float64 {
-			visibleGroup, ok := visibleGroupByName[displayGroup]
+			visibleGroup, ok := visibleGroups[displayGroup]
 			if !ok {
 				return agentGroupRatio[displayGroup]
 			}
@@ -222,7 +213,7 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 			"user_group":         group,
 			"group_ratio":        agentGroupRatio,
 			"group_model_ratio":  groupModelRatio,
-			"group_perf":         getPricingGroupPerformance(agentUsableGroup),
+			"group_perf":         getPricingGroupPerformance(groupsBySystem),
 			"usable_group":       agentUsableGroup,
 			"group_display":      visiblePricingGroupDisplay(groupDisplay, agentUsableGroup),
 			"supported_endpoint": model.GetSupportedEndpointMap(),
@@ -244,6 +235,12 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 	groupModelRatio := buildPricingGroupModelRatios(pricing, groupRatio, func(modelName, usingGroup string) float64 {
 		return service.GetUserGroupRatioForModel(group, usingGroup, modelName).Ratio
 	})
+	groupsBySystem := make(map[string][]string, len(usableGroup))
+	for group := range usableGroup {
+		if group != "" && group != "auto" {
+			groupsBySystem[group] = []string{group}
+		}
+	}
 
 	c.JSON(200, gin.H{
 		"success":            true,
@@ -252,7 +249,7 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 		"user_group":         group,
 		"group_ratio":        groupRatio,
 		"group_model_ratio":  groupModelRatio,
-		"group_perf":         getPricingGroupPerformance(usableGroup),
+		"group_perf":         getPricingGroupPerformance(groupsBySystem),
 		"usable_group":       usableGroup,
 		"group_display":      visiblePricingGroupDisplay(setting.GetGroupDisplayConfig(), usableGroup),
 		"supported_endpoint": model.GetSupportedEndpointMap(),
@@ -261,14 +258,8 @@ func getPricingForUserGroup(c *gin.Context, requestedUserGroup string, hasReques
 	})
 }
 
-func getPricingGroupPerformance[T any](usableGroup map[string]T) map[string]perfmetrics.GroupSummary {
-	groups := make([]string, 0, len(usableGroup))
-	for group := range usableGroup {
-		if group != "" && group != "auto" {
-			groups = append(groups, group)
-		}
-	}
-	result, err := perfmetrics.QueryGroupSummary(24, groups)
+func getPricingGroupPerformance(groupsBySystem map[string][]string) map[string]perfmetrics.GroupSummary {
+	result, err := queryVisibleGroupSummary(24, groupsBySystem)
 	if err != nil {
 		return map[string]perfmetrics.GroupSummary{}
 	}

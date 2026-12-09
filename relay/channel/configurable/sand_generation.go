@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -32,26 +33,125 @@ func SandErrorGenerationID(body []byte) string {
 		return ""
 	}
 	id := gjson.GetBytes(body, "details.generation_id")
-	value, err := strconv.ParseInt(id.Str, 10, 64)
-	if id.Type != gjson.String || err != nil || value <= 0 || strconv.FormatInt(value, 10) != id.Str {
+	if id.Type != gjson.String || !validSandGenerationID(id.Str) {
 		return ""
 	}
 	return id.Str
 }
 
+func validSandGenerationID(id string) bool {
+	value, err := strconv.ParseInt(id, 10, 64)
+	return err == nil && value > 0 && strconv.FormatInt(value, 10) == id
+}
+
+// A v2 202 also identifies the generation in Location. Only extract an ID
+// from the original collection; polling still uses the configured upstream.
+func sandLocationGenerationID(resp *http.Response) string {
+	locations := resp.Header.Values("Location")
+	if len(locations) != 1 {
+		return ""
+	}
+	location, err := url.Parse(locations[0])
+	if err != nil || location.User != nil || location.RawQuery != "" || location.ForceQuery || location.Fragment != "" {
+		return ""
+	}
+	collection := relaycommon.SandGenerationsPath
+	if resp.Request != nil && resp.Request.URL != nil {
+		submit := resp.Request.URL
+		if !strings.HasSuffix(submit.EscapedPath(), collection) {
+			return ""
+		}
+		collection = submit.EscapedPath()
+		if location.IsAbs() && (!strings.EqualFold(location.Scheme, submit.Scheme) || !strings.EqualFold(location.Host, submit.Host)) {
+			return ""
+		}
+	} else if location.IsAbs() {
+		return ""
+	}
+	if !location.IsAbs() && location.Host != "" {
+		return ""
+	}
+	id, found := strings.CutPrefix(location.EscapedPath(), collection+"/")
+	if !found || !validSandGenerationID(id) {
+		return ""
+	}
+	return id
+}
+
+func sandAcceptedReceipt(resp *http.Response, body []byte, readErr error, submitPath string) ([]byte, error) {
+	v2 := submitPath == relaycommon.SandGenerationsPath
+	var locationID string
+	if v2 && resp.StatusCode == http.StatusAccepted {
+		locationID = sandLocationGenerationID(resp)
+	}
+	// A short HTTP read can still deliver the entire v2 or Ark JSON receipt.
+	if gjson.ValidBytes(body) {
+		root := gjson.ParseBytes(body)
+		if !root.IsObject() {
+			return nil, fmt.Errorf("invalid Sand AI generation ID")
+		}
+		var bodyID string
+		var receiptErr error
+		root.ForEach(func(key, value gjson.Result) bool {
+			if key.Str == "id" {
+				switch {
+				case value.Type != gjson.String || strings.TrimSpace(value.Str) == "" || (v2 && !validSandGenerationID(value.Str)):
+					receiptErr = fmt.Errorf("invalid Sand AI generation ID")
+				case bodyID != "" && bodyID != value.Str, locationID != "" && locationID != value.Str:
+					receiptErr = fmt.Errorf("Sand AI returned conflicting generation IDs")
+				}
+				bodyID = value.Str
+			}
+			return receiptErr == nil
+		})
+		if receiptErr != nil {
+			return nil, receiptErr
+		}
+		if bodyID != "" {
+			return body, nil
+		}
+	} else if locationID != "" && !sandReceiptPrefixMatches(body, locationID) {
+		return nil, fmt.Errorf("incomplete or conflicting Sand AI generation receipt")
+	}
+	if locationID != "" {
+		return common.Marshal(map[string]string{"id": locationID})
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	return nil, fmt.Errorf("incomplete or conflicting Sand AI generation receipt")
+}
+
+// A v2 Location can recover an empty or truncated receipt. The received bytes
+// must still be a prefix of the documented {"id":"…"} object for that ID.
+func sandReceiptPrefixMatches(body []byte, id string) bool {
+	for _, token := range []string{"{", `"id"`, ":", `"` + id + `"`, "}"} {
+		body = bytes.TrimLeft(body, " \t\n\r")
+		if len(body) < len(token) {
+			return strings.HasPrefix(token, string(body))
+		}
+		if !bytes.HasPrefix(body, []byte(token)) {
+			return false
+		}
+		body = body[len(token):]
+	}
+	return len(bytes.TrimSpace(body)) == 0
+}
+
 // Sand AI can rotate or withdraw a completed generation's signed download URL.
 func FetchSandVideoURL(ctx context.Context, ch *model.Channel, task *model.Task) (string, error) {
 	settings := ch.GetSetting()
-	if ch.Type != constant.ChannelTypeConfigurable || settings.Protocol == nil || settings.Protocol.ProfileID != relaycommon.OfficialMagiProfileID {
+	if ch.Type != constant.ChannelTypeConfigurable || settings.Protocol == nil || relaycommon.CanonicalTaskProfile(settings.Protocol.ProfileID) != relaycommon.OfficialMagiProfileID {
 		return "", fmt.Errorf("original Sand AI channel unavailable")
 	}
 	if task.PrivateData.Key == "" {
 		return "", fmt.Errorf("original Sand AI task key unavailable")
 	}
+	baseURL := task.VideoBaseURL(ch.GetBaseURL())
 	a := &TaskAdaptor{}
-	a.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: ch.Type, ChannelSetting: settings, ChannelBaseUrl: ch.GetBaseURL()}})
+	a.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: ch.Type, ChannelSetting: settings, ChannelBaseUrl: baseURL}})
 	id := task.GetUpstreamTaskID()
-	resp, err := a.fetchTask(ctx, ch.GetBaseURL(), task.PrivateData.Key, map[string]any{"task_id": id, "sand_ark": task.PrivateData.SandArk}, settings.Proxy)
+	resp, err := a.fetchTask(ctx, baseURL, task.PrivateData.Key, map[string]any{"task_id": id, "sand_ark": task.PrivateData.SandArk}, settings.Proxy)
 	if err != nil {
 		return "", err
 	}
@@ -173,10 +273,11 @@ func sandNativeTaskRequest(body []byte, ark bool) (relaycommon.TaskSubmitReq, er
 		return req, fmt.Errorf("parts requires a nonblank text item")
 	}
 	d := gjson.GetBytes(body, "duration")
+	var duration int
 	var err error
 	switch {
 	case d.Type == gjson.Number:
-		req.Duration, err = strconv.Atoi(d.Raw)
+		duration, err = strconv.Atoi(d.Raw)
 	case ark && !d.Exists():
 		// Only options at the end of the text are interpreted by the Ark API.
 		raw := strings.Fields(req.Prompt)
@@ -186,15 +287,16 @@ func sandNativeTaskRequest(body []byte, ark bool) (relaycommon.TaskSubmitReq, er
 				break
 			}
 			if flag == "--dur" {
-				req.Duration, err = strconv.Atoi(value)
+				duration, err = strconv.Atoi(value)
 				break
 			}
 			raw = raw[:len(raw)-2]
 		}
 	}
-	if err != nil || req.Duration < 1 || (ark && (req.Duration < 4 || req.Duration > 30)) {
+	if err != nil || duration < 1 || (ark && (duration < 4 || duration > 30)) {
 		return req, fmt.Errorf("invalid Sand AI generation duration")
 	}
+	req.Duration = &duration
 	return req, nil
 }
 

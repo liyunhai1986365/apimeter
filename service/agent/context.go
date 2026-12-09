@@ -231,6 +231,28 @@ func UserCanSeeGroup(ctx *Context, userGroup string, groupName string) bool {
 	return ok
 }
 
+// AutoGroupSnapshotChoices accepts public names and system names saved by
+// older key editors. A configured alias always takes precedence over a system
+// name, even if that alias has since been hidden or disabled.
+func AutoGroupSnapshotChoices(ctx *Context, userGroup string) map[string]types.AgentGroup {
+	choices := make(map[string]types.AgentGroup)
+	for name, group := range VisibleGroupsForUser(ctx, userGroup) {
+		system := group.SystemGroupName
+		if system == "" {
+			continue
+		}
+		choices[name] = group
+		if _, named := ctx.Groups[system]; named {
+			continue
+		}
+		// Legacy system names select the same first alias used by inherited Auto.
+		if current, exists := choices[system]; !exists || name < current.GroupName {
+			choices[system] = group
+		}
+	}
+	return choices
+}
+
 func ResolveUserGroup(ctx *Context, groupName string) (types.AgentUserGroup, bool) {
 	if ctx == nil || strings.TrimSpace(groupName) == "" {
 		return types.AgentUserGroup{}, false
@@ -278,7 +300,8 @@ func ResolveGroupRatio(ctx *gin.Context, agentCtx *Context, userGroup string, to
 	result.DisplayGroup = usingGroup
 	matchedAgentGroup := types.AgentGroup{}
 	hasMatchedAgentGroup := false
-	if group, ok := ResolveGroup(agentCtx, tokenGroup); ok {
+	if group, ok := ResolveGroup(agentCtx, tokenGroup); ok && (usingGroup == tokenGroup || usingGroup == group.SystemGroupName) {
+		usingGroup = group.SystemGroupName
 		result.DisplayGroup = group.GroupName
 		matchedAgentGroup = group
 		hasMatchedAgentGroup = true
@@ -304,7 +327,7 @@ func ResolveGroupRatio(ctx *gin.Context, agentCtx *Context, userGroup string, to
 
 	if agentCtx != nil {
 		if selectedAgentGroup := getContextKeyString(ctx, constant.ContextKeyAgentSelectedGroup); selectedAgentGroup != "" {
-			if group, ok := ResolveGroup(agentCtx, selectedAgentGroup); ok && group.GroupName == usingGroup {
+			if group, ok := ResolveGroup(agentCtx, selectedAgentGroup); ok && group.SystemGroupName == usingGroup {
 				result.DisplayGroup = group.GroupName
 				matchedAgentGroup = group
 				hasMatchedAgentGroup = true
@@ -405,6 +428,15 @@ func SettleConsumeAdjustment(snapshot *BillingSnapshot, userID int, logID int, p
 	if snapshot == nil || snapshot.AgentID == 0 {
 		return nil
 	}
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		return SettleConsumeAdjustmentTx(tx, snapshot, userID, logID, previousChargedQuota, chargedQuota)
+	})
+}
+
+func SettleConsumeAdjustmentTx(tx *gorm.DB, snapshot *BillingSnapshot, userID int, logID int, previousChargedQuota int, chargedQuota int) error {
+	if snapshot == nil || snapshot.AgentID == 0 {
+		return nil
+	}
 	if previousChargedQuota < 0 || chargedQuota < 0 {
 		return nil
 	}
@@ -419,36 +451,34 @@ func SettleConsumeAdjustment(snapshot *BillingSnapshot, userID int, logID int, p
 	if logID <= 0 {
 		return errors.New("agent settlement requires a source log")
 	}
-	return model.DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockAgentBalance(tx, snapshot.AgentID); err != nil {
-			return err
-		}
-		var count int64
-		if err := tx.Model(&model.AgentLedger{}).
-			Where("agent_id = ? AND log_id = ? AND type = ?", snapshot.AgentID, logID, model.AgentLedgerTypeConsumeProfit).
-			Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			return nil
-		}
-		var totalProfit int
-		if err := tx.Model(&model.AgentLedger{}).
-			Select("COALESCE(SUM(profit_quota), 0)").
-			Where("agent_id = ?", snapshot.AgentID).
-			Scan(&totalProfit).Error; err != nil {
-			return err
-		}
-		ledger := &model.AgentLedger{
-			AgentId:      snapshot.AgentID,
-			UserId:       userID,
-			LogId:        logID,
-			Type:         model.AgentLedgerTypeConsumeProfit,
-			BaseQuota:    baseQuotaDelta,
-			ChargedQuota: chargedQuotaDelta,
-			ProfitQuota:  profitQuotaDelta,
-			BalanceAfter: totalProfit + profitQuotaDelta,
-		}
-		return tx.Create(ledger).Error
-	})
+	if err := lockAgentBalance(tx, snapshot.AgentID); err != nil {
+		return err
+	}
+	var count int64
+	if err := tx.Model(&model.AgentLedger{}).
+		Where("agent_id = ? AND log_id = ? AND type = ?", snapshot.AgentID, logID, model.AgentLedgerTypeConsumeProfit).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	var totalProfit int
+	if err := tx.Model(&model.AgentLedger{}).
+		Select("COALESCE(SUM(profit_quota), 0)").
+		Where("agent_id = ?", snapshot.AgentID).
+		Scan(&totalProfit).Error; err != nil {
+		return err
+	}
+	ledger := &model.AgentLedger{
+		AgentId:      snapshot.AgentID,
+		UserId:       userID,
+		LogId:        logID,
+		Type:         model.AgentLedgerTypeConsumeProfit,
+		BaseQuota:    baseQuotaDelta,
+		ChargedQuota: chargedQuotaDelta,
+		ProfitQuota:  profitQuotaDelta,
+		BalanceAfter: totalProfit + profitQuotaDelta,
+	}
+	return tx.Create(ledger).Error
 }

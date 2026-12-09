@@ -44,6 +44,7 @@ func billingV2BreakdownQuery(c *gin.Context, userId int) model.BillingBreakdownQ
 	limit, _ := strconv.Atoi(c.Query("limit"))
 	offset, _ := strconv.Atoi(c.Query("offset"))
 	return model.BillingBreakdownQuery{
+		RequestId:     c.Query("request_id"),
 		UserId:        userId,
 		Period:        c.Query("period"),
 		StartDate:     c.Query("start_date"),

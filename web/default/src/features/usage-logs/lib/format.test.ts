@@ -66,6 +66,30 @@ describe('isTaskPreConsumeLog', () => {
     )
   })
 
+  test('uses explicit submit and adjustment state before the historical Ark path', () => {
+    const base = {
+      is_task: true,
+      request_path: '/api/v3/contents/generations/tasks',
+    }
+    const cases = [
+      [{ model_price: 0 }, false],
+      [{ model_price: 0.15 }, false],
+      [{ model_price: -1 }, true],
+      [{ task_cost_state: 'pending', request_path: '/v1/videos' }, true],
+      [{ task_cost_state: 'settled' }, false],
+      [{ task_cost_state: 'unavailable' }, false],
+      [{ task_cost_state: 'pending', pre_consumed_quota: 0 }, false],
+      [{ task_cost_state: 'pending', actual_quota: 0 }, false],
+    ] as const
+    for (const [overrides, expected] of cases) {
+      const log = usageLog({
+        model_name: 'doubao-seedance-2.0',
+        other: JSON.stringify({ ...base, ...overrides }),
+      })
+      assert.equal(isTaskPreConsumeLog(log), expected, log.other)
+    }
+  })
+
   test('does not mark non-Seedance task consume logs as pre-consumed charges', () => {
     assert.equal(
       isTaskPreConsumeLog(

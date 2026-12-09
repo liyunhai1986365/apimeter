@@ -7,13 +7,14 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/configurable"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
-func lockYHDraftVideoChannel(c *gin.Context, info *relaycommon.RelayInfo, body []byte) error {
+func lockSeedanceDraftVideoChannel(c *gin.Context, info *relaycommon.RelayInfo, body []byte) error {
 	if info == nil {
 		return nil
 	}
@@ -41,42 +42,43 @@ func lockYHDraftVideoChannel(c *gin.Context, info *relaycommon.RelayInfo, body [
 	}
 	// ChannelMeta is initialized later by RelayTaskSubmit. The distributor's
 	// context already identifies its candidate, so resolve it only for drafts.
-	selectedYH := false
+	selectedManaged := false
 	if channelID := common.GetContextKeyInt(c, constant.ContextKeyChannelId); channelID > 0 {
 		selected, err := assetChannelForRequest(c, channelID)
 		if err != nil {
 			return err
 		}
 		p := selected.GetSetting().Protocol
-		selectedYH = p != nil && p.ProfileID == "seedance-yh"
+		selectedManaged = p != nil && (p.ProfileID == "seedance-yh" || p.ProfileID == relaycommon.TokenStackProfileID)
 	}
 	task, exists, err := model.GetByTaskIDOrUpstreamID(info.UserId, id)
 	if err != nil {
 		return err
 	}
 	if !exists {
-		if !selectedYH {
+		if !selectedManaged {
 			return nil
 		}
 		return model.ErrAssetNotOwned
 	}
-	// Only YH submissions persist this draft marker. Other providers can reuse
-	// their native draft IDs after the original local channel has been removed.
-	if !selectedYH && !task.PrivateData.SeedanceDraft {
+	// Other providers can reuse native Ark drafts after a channel change.
+	if !selectedManaged && !task.PrivateData.SeedanceDraft {
 		return nil
 	}
 	ch, err := assetChannelForRequest(c, task.ChannelId)
 	if err != nil {
 		return err
 	}
-	originalYH := ch.GetSetting().Protocol != nil && ch.GetSetting().Protocol.ProfileID == "seedance-yh"
-	if !selectedYH && !originalYH {
-		return nil
+	origin := ch.GetSetting().Protocol
+	expectedProfile := "seedance-yh"
+	if task.PrivateData.TokenStack != nil {
+		expectedProfile = relaycommon.TokenStackProfileID
 	}
-	if task.Status != model.TaskStatusSuccess || !task.PrivateData.SeedanceDraft {
+	if task.Status != model.TaskStatusSuccess || !task.PrivateData.SeedanceDraft || ch.Status != common.ChannelStatusEnabled ||
+		origin == nil || origin.ProfileID != expectedProfile || task.PrivateData.Key == "" || !task.MatchesTokenStackChannel(ch) {
 		return model.ErrAssetNotOwned
 	}
-	if ch.Status != common.ChannelStatusEnabled || ch.GetSetting().Protocol == nil || ch.GetSetting().Protocol.ProfileID != "seedance-yh" || ch.ChannelInfo.IsMultiKey || task.PrivateData.Key == "" || task.PrivateData.Key != ch.Key {
+	if expectedProfile == "seedance-yh" && ch.ChannelInfo.IsMultiKey {
 		return model.ErrAssetNotOwned
 	}
 	if raw, ok := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId); ok {
@@ -89,22 +91,28 @@ func lockYHDraftVideoChannel(c *gin.Context, info *relaycommon.RelayInfo, body [
 	if filter != nil && !filter(ch) {
 		return model.ErrAssetNotOwned
 	}
-	// Pin the draft's channel without changing the group authorized by the
-	// distributor. AutoGroup contains the concrete selection for auto policies.
-	group := common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+	group := assetVideoChannelGroup(ch, service.ResourceRoutingGroups(c), info.OriginModelName)
 	if group == "" {
-		group = common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-	}
-	if group == "" || group == service.AutoGroupName || !configurableResourceChannelAbilityEnabled(ch, group, info.OriginModelName) {
 		return model.ErrAssetNotOwned
 	}
 	if locked, ok := info.LockedChannel.(*model.Channel); ok && locked != nil && locked.Id != ch.Id {
 		return model.ErrAssetNotOwned
 	}
-	common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
-	common.SetContextKey(c, constant.ContextKeyAutoGroup, group)
-	if err := middleware.SetupContextForSelectedChannel(c, ch, info.OriginModelName); err != nil {
+	service.SetResourceRoutingGroup(c, group)
+	if err := middleware.SetupContextForSelectedChannelWithIndependentAuth(c, ch, info.OriginModelName); err != nil {
 		return err.Err
+	}
+	key, index, selectErr := ch.GetNextEnabledKeyMatching(func(key string, _ int) bool {
+		return key == task.PrivateData.Key && service.ChannelRetryKeyAllowed(c, ch, info.OriginModelName, key)
+	})
+	if selectErr != nil {
+		return model.ErrAssetNotOwned
+	}
+	common.SetContextKey(c, constant.ContextKeyChannelKey, key)
+	common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, index)
+	common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, ch.ChannelInfo.IsMultiKey)
+	if expectedProfile == relaycommon.TokenStackProfileID {
+		c.Set(configurable.TokenStackDraftKey, task)
 	}
 	info.InitChannelMeta(c)
 	info.UsingGroup = group

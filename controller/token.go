@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -69,14 +70,56 @@ func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
 	return maskedTokens
 }
 
-func getTokenRequestUserGroup(c *gin.Context) (string, error) {
-	if userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup); userGroup != "" {
-		return userGroup, nil
+// Use the same principal for the key editor and token normalization. A
+// workspace subaccount manages keys under its owner's platform permissions.
+type tokenGroupViewer struct {
+	userID int
+	group  string
+	agent  *types.AgentContext
+}
+
+func tokenGroupViewerForRequest(c *gin.Context) (tokenGroupViewer, error) {
+	const key = "token_group_viewer"
+	if cached, ok := c.Get(key); ok {
+		return cached.(tokenGroupViewer), nil
 	}
-	if userGroup := c.GetString("group"); userGroup != "" {
-		return userGroup, nil
+	viewer := tokenGroupViewer{userID: c.GetInt("id")}
+	viewer.agent, _ = common.GetContextKeyType[*types.AgentContext](c, constant.ContextKeyAgentContext)
+	if scope, err := workspaceAccessScope(c); err == nil {
+		viewer.userID = scope.OwnerUserId
+		if scope.IsSubaccount {
+			viewer.agent = nil
+		}
 	}
-	return model.GetUserGroup(c.GetInt("id"), false)
+	var authenticatedGroup string
+	var err error
+	if viewer.userID == c.GetInt("id") {
+		authenticatedGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+		if authenticatedGroup == "" {
+			authenticatedGroup = c.GetString("group")
+		}
+	}
+	group := authenticatedGroup
+	// Listing choices can reuse the authenticated viewer. Persisting a change
+	// must recheck the owner's current group, even with a stale dashboard session.
+	if c.Request.Method != http.MethodGet || group == "" {
+		group, err = model.GetUserGroup(viewer.userID, false)
+		if err != nil {
+			return viewer, err
+		}
+		if group == "" {
+			group = authenticatedGroup
+		}
+	}
+	viewer.group = strings.TrimSpace(group)
+	if viewer.agent != nil {
+		viewer.group, err = agentservice.GetUserGroup(viewer.agent, viewer.userID, viewer.group)
+		if err != nil {
+			return viewer, err
+		}
+	}
+	c.Set(key, viewer)
+	return viewer, nil
 }
 
 func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) bool {
@@ -94,10 +137,14 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 		return false
 	}
 
-	userGroup, err := getTokenRequestUserGroup(c)
+	viewer, err := tokenGroupViewerForRequest(c)
 	if err != nil {
 		common.ApiError(c, err)
 		return false
+	}
+	var agentGroups map[string]types.AgentGroup
+	if viewer.agent != nil {
+		agentGroups = agentservice.AutoGroupSnapshotChoices(viewer.agent, viewer.group)
 	}
 	seen := make(map[string]struct{}, len(groups))
 	for _, group := range groups {
@@ -106,7 +153,13 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 			return false
 		}
 		seen[group] = struct{}{}
-		if !service.IsUserSelectableGroup(userGroup, group) {
+		valid := false
+		if viewer.agent != nil {
+			_, valid = agentGroups[group]
+		} else {
+			valid = service.IsUserSelectableGroup(viewer.group, group)
+		}
+		if !valid {
 			common.ApiErrorI18n(c, i18n.MsgTokenAutoGroupsInvalid, map[string]any{"Group": group})
 			return false
 		}
@@ -156,36 +209,11 @@ func normalizeTokenGroupForRequest(c *gin.Context, token *model.Token) error {
 	if token == nil {
 		return nil
 	}
-	userId := c.GetInt("id")
-	isSubaccount := false
-	if scope, ok := c.Get("workspace_access_scope"); ok {
-		if workspaceScope, valid := scope.(*service.WorkspaceAccessScope); valid {
-			userId = workspaceScope.OwnerUserId
-			isSubaccount = workspaceScope.IsSubaccount
-		}
+	viewer, err := tokenGroupViewerForRequest(c)
+	if err != nil {
+		return err
 	}
-	userGroup := ""
-	if dbGroup, err := model.GetUserGroup(userId, false); err == nil {
-		userGroup = strings.TrimSpace(dbGroup)
-	}
-	if userGroup == "" {
-		userGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-	}
-	if userGroup == "" {
-		userGroup = c.GetString("group")
-	}
-	var agentCtx *types.AgentContext
-	if ctx, ok := common.GetContextKeyType[*types.AgentContext](c, constant.ContextKeyAgentContext); ok && !isSubaccount {
-		agentCtx = ctx
-	}
-	if agentCtx != nil {
-		if agentUserGroup, err := agentservice.GetUserGroup(agentCtx, userId, userGroup); err == nil {
-			userGroup = agentUserGroup
-		} else {
-			return err
-		}
-	}
-	group, policy, err := service.NormalizeTokenGroupPolicyForUserWithAgent(token.GroupPolicy, userGroup, userId, agentCtx)
+	group, policy, err := service.NormalizeTokenGroupPolicyForUserWithAgent(token.GroupPolicy, viewer.group, viewer.userID, viewer.agent)
 	if err != nil {
 		return err
 	}
@@ -200,7 +228,7 @@ func normalizeTokenGroupForRequest(c *gin.Context, token *model.Token) error {
 		token.Group = service.AutoGroupName
 	}
 	if token.GroupPolicy == "" {
-		if err := service.ValidateExplicitTokenGroupForUserWithAgent(token.Group, userGroup, userId, agentCtx); err != nil {
+		if err := service.ValidateExplicitTokenGroupForUserWithAgent(token.Group, viewer.group, viewer.userID, viewer.agent); err != nil {
 			return err
 		}
 	}
@@ -348,13 +376,25 @@ func GetToken(c *gin.Context) {
 }
 
 func GetTokenAutoGroups(c *gin.Context) {
-	userGroup, err := getTokenRequestUserGroup(c)
+	viewer, err := tokenGroupViewerForRequest(c)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	var groups []string
+	if viewer.agent == nil {
+		groups = service.GetUserAutoGroup(viewer.group)
+	} else {
+		groups = make([]string, 0)
+		for name, group := range agentservice.VisibleGroupsForUser(viewer.agent, viewer.group) {
+			if group.SystemGroupName != "" {
+				groups = append(groups, name)
+			}
+		}
+		sort.Strings(groups)
+	}
 	common.ApiSuccess(c, gin.H{
-		"groups":    service.GetUserAutoGroup(userGroup),
+		"groups":    groups,
 		"max_count": setting.GetMaxTokenAutoGroups(),
 	})
 }

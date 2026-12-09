@@ -71,6 +71,15 @@ export function formatCurrencyUSD(value: number | null | undefined): string {
   return formatCurrencyFromUSD(value == null ? null : (value as number))
 }
 
+export function formatBillingSource(
+  source: string,
+  t: (key: string) => string
+): string {
+  if (source === 'wallet') return t('Wallet')
+  if (source === 'subscription') return t('Subscription')
+  return source || '-'
+}
+
 // ============================================================================
 // Quota Formatting (500,000 units = $1)
 // ============================================================================

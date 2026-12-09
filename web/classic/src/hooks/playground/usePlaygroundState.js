@@ -26,21 +26,15 @@ import {
   DEBUG_TABS,
   MESSAGE_STATUS,
 } from '../../constants/playground.constants';
-import {
-  loadConfig,
-  saveConfig,
-  loadMessages,
-  saveMessages,
-} from '../../components/playground/configStorage';
 import { processIncompleteThinkTags } from '../../helpers';
 
-export const usePlaygroundState = () => {
+export const usePlaygroundState = (storage) => {
   const { t } = useTranslation();
 
   // 使用惰性初始化，确保只在组件首次挂载时加载配置和消息
-  const [savedConfig] = useState(() => loadConfig());
+  const [savedConfig] = useState(storage.loadConfig);
   const [initialMessages] = useState(() => {
-    const loaded = loadMessages();
+    const loaded = storage.loadMessages();
     // 检查是否是旧的中文默认消息，如果是则清除
     if (
       loaded &&
@@ -55,7 +49,7 @@ export const usePlaygroundState = () => {
 
       if (hasOldChinese) {
         // 清除旧的默认消息
-        localStorage.removeItem('playground_messages');
+        storage.clearMessages();
         return null;
       }
     }
@@ -135,9 +129,9 @@ export const usePlaygroundState = () => {
   const saveMessagesImmediately = useCallback(
     (messagesToSave) => {
       // 如果提供了参数，使用参数；否则使用当前状态
-      saveMessages(messagesToSave || message);
+      storage.saveMessages(messagesToSave || message);
     },
-    [message],
+    [message, storage],
   );
 
   // 配置保存
@@ -154,9 +148,10 @@ export const usePlaygroundState = () => {
         customRequestMode,
         customRequestBody,
       };
-      saveConfig(configToSave);
+      storage.saveConfig(configToSave);
     }, 1000);
   }, [
+    storage,
     inputs,
     parameterEnabled,
     showDebugPanel,
@@ -165,37 +160,41 @@ export const usePlaygroundState = () => {
   ]);
 
   // 配置导入/重置
-  const handleConfigImport = useCallback((importedConfig) => {
-    if (importedConfig.inputs) {
-      const parsedMaxTokens = parseInt(importedConfig.inputs.max_tokens, 10);
-      setInputs((prev) => ({
-        ...prev,
-        ...importedConfig.inputs,
-        max_tokens: Number.isNaN(parsedMaxTokens)
-          ? importedConfig.inputs.max_tokens
-          : parsedMaxTokens,
-      }));
-    }
-    if (importedConfig.parameterEnabled) {
-      setParameterEnabled((prev) => ({
-        ...prev,
-        ...importedConfig.parameterEnabled,
-      }));
-    }
-    if (typeof importedConfig.showDebugPanel === 'boolean') {
-      setShowDebugPanel(importedConfig.showDebugPanel);
-    }
-    if (importedConfig.customRequestMode) {
-      setCustomRequestMode(importedConfig.customRequestMode);
-    }
-    if (importedConfig.customRequestBody) {
-      setCustomRequestBody(importedConfig.customRequestBody);
-    }
-    // 如果导入的配置包含消息，也恢复消息
-    if (importedConfig.messages && Array.isArray(importedConfig.messages)) {
-      setMessage(importedConfig.messages);
-    }
-  }, []);
+  const handleConfigImport = useCallback(
+    (importedConfig) => {
+      if (importedConfig.inputs) {
+        const parsedMaxTokens = parseInt(importedConfig.inputs.max_tokens, 10);
+        setInputs((prev) => ({
+          ...prev,
+          ...importedConfig.inputs,
+          max_tokens: Number.isNaN(parsedMaxTokens)
+            ? importedConfig.inputs.max_tokens
+            : parsedMaxTokens,
+        }));
+      }
+      if (importedConfig.parameterEnabled) {
+        setParameterEnabled((prev) => ({
+          ...prev,
+          ...importedConfig.parameterEnabled,
+        }));
+      }
+      if (typeof importedConfig.showDebugPanel === 'boolean') {
+        setShowDebugPanel(importedConfig.showDebugPanel);
+      }
+      if (importedConfig.customRequestMode) {
+        setCustomRequestMode(importedConfig.customRequestMode);
+      }
+      if (importedConfig.customRequestBody) {
+        setCustomRequestBody(importedConfig.customRequestBody);
+      }
+      // 如果导入的配置包含消息，也恢复消息
+      if (importedConfig.messages && Array.isArray(importedConfig.messages)) {
+        storage.saveMessages(importedConfig.messages);
+        setMessage(importedConfig.messages);
+      }
+    },
+    [storage],
+  );
 
   const handleConfigReset = useCallback((options = {}) => {
     const { resetMessages = false } = options;

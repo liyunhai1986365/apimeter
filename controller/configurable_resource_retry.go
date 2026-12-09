@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,8 +20,17 @@ import (
 )
 
 func RelayConfigurableResource(c *gin.Context) {
+	var reservation configurableTaskReservation
+	defer func() {
+		if reservation.info != nil && !reservation.accepted && reservation.info.Billing != nil {
+			reservation.info.Billing.Refund(c)
+		}
+	}()
 	profileID := strings.TrimSpace(c.GetString(middleware.ContextKeyConfigurableResourceProfileID))
 	resourceID := strings.TrimSpace(c.GetString(middleware.ContextKeyConfigurableResourceID))
+	if serveKlingReadEndpoint(c, profileID, resourceID) {
+		return
+	}
 	// Resolve owned handles before routing. Another token belonging to the
 	// same user must not need access to the original channel's group/model.
 	assetAccess, accessErr := resolveAssetAccessRoute(c, profileID, resourceID)
@@ -67,6 +75,13 @@ func RelayConfigurableResource(c *gin.Context) {
 			}
 			break
 		}
+		if lastErr != nil {
+			// The preceding upstream response is in its attempt log. Its headers
+			// no longer describe the response once a new attempt starts.
+			c.Writer.Header().Del("Retry-After")
+			c.Writer.Header().Del("X-Request-Id")
+		}
+		c.Set(common.UpstreamRequestIdKey, "")
 		if !authorizeConfigurableResourceModel(c, resource) {
 			return
 		}
@@ -75,14 +90,19 @@ func RelayConfigurableResource(c *gin.Context) {
 			return
 		}
 		if err := prepareTgxMaasAssetRequest(c, channel, profile, resource); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			resourceAttemptError(c, http.StatusBadRequest, types.ErrorCodeConvertRequestFailed, "could not prepare asset request", err)
 			return
 		}
 		modelName := configurableResourceRequestModel(c, resource)
 		service.UpdateCurrentRetryRouteTarget(c, channel, common.GetContextKeyString(c, constant.ContextKeyAutoGroup))
-		lastErr = relayConfigurableResourceAttempt(c, channel, profile, resource)
+		lastErr = relayConfigurableResourceAttempt(c, channel, profile, resource, &reservation)
 		if lastErr == nil {
-			service.MarkRetryRouteFinal(c, c.Writer.Status() < 400, "completed")
+			success := c.Writer.Status() < 400 && !c.GetBool("resource_business_failed")
+			if success {
+				service.MarkRetryRouteFinal(c, true, "completed")
+			} else {
+				service.MarkRetryRouteFinal(c, false, "failed")
+			}
 			return
 		}
 		if configurableResourceHasIndependentHealth(channel, resource) {
@@ -105,6 +125,7 @@ func RelayConfigurableResource(c *gin.Context) {
 	}
 	service.MarkRetryRouteFinal(c, false, "failed")
 	if lastErr != nil && !c.Writer.Written() {
+		service.RecordRelayErrorLog(c, nil, lastErr)
 		if assetAccess != nil {
 			assetInternalError(c, lastErr.StatusCode, "asset_request_failed", lastErr)
 			return
@@ -127,14 +148,6 @@ func configurableResourceAllowsReplay(c *gin.Context, resource *configurable.Res
 	return true
 }
 
-type smartResourceCandidate struct {
-	channel  *model.Channel
-	profile  *configurable.Profile
-	resource *configurable.ResourceConfig
-	group    string
-	rank     int
-}
-
 // Resource endpoints can have no model name (asset listing, for example). Build
 // their capability-filtered candidate list once, preserving the same smart group
 // ordering, failed-key exclusion and group limits as the regular relay selector.
@@ -143,53 +156,15 @@ func selectSmartConfigurableResourceRoute(c *gin.Context, profileID, resourceID 
 		return selectConfigurableResourceRoute(c, profileID, resourceID)
 	}
 	const cacheKey = "relay_smart_resource_candidates"
-	var candidates []smartResourceCandidate
+	var candidates []resourceRoute
 	if cached, ok := c.Get(cacheKey); ok {
-		candidates = cached.([]smartResourceCandidate)
+		candidates = cached.([]resourceRoute)
 	} else {
-		var channels []model.Channel
-		if err := model.DB.Where("type = ? AND status = ?", constant.ChannelTypeConfigurable, common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
+		var err error
+		if candidates, err = configurableResourceRoutes(c, profileID, resourceID, true); err != nil {
 			return nil, nil, nil, err
 		}
-		for rank, group := range configurableResourceCandidateGroups(c) {
-			for i := range channels {
-				channel := &channels[i]
-				var profile *configurable.Profile
-				var resource *configurable.ResourceConfig
-				var ok bool
-				if profileID != "" && resourceID != "" {
-					if !configurableResourceChannelMatches(channel, profileID, resourceID, group) {
-						continue
-					}
-					profile, ok = configurable.GetProfile(profileID)
-					if ok {
-						resource, ok = profile.ResourceByID(resourceID)
-					}
-				} else {
-					profile, resource, ok = configurableResourceForChannelEndpoint(channel, c.Request.Method, c.Request.URL.Path, group)
-				}
-				if !ok || !configurableResourceChannelAbilityEnabled(channel, group, configurableResourceRequestModel(c, resource)) {
-					continue
-				}
-				candidates = append(candidates, smartResourceCandidate{channel: channel, profile: profile, resource: resource, group: group, rank: rank})
-			}
-		}
-		sort.SliceStable(candidates, func(i, j int) bool {
-			if candidates[i].rank != candidates[j].rank {
-				return candidates[i].rank < candidates[j].rank
-			}
-			if candidates[i].channel.GetPriority() != candidates[j].channel.GetPriority() {
-				return candidates[i].channel.GetPriority() > candidates[j].channel.GetPriority()
-			}
-			return candidates[i].channel.Id < candidates[j].channel.Id
-		})
 		c.Set(cacheKey, candidates)
-	}
-	if len(candidates) == 0 {
-		_, _, _, err := selectConfigurableResourceRoute(c, profileID, resourceID)
-		if err != nil {
-			return nil, nil, nil, err
-		}
 	}
 	for _, candidate := range candidates {
 		if !service.SmartRetryGroupAvailable(c, candidate.group) {
@@ -201,8 +176,7 @@ func selectSmartConfigurableResourceRoute(c *gin.Context, profileID, resourceID 
 				continue
 			}
 		}
-		common.SetContextKey(c, constant.ContextKeyAutoGroup, candidate.group)
-		common.SetContextKey(c, constant.ContextKeyUsingGroup, candidate.group)
+		service.SetResourceRoutingGroup(c, candidate.group)
 		return candidate.channel, candidate.profile, candidate.resource, nil
 	}
 	return nil, nil, nil, fmt.Errorf("no untried configurable resource channel for %s %s", c.Request.Method, c.Request.URL.Path)
@@ -225,6 +199,8 @@ func authorizeConfigurableResourceModel(c *gin.Context, resource *configurable.R
 			return true
 		}
 	}
-	c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"code": "model_not_allowed", "message": "resource access requires an explicitly authorized model"}})
+	const message = "resource access requires an explicitly authorized model"
+	service.RecordFinalLocalRelayError(c, types.NewErrorWithStatusCode(errors.New(message), types.ErrorCodeAccessDenied, http.StatusForbidden))
+	c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"code": "model_not_allowed", "message": message}})
 	return false
 }

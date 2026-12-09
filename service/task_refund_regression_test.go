@@ -9,9 +9,71 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestDeliveredVideoWaitsForSubscriptionCapacity(t *testing.T) {
+	truncate(t)
+	const reserved, actual, initial = 1000, 1500, 100000
+	seedUser(t, 1, initial)
+	seedToken(t, 2, 1, "video-subscription", initial-reserved)
+	seedChannel(t, 3)
+	seedSubscription(t, 4, 1, 1200, reserved)
+	seedChargedAccounting(t, 1, 3, 2, reserved, 1)
+	task := makeTask(1, 3, reserved, 2, BillingSourceSubscription, 4)
+	task.PrivateData.BillingContext.DeferredCost = true
+	task.SubmitTime = time.Now().Add(-24 * time.Hour).Unix()
+	require.NoError(t, model.DB.Create(task).Error)
+	staleTimeout := *task
+	result := &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Url: "https://supplier.invalid/result"}
+	task.Status, task.PrivateData.ResultURL = model.TaskStatusSuccess, result.Url
+	task.Data = []byte(`{"status":"succeeded"}`)
+	won, err := PersistVideoTaskResult(t.Context(), &mockAdaptor{adjustReturn: actual}, task, model.TaskStatusInProgress, result)
+	require.False(t, won)
+	require.ErrorIs(t, err, model.ErrImageTaskSubscriptionLimit)
+
+	read := func() model.Task {
+		var saved model.Task
+		require.NoError(t, model.DB.First(&saved, task.ID).Error)
+		return saved
+	}
+	pending := read()
+	require.EqualValues(t, model.TaskStatusInProgress, pending.Status)
+	require.NotNil(t, pending.PrivateData.PendingVideoSettlement)
+	require.Equal(t, reserved, pending.Quota)
+	require.Empty(t, pending.Data)
+	require.Empty(t, pending.GetResultURL())
+	require.Empty(t, model.GetTimedOutUnfinishedTasks(time.Now().Unix(), 100))
+	staleTimeout.Status = model.TaskStatusFailure
+	won, err = PersistPolledTask(t.Context(), &staleTimeout, model.TaskStatusInProgress)
+	require.NoError(t, err)
+	require.False(t, won)
+	require.EqualValues(t, reserved, getSubscriptionUsed(t, 4))
+	require.Equal(t, initial-reserved, getTokenRemainQuota(t, 2))
+
+	require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", 4).Update("amount_total", 2000).Error)
+	require.NoError(t, model.DB.Model(&model.Task{}).Where("id = ?", task.ID).UpdateColumn("updated_at", time.Now().Add(-2*time.Minute).Unix()).Error)
+	competing := read()
+	limit := constant.TaskQueryLimit
+	constant.TaskQueryLimit = 10
+	t.Cleanup(func() { constant.TaskQueryLimit = limit })
+	RunTaskPollingOnce(t.Context(), nil)
+	won, err = RetryPendingVideoSettlement(t.Context(), &competing)
+	require.NoError(t, err)
+	require.False(t, won)
+	completed := read()
+	require.EqualValues(t, model.TaskStatusSuccess, completed.Status)
+	require.Nil(t, completed.PrivateData.PendingVideoSettlement)
+	require.Equal(t, actual, completed.Quota)
+	require.Equal(t, result.Url, completed.GetResultURL())
+	require.JSONEq(t, `{"status":"succeeded"}`, string(completed.Data))
+	require.EqualValues(t, actual, getSubscriptionUsed(t, 4))
+	require.Equal(t, initial-actual, getTokenRemainQuota(t, 2))
+	require.Equal(t, initial, getUserQuota(t, 1))
+	require.EqualValues(t, 1, countLogs(t))
+}
 
 func TestTimeoutRefundRetriesOnNextPoll(t *testing.T) {
 	truncate(t)
@@ -229,7 +291,7 @@ func TestImagePollingChannelFailureDoesNotOverwriteDelivery(t *testing.T) {
 	require.NoError(t, ApplyFetchedImageTask(t.Context(), done, []byte(`{"state":"succeeded","data":{"images":[{"url":"https://example.invalid/image"}]}}`)))
 	priorLogs := countLogs(t)
 	lookup := func() error {
-		return updateImageTasks(t.Context(), channel, []string{"done", "live"}, map[string]*model.Task{"done": &stale, "live": live})
+		return updateImageTasks(t.Context(), channel, []*model.Task{&stale, live})
 	}
 	// Simulate the delay between creating a DB channel and refreshing this node's cache.
 	seedChannel(t, channel)

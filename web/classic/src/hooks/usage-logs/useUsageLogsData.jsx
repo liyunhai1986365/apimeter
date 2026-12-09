@@ -30,6 +30,7 @@ import {
   renderQuota,
   renderNumber,
   getLogOther,
+  isTaskPreConsumeLog,
   copy,
   renderClaudeLogContent,
   renderLogContent,
@@ -383,6 +384,12 @@ export const useLogsData = () => {
       let other = getLogOther(logs[i].other);
       let expandDataLocal = [];
 
+      if (isAdminUser && logs[i].type === 5 && other?.admin_info?.upstream_transport_reason) {
+        expandDataLocal.push({
+          key: t('失败原因'),
+          value: t(other.admin_info.upstream_transport_reason),
+        });
+      }
       if (isAdminUser && (logs[i].type === 0 || logs[i].type === 2 || logs[i].type === 6)) {
         expandDataLocal.push({
           key: t('渠道信息'),
@@ -478,7 +485,7 @@ export const useLogsData = () => {
           };
           const isTaskLog = other?.is_task === true || other?.task_id != null;
           if (isTaskLog && other?.model_price === -1) {
-            content = renderTaskBillingProcess(other, logs[i].content);
+            content = renderTaskBillingProcess(isTaskPreConsumeLog(logs[i], other), logs[i].content);
           } else if (other?.ws || other?.audio) {
             content = renderAudioModelPrice(logOpts);
           } else if (other?.claude) {
@@ -516,6 +523,18 @@ export const useLogsData = () => {
         });
       }
       if (logs[i].type === 6) {
+        if (other?.subscription_refunded != null) {
+          expandDataLocal.push({ key: t('套餐实退额度'), value: renderQuota(other.subscription_refunded, 6) });
+        }
+        if (other?.token_refunded != null) {
+          expandDataLocal.push({ key: t('令牌实退额度'), value: renderQuota(other.token_refunded, 6) });
+        }
+        if (other?.reservation_period) {
+          expandDataLocal.push({ key: t('预扣周期开始时间'), value: timestamp2string(other.reservation_period) });
+        }
+        if (other?.subscription_period) {
+          expandDataLocal.push({ key: t('退款周期开始时间'), value: timestamp2string(other.subscription_period) });
+        }
         if (other?.reason) {
           expandDataLocal.push({
             key: t('失败原因'),

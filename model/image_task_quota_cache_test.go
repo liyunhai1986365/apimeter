@@ -584,7 +584,7 @@ func TestImageTaskCacheFailureLeavesReservationUnchanged(t *testing.T) {
 			token := createReserveTestToken(t, 100)
 			_, err := GetTokenByKey(token.Key, true)
 			require.NoError(t, err)
-			sub := UserSubscription{UserId: user.Id, AmountTotal: 100, AmountUsed: 90, Status: "active"}
+			sub := UserSubscription{UserId: user.Id, AmountTotal: 200, AmountUsed: 90, Status: "active"}
 			require.NoError(t, DB.Create(&sub).Error)
 			task := Task{TaskID: common.GetRandomString(16), Status: TaskStatusInProgress, Quota: 10}
 			require.NoError(t, task.Insert())
@@ -594,6 +594,15 @@ func TestImageTaskCacheFailureLeavesReservationUnchanged(t *testing.T) {
 				script = imageQuotaCacheReserveScript
 			} else if stage == "rollback_reply_lost" {
 				script = imageQuotaCacheFinishScript
+				// Fail after reserving Redis and updating the subscription in SQL.
+				// The finish script must undo the cache hold exactly once.
+				const name = "test:fail_token_update_after_cache_reserve"
+				require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(name, func(tx *gorm.DB) {
+					if tx.Statement.Table == "tokens" {
+						tx.AddError(errors.New("token write failed"))
+					}
+				}))
+				t.Cleanup(func() { DB.Callback().Update().Remove(name) })
 			}
 			hook := &imageQuotaCacheFailure{
 				imageQuotaCacheInterleave: imageQuotaCacheInterleave{script: script, key: getTokenCacheKey(token.Key)},

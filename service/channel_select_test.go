@@ -1324,6 +1324,50 @@ func TestChannelSelectionSeparatesMessagesAndChat(t *testing.T) {
 	}
 }
 
+func TestResponsesChannelCapabilities(t *testing.T) {
+	openChannelSelectTestDB(t)
+	const modelName = "responses-model"
+	for i, mode := range []conversion.RequestMode{"", conversion.RequestModeOpenAIChat, conversion.RequestModeOpenAIResponses, conversion.RequestModeOpenAIResponsesCompact} {
+		priority := int64(i)
+		if mode == "" {
+			priority = 100
+		}
+		channel := model.Channel{Id: i + 1, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+			Group: "default", Models: modelName, Priority: common.GetPointer(priority)}
+		if mode != "" {
+			channel.SetSetting(dto.ChannelSettings{Protocol: &dto.ChannelProtocolSettings{NativeModes: []string{string(mode)}}})
+		}
+		require.NoError(t, channel.Insert())
+	}
+	model.InitChannelCache()
+	for _, cache := range []bool{false, true} {
+		common.MemoryCacheEnabled = cache
+		for _, tc := range []struct {
+			path string
+			ids  []int
+		}{
+			{"/v1/responses", []int{3, 1}},
+			{"/v1/responses/compact", []int{4, 3, 1}},
+		} {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+			param := &RetryParam{Ctx: ctx, TokenGroup: "default", ModelName: modelName}
+			chat, err := model.GetChannelById(2, true)
+			require.NoError(t, err)
+			require.Error(t, ValidateProtocolChannel(param, chat), tc.path)
+			require.False(t, ChannelMatchesAffinityProtocol(param, "default", chat), tc.path)
+			for _, id := range tc.ids {
+				channel, _, err := CacheGetRandomSatisfiedChannel(param)
+				require.NoError(t, err)
+				require.NotNil(t, channel)
+				require.Equal(t, id, channel.Id, "path=%s cache=%t", tc.path, cache)
+				require.NoError(t, ValidateProtocolChannel(param, channel))
+				param.IncreaseRetry()
+			}
+		}
+	}
+}
+
 func TestBuildProtocolChannelFilterAllowsGeminiImageNativeOrImageCanonical(t *testing.T) {
 	for _, prefix := range []string{"/v1/models/", "/v1beta/models/"} {
 		t.Run(prefix, func(t *testing.T) {

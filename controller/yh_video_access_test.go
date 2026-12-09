@@ -116,7 +116,7 @@ func TestYHDraftRetryToOfficialAfterChannelReplacement(t *testing.T) {
 		require.NoError(t, err)
 		if req.URL.Path == "/v1/video/generations" {
 			require.True(t, gjson.GetBytes(body, "metadata.draft").Bool())
-			status, payload = http.StatusServiceUnavailable, `{"error":{"code":"service_unavailable","message":"mock unavailable"}}`
+			status, payload = http.StatusServiceUnavailable, `{"error":{"code":"model_not_found","message":"no channel available for this model"}}`
 		} else {
 			require.Equal(t, "/api/v3/contents/generations/tasks", req.URL.Path)
 			if len(calls) == 2 {

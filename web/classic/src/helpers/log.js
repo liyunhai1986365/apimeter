@@ -31,3 +31,19 @@ export function getLogOther(otherStr) {
     return null;
   }
 }
+
+export function isTaskPreConsumeLog(record, other = getLogOther(record.other)) {
+  if (
+    record.type !== 2 ||
+    other?.is_task !== true ||
+    other.pre_consumed_quota != null ||
+    other.actual_quota != null
+  )
+    return false;
+  if (other.task_cost_state != null) return other.task_cost_state === 'pending';
+  if (other.model_price != null && other.model_price >= 0) return false;
+  return (
+    other.request_path === '/api/v3/contents/generations/tasks' &&
+    /seedance-2[.-]0/i.test(record.model_name)
+  );
+}

@@ -205,6 +205,9 @@ func TestSandCreateErrorDoesNotResubmit(t *testing.T) {
 			defer api.Close()
 			r := sandTestRouter(t, api.URL)
 			sandTestPrice(t, `tier("base", param("duration") * 10000 + c)`)
+			errorLog := constant.ErrorLogEnabled
+			constant.ErrorLogEnabled = true
+			t.Cleanup(func() { constant.ErrorLogEnabled = errorLog })
 			common.RetryTimes = 2
 			var backup model.Channel
 			require.NoError(t, model.DB.First(&backup, 20).Error)
@@ -219,18 +222,27 @@ func TestSandCreateErrorDoesNotResubmit(t *testing.T) {
 				require.Equal(t, upstreamError, res.Body.String())
 			}
 			require.EqualValues(t, 1, posts.Load())
+			requestID := res.Header().Get(common.RequestIdKey)
+			require.NotEmpty(t, requestID)
+			admin, _, err := model.GetAllLogs(model.LogTypeError, 0, 0, "", "", "", 0, 10, 20, "", requestID, "")
+			require.NoError(t, err)
+			require.Len(t, admin, 1)
+			userErrors, _, err := model.GetUserLogs(1, model.LogTypeError, 0, 0, "", "", 0, 10, "", requestID, "", "", nil)
+			require.NoError(t, err)
+			require.Len(t, userErrors, 1)
+			require.Contains(t, userErrors[0].Content, "503")
 			var rows []model.Task
 			require.NoError(t, model.DB.Find(&rows).Error)
 			logs := sandTestConsumeLogs(t)
 			if tc.outcome == "" {
 				require.Empty(t, rows)
 				require.Empty(t, logs)
-				require.Eventually(t, func() bool {
-					var user model.User
-					var key model.Token
-					return model.DB.First(&user, 1).Error == nil && model.DB.First(&key, 1).Error == nil &&
-						user.Quota == 10000000 && key.RemainQuota == 10000000
-				}, 3*time.Second, 5*time.Millisecond)
+				issue := submissionByRequest(t, model.DB, requestID)
+				require.Equal(t, model.TaskSubmissionUnconfirmed, issue.Status)
+				require.Positive(t, issue.ReservedQuota)
+				wallet, token, _, _, _ := submissionTestBalances(t)
+				require.Equal(t, 10000000-issue.ReservedQuota, wallet)
+				require.Equal(t, wallet, token)
 				return
 			}
 			require.Len(t, rows, 1)
@@ -264,6 +276,311 @@ func TestSandCreateErrorDoesNotResubmit(t *testing.T) {
 				checkBalances(actual)
 			}
 			require.EqualValues(t, 2, polls.Load())
+		})
+	}
+}
+
+func TestSandRepeatedRecoveryChargesOnce(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(503)
+		fmt.Fprint(w, `{"code":"service_unavailable","details":{"generation_id":"975351"}}`)
+	}))
+	defer upstream.Close()
+	router := sandTestRouter(t, upstream.URL)
+	backup, err := model.GetChannelById(20, true)
+	require.NoError(t, err)
+	backup.Id = 21
+	require.NoError(t, model.DB.Create(backup).Error)
+	createConfigurableResourceAbility(t, model.DB, 21, relaycommon.MagiModel, true, 0)
+	var balances []int
+	for attempt := range 2 {
+		if attempt == 1 {
+			require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", 20).Update("enabled", false).Error)
+		}
+		rr := seedanceCall(router, http.MethodPost, relaycommon.SandGenerationsPath, sandTestRequest, 1)
+		require.Equal(t, 503, rr.Code)
+		var user model.User
+		require.NoError(t, model.DB.First(&user, 1).Error)
+		balances = append(balances, user.Quota)
+	}
+	var rows []model.Task
+	require.NoError(t, model.DB.Where("task_id = ?", "975351").Find(&rows).Error)
+
+	require.Len(t, rows, 1)
+	require.Len(t, sandTestConsumeLogs(t), 1)
+	require.Equal(t, balances[0], balances[1])
+}
+
+func TestSandLegacyReceiptScope(t *testing.T) {
+	db := openConfigurableResourceTestDB(t)
+	base := "https://SAND.invalid:443/team/"
+	require.NoError(t, db.Create(&model.Channel{Id: 20, Type: constant.ChannelTypeConfigurable, BaseURL: &base}).Error)
+	makeTask := func(channelID int, publicID, endpoint, key string) *model.Task {
+		return &model.Task{ChannelId: channelID, UserId: 1, TokenId: 1, TokenName: "test", TaskID: publicID,
+			PrivateData: model.TaskPrivateData{MagiProfileID: relaycommon.OfficialMagiProfileID, SandBaseURL: endpoint, Key: key, UpstreamTaskID: "1234"}}
+	}
+	var older []model.Task
+	for i := range 260 {
+		task := makeTask(20, fmt.Sprintf("task_old_%d", i), "", "account-a")
+		task.PrivateData.UpstreamTaskID = strconv.Itoa(10000 + i)
+		older = append(older, *task)
+	}
+	require.NoError(t, db.CreateInBatches(&older, 20).Error)
+	legacy := makeTask(20, "task_legacy", "", "account-a")
+	require.NoError(t, db.Create(legacy).Error)
+	// Preserve historical JSON fields not understood by the current typed DTO.
+	raw, err := common.Marshal(legacy.PrivateData)
+	require.NoError(t, err)
+	var private map[string]any
+	require.NoError(t, common.Unmarshal(raw, &private))
+	private["old_marker"] = "keep"
+	raw, err = common.Marshal(private)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(legacy).UpdateColumn("private_data", string(raw)).Error)
+	require.NoError(t, model.BackfillSandTaskReceipts())
+	var saved string
+	require.NoError(t, db.Model(legacy).Select("private_data").Scan(&saved).Error)
+	require.Equal(t, "keep", gjson.Get(saved, "old_marker").String())
+	require.Equal(t, "https://sand.invalid/team", gjson.Get(saved, "sand_base_url").String())
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 20).Update("base_url", "https://other.invalid").Error)
+	existing, err := model.InsertSandTask(makeTask(21, "task_new", "https://sand.invalid/team", "account-a"))
+	require.NoError(t, err)
+	require.NotNil(t, existing)
+	require.Equal(t, legacy.ID, existing.ID)
+	for _, distinct := range []*model.Task{
+		makeTask(22, "task_other_endpoint", "https://sand.invalid/another-team", "account-a"),
+		makeTask(21, "task_other_key", "https://sand.invalid/team", "account-b"),
+	} {
+		existing, err = model.InsertSandTask(distinct)
+		require.NoError(t, err)
+		require.Nil(t, existing)
+	}
+}
+
+func TestSandLongCaseSensitiveReceipts(t *testing.T) {
+	db := openConfigurableResourceTestDB(t)
+	task := func(public, receipt string) *model.Task {
+		return &model.Task{TaskID: public, UserId: 1, TokenId: 1, ChannelId: 20, PrivateData: model.TaskPrivateData{
+			MagiProfileID: relaycommon.OfficialMagiProfileID, SandBaseURL: "https://sand.invalid", UpstreamTaskID: receipt, Key: "test",
+		}}
+	}
+	prefix := strings.Repeat("a", 192)
+	legacy := task("old", prefix+"X")
+	require.NoError(t, db.Create(legacy).Error)
+	require.False(t, db.Migrator().HasColumn(&model.Task{}, "sand_receipt_id"))
+	require.False(t, db.Migrator().HasIndex(&model.Task{}, "idx_tasks_sand_receipt"))
+	other := task("other", prefix+"x")
+	prior, err := model.InsertSandTask(other)
+	require.NoError(t, err)
+	require.Nil(t, prior)
+	for _, want := range []*model.Task{legacy, other} {
+		prior, err = model.InsertSandTask(task("repeat", want.GetUpstreamTaskID()))
+		require.NoError(t, err)
+		require.Equal(t, want.ID, prior.ID)
+	}
+}
+
+func TestSandDuplicateHistoricalOwners(t *testing.T) {
+	const base = "https://sand.invalid"
+	router := sandTestRouter(t, base)
+	db := model.DB
+	for _, token := range []int{1, 1, 2} {
+		task := model.Task{UserId: 1, TokenId: token, ChannelId: 20, TaskID: model.GenerateTaskID(), PrivateData: model.TaskPrivateData{
+			MagiProfileID: relaycommon.OfficialMagiProfileID, SandBaseURL: base, Key: "sand-test-key", UpstreamTaskID: "9876",
+		}}
+		require.NoError(t, db.Create(&task).Error)
+	}
+	result, found, err := model.GetNumericVideoTask(1, 2, "9876", false)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, 2, result.TokenId)
+	get := seedanceCall(router, http.MethodGet, relaycommon.SandGenerationsPath+"/9876", "", 1)
+	require.Equal(t, http.StatusConflict, get.Code, get.Body.String())
+	before, keyBefore, rows, logs, _ := submissionTestBalances(t)
+	useSubmissionTransport(t, func(*http.Request) (*http.Response, error) {
+		response := tokenStackTestResponse(`{"id":"9876"}`)
+		response.StatusCode = http.StatusAccepted
+		return response, nil
+	})
+	create := seedanceCall(router, http.MethodPost, relaycommon.SandGenerationsPath, sandTestRequest, 1)
+	require.Equal(t, http.StatusConflict, create.Code, create.Body.String())
+	wallet, key, afterRows, afterLogs, _ := submissionTestBalances(t)
+	require.Equal(t, before, wallet)
+	require.Equal(t, keyBefore, key)
+	require.Equal(t, rows, afterRows)
+	require.Equal(t, logs, afterLogs)
+}
+
+func TestVideoRetryRecoveredWithoutConsumeLog(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if calls.Add(1) == 1 {
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"code":"busy","message":"try later"}`)
+			return
+		}
+		w.WriteHeader(202)
+		fmt.Fprint(w, `{"id":"975350"}`)
+	}))
+	defer upstream.Close()
+	router := sandTestRouter(t, upstream.URL)
+	errLogs, consumeLogs := constant.ErrorLogEnabled, common.LogConsumeEnabled
+	constant.ErrorLogEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { constant.ErrorLogEnabled, common.LogConsumeEnabled = errLogs, consumeLogs })
+	common.RetryTimes = 2
+	var backup model.Channel
+	require.NoError(t, model.DB.First(&backup, 20).Error)
+	backup.Id, backup.Name = 21, "backup"
+	require.NoError(t, model.DB.Create(&backup).Error)
+	createConfigurableResourceAbility(t, model.DB, 21, relaycommon.MagiModel, true, 0)
+	res := seedanceCall(router, http.MethodPost, relaycommon.SandGenerationsPath, sandTestRequest, 1)
+	require.Equal(t, 202, res.Code, res.Body.String())
+	logs, _, err := model.GetUserLogs(1, model.LogTypeError, 0, 0, "", "", 0, 10, "", "", "", "", nil)
+	require.NoError(t, err)
+
+	require.Empty(t, logs)
+	_, total, err := model.GetAllLogs(model.LogTypeError, 0, 0, "", "", "", 0, 10, 20, "", "", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+}
+
+func TestSandReceiptAcrossSubmitFormats(t *testing.T) {
+	const id = "975352"
+	const failure = `{"code":"service_unavailable","details":{"generation_id":"975352"}}`
+	var submissions atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			fmt.Fprint(w, `{"id":"975352","status":"running"}`)
+			return
+		}
+		if submissions.Add(1) == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, failure)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, `{"id":"975352"}`)
+	}))
+	defer upstream.Close()
+	router := sandTestRouter(t, upstream.URL)
+	generic := seedanceCall(router, http.MethodPost, "/v1/videos", `{"model":"magi-2","prompt":"scene","seconds":"5"}`, 1)
+	require.Equal(t, http.StatusOK, generic.Code, generic.Body.String())
+	nativePath := relaycommon.SandGenerationsPath
+	recovery := seedanceCall(router, http.MethodPost, nativePath, sandTestRequest, 1)
+	require.Equal(t, http.StatusServiceUnavailable, recovery.Code)
+	require.JSONEq(t, failure, recovery.Body.String())
+	replay := seedanceCall(router, http.MethodPost, nativePath, sandTestRequest, 1)
+	require.Equal(t, http.StatusAccepted, replay.Code)
+	require.Equal(t, nativePath+"/"+id, replay.Header().Get("Location"))
+	get := seedanceCall(router, http.MethodGet, replay.Header().Get("Location"), "", 1)
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	require.Equal(t, id, gjson.Get(get.Body.String(), "id").Str)
+	require.Equal(t, http.StatusNotFound, seedanceCall(router, http.MethodGet, nativePath+"/"+id, "", 2).Code)
+	require.Len(t, sandTestConsumeLogs(t), 1)
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Task{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	var user model.User
+	var token model.Token
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	require.NoError(t, model.DB.First(&token, 1).Error)
+	require.Equal(t, 10000000-500, user.Quota)
+	require.Equal(t, 10000000-500, token.RemainQuota)
+}
+
+func TestSandConcurrentReceiptRegistration(t *testing.T) {
+	openConfigurableResourceTestDB(t)
+	start := make(chan struct{})
+	type claim struct {
+		taskID  int64
+		created bool
+		err     error
+	}
+	const workers = 8
+	claims := make(chan claim, workers)
+	for i := range workers {
+		go func() {
+			task := &model.Task{TaskID: "975353", UserId: 1, ChannelId: 20 + i%2, TokenId: 1, TokenName: "test",
+				PrivateData: model.TaskPrivateData{MagiProfileID: relaycommon.OfficialMagiProfileID, SandBaseURL: "https://sand.invalid", Key: "test", UpstreamTaskID: "975353"}}
+			<-start
+			existing, err := model.InsertSandTask(task)
+			if existing != nil {
+				claims <- claim{taskID: existing.ID, err: err}
+			} else {
+				claims <- claim{taskID: task.ID, created: true, err: err}
+			}
+		}()
+	}
+	close(start)
+	var results []claim
+	for range workers {
+		results = append(results, <-claims)
+	}
+	created := 0
+	for _, result := range results {
+		require.NoError(t, result.err)
+		require.Equal(t, results[0].taskID, result.taskID)
+		if result.created {
+			created++
+		}
+	}
+	require.Equal(t, 1, created)
+}
+
+func TestH3IncompleteAcknowledgementStopsRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body       string
+		wantStatus int
+		wantCode   string
+	}{
+		{"incomplete_200", 200, `{}`, 502, "task_submission_unconfirmed"},
+		{"incomplete_202", 202, `{}`, 502, "task_submission_unconfirmed"},
+		{"blank_id", 200, `{"task_id":"   "}`, 502, "task_submission_unconfirmed"},
+		{"truncated_response", 200, `{"task_id":`, 502, "task_submission_unconfirmed"},
+		{"explicit_rejection", 200, `{"task_id":" ","base_resp":{"status_code":1004,"status_msg":"rejected"}}`, 400, "1004"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var submits atomic.Int32
+			const name = "MiniMax-H3"
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if submits.Add(1) == 1 {
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+					return
+				}
+				fmt.Fprint(w, `{"task_id":"second-submit"}`)
+			}))
+			defer upstream.Close()
+			router := seedanceTestRouter(t, upstream.URL, "local-mock", name)
+			router.POST("/v1/videos", middleware.TokenAuth(), middleware.Distribute(), RelayTask)
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 20).Update("type", constant.ChannelTypeMiniMax).Error)
+			var backup model.Channel
+			require.NoError(t, model.DB.First(&backup, 20).Error)
+			backup.Id, backup.Name = 21, "backup"
+			require.NoError(t, model.DB.Create(&backup).Error)
+			createConfigurableResourceAbility(t, model.DB, 21, name, true, 0)
+			common.RetryTimes = 1
+			rr := seedanceCall(router, "POST", "/v1/videos", `{"model":"MiniMax-H3","prompt":"scene","duration":5}`, 1)
+
+			require.Equal(t, tc.wantStatus, rr.Code, rr.Body.String())
+			require.Equal(t, tc.wantCode, gjson.Get(rr.Body.String(), "code").String())
+			require.EqualValues(t, 1, submits.Load())
+			wantBalance := 10000000
+			if tc.wantCode == "task_submission_unconfirmed" {
+				wantBalance -= int(0.001 * common.QuotaPerUnit)
+			}
+			require.Eventually(t, func() bool {
+				var user model.User
+				var token model.Token
+				return model.DB.First(&user, 1).Error == nil && model.DB.First(&token, 1).Error == nil &&
+					user.Quota == wantBalance && token.RemainQuota == wantBalance
+			}, 3*time.Second, 5*time.Millisecond)
 		})
 	}
 }
@@ -408,6 +725,7 @@ func TestSandContentRefreshAndOwnership(t *testing.T) {
 				PrivateData: model.TaskPrivateData{TokenId: 1, MagiProfileID: relaycommon.OfficialMagiProfileID, SandArk: entry == relaycommon.SandArkTasksPath,
 					UpstreamTaskID: "4321", ResultURL: api.URL + "/file/stale", Key: "original-channel-key"}}
 			require.NoError(t, model.DB.Create(task).Error)
+			require.NoError(t, model.BackfillSandTaskReceipts())
 			require.NoError(t, model.DB.Create(&model.Token{Id: 3, UserId: 1, Name: "same user", Key: "seedancetest3", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 10000, Group: "default"}).Error)
 			const content = "/v1/videos/7654/content"
 			for _, restricted := range []bool{false, true} {

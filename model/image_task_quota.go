@@ -17,18 +17,30 @@ type ImageTaskQuotaReservation struct {
 	TokenID           int
 	TokenKey          string
 	SubscriptionID    int
+	SubscriptionHold  *SubscriptionHold
 	SkipToken         bool
 	TokenUnlimited    bool
 	WalletReserved    bool // An unchanged paid reservation still needs a live wallet before delivery.
 	RefundUndelivered bool // Return the original reservation even if its funding account was deleted.
+	AfterSettlement   func(*gorm.DB, TaskQuotaAdjustment) error
+}
+
+// TaskQuotaAdjustment records signed changes actually applied to the accounts.
+type TaskQuotaAdjustment struct {
+	SubscriptionPeriod int64
+	FundingDelta       int64
+	TokenDelta         int
 }
 
 type imageQuotaReceiptKey struct{}
 
 type imageQuotaReceipt struct {
-	owner       string
-	taskID      int64
-	baseVersion int64
+	subscriptionReceiptID int64
+	refundID              int64
+	owner                 string
+	taskID                int64
+	stagedTask            *Task
+	baseVersion           int64
 }
 
 var (
@@ -94,7 +106,7 @@ func applyImageTaskQuota(accounts ImageTaskQuotaReservation, delta int, settleme
 			receipt.recordRollback()
 		}
 	}()
-	if settlement || (delta != 0 && common.RedisEnabled) {
+	if settlement || (delta != 0 && (common.RedisEnabled || accounts.SubscriptionID > 0)) {
 		receipt = &imageQuotaReceipt{owner: common.GetUUID()}
 		if settlement {
 			receipt.owner = "settled:" + receipt.owner
@@ -118,28 +130,28 @@ func applyImageTaskQuota(accounts ImageTaskQuotaReservation, delta int, settleme
 	}
 	cacheReserved := false
 	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var adjustment TaskQuotaAdjustment
+		finish := func() error {
+			if accounts.AfterSettlement != nil {
+				if err := accounts.AfterSettlement(tx, adjustment); err != nil {
+					return err
+				}
+			}
+			atCommit = true
+			return nil
+		}
 		// Lock/CAS the task before charging either account. Timeout either owns
 		// the old reservation or observes the fully committed new reservation.
 		if err := publish(tx); err != nil {
 			return err
 		}
 		if delta == 0 && (!settlement || (accounts.SubscriptionID == 0 && !accounts.WalletReserved)) {
-			atCommit = true
-			return nil
+			return finish()
 		}
 		if receipt != nil && receipt.taskID <= 0 {
 			return errors.New("image quota reservation has no persisted task receipt")
 		}
-		if tokenCache != nil {
-			result, err := tokenCache.reserve(ctx, delta, settlement || accounts.TokenUnlimited)
-			if err != nil {
-				return fmt.Errorf("reserve image task token cache: %w", err)
-			}
-			if result == cacheQuotaInsufficient {
-				return fmt.Errorf("%w: insufficient token quota", ErrImageTaskTokenReservation)
-			}
-			cacheReserved = result == cacheQuotaOK
-		}
+		tokenDelta := delta
 		if walletCache != nil {
 			if _, err := walletCache.reserve(ctx, delta, true); err != nil {
 				return fmt.Errorf("reserve image task wallet cache: %w", err)
@@ -156,12 +168,40 @@ func applyImageTaskQuota(accounts ImageTaskQuotaReservation, delta int, settleme
 			case err != nil:
 				return fmt.Errorf("%w: %w", ErrImageTaskSubscriptionReservation, err)
 			case delta != 0:
-				used := max(sub.AmountUsed+int64(delta), 0)
-				if delta > 0 && sub.AmountTotal > 0 && used > sub.AmountTotal {
+				adjustment.SubscriptionPeriod = sub.LastResetTime
+				fundingDelta := delta
+				hold := accounts.SubscriptionHold
+				if !settlement && receipt != nil && receipt.stagedTask != nil {
+					task := receipt.stagedTask
+					hold = task.subscriptionReservation(task.Quota - delta)
+				}
+				if hold != nil {
+					cycle, err := subscriptionCycleTx(tx, &sub)
+					if err != nil {
+						return err
+					}
+					applied, appliedToken, next := cycle.adjust(*hold, sub.LastResetTime, delta)
+					fundingDelta = applied
+					if accounts.TokenID == sub.TokenId {
+						tokenDelta = appliedToken
+					}
+					if !settlement && receipt != nil && receipt.stagedTask != nil {
+						task := receipt.stagedTask
+						task.PrivateData.SubscriptionHold = &next
+						if err := tx.Model(task).UpdateColumn("private_data", task.PrivateData).Error; err != nil {
+							return err
+						}
+					}
+				}
+				used := max(sub.AmountUsed+int64(fundingDelta), 0)
+				adjustment.FundingDelta = used - sub.AmountUsed
+				if fundingDelta > 0 && sub.AmountTotal > 0 && used > sub.AmountTotal {
 					return fmt.Errorf("%w: %w, used=%d total=%d", ErrImageTaskSubscriptionReservation, ErrImageTaskSubscriptionLimit, used, sub.AmountTotal)
 				}
-				if err := tx.Model(&sub).Update("amount_used", used).Error; err != nil {
-					return fmt.Errorf("%w: %w", ErrImageTaskSubscriptionReservation, err)
+				if fundingDelta != 0 {
+					if err := tx.Model(&sub).Update("amount_used", used).Error; err != nil {
+						return fmt.Errorf("%w: %w", ErrImageTaskSubscriptionReservation, err)
+					}
 				}
 			}
 		} else {
@@ -189,18 +229,30 @@ func applyImageTaskQuota(accounts ImageTaskQuotaReservation, delta int, settleme
 				}
 				return gorm.ErrRecordNotFound
 			}
+			if result.RowsAffected != 0 {
+				adjustment.FundingDelta = int64(delta)
+			}
 		}
-		if delta == 0 || accounts.SkipToken {
-			atCommit = true
-			return nil
+		if tokenCache != nil && tokenDelta != 0 {
+			result, err := tokenCache.reserve(ctx, tokenDelta, settlement || accounts.TokenUnlimited)
+			if err != nil {
+				return fmt.Errorf("reserve image task token cache: %w", err)
+			}
+			if result == cacheQuotaInsufficient {
+				return fmt.Errorf("%w: insufficient token quota", ErrImageTaskTokenReservation)
+			}
+			cacheReserved = result == cacheQuotaOK
+		}
+		if tokenDelta == 0 || accounts.SkipToken {
+			return finish()
 		}
 		query := tx.Model(&Token{}).Where("id = ?", accounts.TokenID)
 		if !settlement && !accounts.TokenUnlimited && !cacheReserved {
-			query = query.Where("remain_quota >= ?", delta)
+			query = query.Where("remain_quota >= ?", tokenDelta)
 		}
 		result := query.Updates(map[string]any{
-			"remain_quota":  gorm.Expr("remain_quota - ?", delta),
-			"used_quota":    gorm.Expr("used_quota + ?", delta),
+			"remain_quota":  gorm.Expr("remain_quota - ?", tokenDelta),
+			"used_quota":    gorm.Expr("used_quota + ?", tokenDelta),
 			"accessed_time": common.GetTimestamp(),
 		})
 		if result.Error != nil {
@@ -209,8 +261,8 @@ func applyImageTaskQuota(accounts ImageTaskQuotaReservation, delta int, settleme
 		if result.RowsAffected != 1 {
 			return fmt.Errorf("%w: token missing or insufficient quota", ErrImageTaskTokenReservation)
 		}
-		atCommit = true
-		return nil
+		adjustment.TokenDelta = tokenDelta
+		return finish()
 	})
 	committed = err == nil
 	return err
@@ -234,7 +286,7 @@ func (t *Task) UpdateWithStatusTx(tx *gorm.DB, fromStatus TaskStatus) (bool, err
 		return false, errors.New("invalid task ID")
 	}
 	if receipt, ok := tx.Statement.Context.Value(imageQuotaReceiptKey{}).(*imageQuotaReceipt); ok {
-		receipt.taskID, receipt.baseVersion = t.ID, t.ImageBase64Version
+		receipt.taskID, receipt.baseVersion, receipt.stagedTask = t.ID, t.ImageBase64Version, t
 		var ids []string
 		if t.PrivateData.ImageQuotaReceipts != nil {
 			ids = append(ids, (*t.PrivateData.ImageQuotaReceipts)...)
@@ -242,5 +294,5 @@ func (t *Task) UpdateWithStatusTx(tx *gorm.DB, fromStatus TaskStatus) (bool, err
 		ids = append(ids, receipt.owner)
 		t.PrivateData.ImageQuotaReceipts = &ids
 	}
-	return t.updateWithImageVersion(tx.Where("id = ? AND status = ?", t.ID, fromStatus))
+	return t.updateWithImageVersion(taskStatusIs(tx.Where("id = ?", t.ID), fromStatus))
 }

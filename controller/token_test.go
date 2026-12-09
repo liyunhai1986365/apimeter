@@ -394,6 +394,8 @@ func getTokenAutoGroupsColumnType(t *testing.T, db *gorm.DB, dialect string) str
 func setTokenTestGroups(t *testing.T) {
 	t.Helper()
 
+	originalRatios := ratio_setting.GroupRatio2JSONString()
+	originalGroups := setting.UserUsableGroups2JSONString()
 	requireNoError := func(err error) {
 		if err != nil {
 			t.Fatalf("failed to set token test groups: %v", err)
@@ -402,8 +404,8 @@ func setTokenTestGroups(t *testing.T) {
 	requireNoError(ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1,"backup":1}`))
 	requireNoError(setting.UpdateUserUsableGroupsByJSONString(`{"default":"默认分组","vip":"vip分组","backup":"备用分组"}`))
 	t.Cleanup(func() {
-		_ = ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1,"svip":1}`)
-		_ = setting.UpdateUserUsableGroupsByJSONString(`{"default":"默认分组","vip":"vip分组"}`)
+		requireNoError(ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
+		requireNoError(setting.UpdateUserUsableGroupsByJSONString(originalGroups))
 	})
 }
 
@@ -892,6 +894,7 @@ func TestUpdateTokenMasksKeyInResponse(t *testing.T) {
 
 func TestAddTokenReturnsCreatedTokenWithFullKey(t *testing.T) {
 	db := setupTokenControllerTestDB(t)
+	setTokenTestGroups(t)
 	body := map[string]any{
 		"name":                 "created-token",
 		"expired_time":         -1,

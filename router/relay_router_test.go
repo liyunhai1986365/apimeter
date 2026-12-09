@@ -101,7 +101,7 @@ func TestListModelsSupportsOpenAIAndGeminiAuthentication(t *testing.T) {
 func TestOrderedTokenListsAndRoutesModels(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, i18n.Init())
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Model{}, &model.Vendor{}, &model.Log{}, &model.BillingUsageItem{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Model{}, &model.Vendor{}, &model.Log{}, &model.BillingUsageItem{}, &model.SystemTask{}, &model.AccountLedgerEntry{}))
 	const geminiModel = "gemini-3.8-flash"
 	groups := []string{"ch_GPT特价", "ch_OpenAI-5.5及以下", "ch_Gemini_CLI", "ch_asgemini-hou", "ch_Claude-h55*f52-hou", "ch_Claude_kiro"}
 	channels := []struct {
