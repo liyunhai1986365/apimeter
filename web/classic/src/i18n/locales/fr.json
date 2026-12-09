@@ -1,5 +1,7 @@
 {
   "translation": {
+    "协议 JSON": "Protocole JSON",
+    "协议 JSON 必须包含 profile_id": "Le JSON du protocole doit contenir profile_id",
     "套餐实退额度": "Quota recrédité à l’abonnement",
     "令牌实退额度": "Quota recrédité à la clé",
     "预扣周期开始时间": "Début de la période de réservation",

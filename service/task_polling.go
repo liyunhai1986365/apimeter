@@ -203,7 +203,7 @@ func splitTaskUpstreamIDs(upstreamID string) []string {
 }
 
 func taskPollingIDs(task *model.Task) []string {
-	if task.PrivateData.SandArk && task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID {
+	if relaycommon.IsSandVideoProfile(task.PrivateData.MagiProfileID) {
 		// Ark returns one opaque identifier, which may itself contain a comma.
 		return []string{task.GetUpstreamTaskID()}
 	}
@@ -818,6 +818,7 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 			continue
 		}
 		info.ApiKey = key
+		info.ChannelSetting = task.SandReadSettings(cacheGetChannel)
 		info.ChannelBaseUrl = task.VideoBaseURL(cacheGetChannel.GetBaseURL())
 		adaptor.Init(info)
 		if err := updateVideoSingleTask(ctx, adaptor, cacheGetChannel, taskId, taskM); err != nil {
@@ -915,12 +916,12 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		return fmt.Errorf("task %s does not belong to channel %d", taskId, ch.Id)
 	}
 	baseURL = task.VideoBaseURL(baseURL)
-	settings := ch.GetSetting()
-	sand := task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID
+	settings := task.SandReadSettings(ch)
+	sand := relaycommon.IsSandVideoProfile(task.PrivateData.MagiProfileID)
 	if !task.MatchesTokenStackChannel(ch) {
 		return fmt.Errorf("original TokenStack channel unavailable")
 	}
-	if sand && (ch.Type != constant.ChannelTypeConfigurable || settings.Protocol == nil || relaycommon.CanonicalTaskProfile(settings.Protocol.ProfileID) != relaycommon.OfficialMagiProfileID) {
+	if sand && (ch.Type != constant.ChannelTypeConfigurable || settings.Protocol == nil || relaycommon.CanonicalTaskProfile(settings.Protocol.ProfileID) != task.PrivateData.MagiProfileID) {
 		return fmt.Errorf("original Sand AI channel unavailable")
 	}
 	seedance := ch.Type == constant.ChannelTypeVolcEngine || ch.Type == constant.ChannelTypeDoubaoVideo ||
@@ -933,9 +934,11 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		return err
 	}
 	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
-		"task_id":  task.GetUpstreamTaskID(),
-		"action":   task.Action,
-		"sand_ark": task.PrivateData.SandArk,
+		"task_id":         task.GetUpstreamTaskID(),
+		"action":          task.Action,
+		"sand_ark":        task.PrivateData.SandArk,
+		"sand_query_path": task.PrivateData.SandQueryPath,
+		"sand_account":    task.PrivateData.SandAccount,
 	}, proxy)
 	if err != nil {
 		if resp != nil && resp.Body != nil {
@@ -1308,6 +1311,14 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 		if t.PrivateData.PendingImageSettlement != nil {
 			if _, err := RetryImageSettlement(ctx, t); err != nil {
 				logger.LogError(ctx, fmt.Sprintf("retry image task settlement %s: %v", t.TaskID, err))
+			}
+			continue
+		}
+		if t.Platform == model.SandBatchPlatform {
+			if PollSandBatch != nil {
+				if err := PollSandBatch(ctx, t); err != nil {
+					logger.LogError(ctx, fmt.Sprintf("poll batch %s: %v", t.TaskID, err))
+				}
 			}
 			continue
 		}

@@ -54,6 +54,19 @@ const channelActionConfig = (): ExtendedApiConfig => ({
   skipErrorHandler: true,
 })
 
+export async function migrateSandRead(
+  channelId: number,
+  kind: 'video' | 'asset' | 'batch',
+  id: string
+): Promise<{ success: boolean; message?: string }> {
+  const response = await api.post(
+    `/api/channel/${channelId}/sand/migrate-read`,
+    { kind, id },
+    channelActionConfig()
+  )
+  return response.data
+}
+
 export type CodexOAuthStartResponse = {
   success: boolean
   message?: string

@@ -180,6 +180,7 @@ const EditChannelModal = (props) => {
     model_mapping: '',
     param_override: '',
     status_code_mapping: '',
+    protocol_json: '',
     models: [],
     auto_ban: 1,
     test_model: '',
@@ -861,6 +862,9 @@ const EditChannelModal = (props) => {
       if (data.setting) {
         try {
           const parsedSettings = JSON.parse(data.setting);
+          if (data.type === 999 && parsedSettings.protocol) {
+            data.protocol_json = JSON.stringify(parsedSettings.protocol, null, 2);
+          }
           data.force_format = parsedSettings.force_format || false;
           data.thinking_to_content =
             parsedSettings.thinking_to_content || false;
@@ -1747,7 +1751,7 @@ const EditChannelModal = (props) => {
     }
 
     // 生成渠道额外设置JSON
-    const channelExtraSettings = {
+    let channelExtraSettings = {
       force_format: localInputs.force_format || false,
       thinking_to_content: localInputs.thinking_to_content || false,
       proxy: localInputs.proxy || '',
@@ -1755,6 +1759,23 @@ const EditChannelModal = (props) => {
       system_prompt: localInputs.system_prompt || '',
       system_prompt_override: localInputs.system_prompt_override || false,
     };
+    if (localInputs.type === 999) {
+      try {
+        const protocol = JSON.parse(localInputs.protocol_json || '{}');
+        if (typeof protocol?.profile_id !== 'string' || !protocol.profile_id.trim()) {
+          throw new Error('profile_id');
+        }
+        channelExtraSettings = {
+          ...JSON.parse(inputs.setting || '{}'),
+          ...channelExtraSettings,
+          protocol,
+        };
+      } catch {
+        showError(t('协议 JSON 必须包含 profile_id'));
+        return;
+      }
+    }
+    delete localInputs.protocol_json;
     localInputs.setting = JSON.stringify(channelExtraSettings);
 
     // 处理 settings 字段（包括企业账户设置和字段透传控制）
@@ -2627,6 +2648,16 @@ const EditChannelModal = (props) => {
                       onChange={(value) => handleInputChange('type', value)}
                       disabled={isIonetLocked}
                     />
+
+                    {inputs.type === 999 && (
+                      <Form.TextArea
+                        field='protocol_json'
+                        label={t('协议 JSON')}
+                        placeholder='{"profile_id":"sand-xinglang-v1","sand":{"account_id":"drawstar-prod","ark_enabled":false}}'
+                        autosize={{ minRows: 4, maxRows: 18 }}
+                        onChange={(value) => handleInputChange('protocol_json', value)}
+                      />
+                    )}
 
                     {inputs.type === 57 && (
                       <Banner

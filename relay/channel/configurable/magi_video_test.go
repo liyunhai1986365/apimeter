@@ -91,7 +91,7 @@ func TestModelSellImageFrames(t *testing.T) {
 	frames := []string{"https://img.test/start", "https://img.test/end"}
 	req := relaycommon.TaskSubmitReq{Images: frames}
 	opts := magiOptions{}
-	require.NoError(t, opts.normalize(&req, true))
+	require.NoError(t, opts.normalize(&req, true, false))
 	require.Equal(t, "image-to-video", req.Mode)
 	require.Equal(t, frames[0], opts.ImageURL)
 	require.Equal(t, frames[1], opts.EndImageURL)

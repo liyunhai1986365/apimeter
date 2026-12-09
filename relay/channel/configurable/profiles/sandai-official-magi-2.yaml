@@ -4,6 +4,22 @@ name: Sand AI · MAGI-2
 media_type: video
 accepted_modes: [openai.video.generations]
 upstream_modes: [sandai.generations, sandai.ark.generations]
+sand:
+  batch_contract: sand_v2
+  native_receipt: positive_int64
+  ark_default: true
+  watermark: true
+  operations:
+    native_create: /v2/generations
+    native_query: /v2/generations/{id}
+    ark_create: /compatible/ark/api/v3/contents/generations/tasks
+    ark_query: /compatible/ark/api/v3/contents/generations/tasks/{id}
+    asset_upload: /v1/assets
+    asset_query: /v1/assets/{id}
+    asset_delete: /v1/assets/{id}
+    batch_create: /v2/batches
+    batch_query: /v2/batches/{id}
+    batch_result: /v2/batches/{id}/result
 video:
   native:
     submit:

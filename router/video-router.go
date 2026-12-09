@@ -18,6 +18,7 @@ type configurableAssetEndpoint struct {
 }
 
 func SetVideoRouter(router *gin.Engine) {
+	registerSandBatchRoutes(router)
 	router.POST("/", middleware.RouteTag("relay"), controller.ArkAssetResponse, middleware.ConfigurableResource("", ""), middleware.TokenAuth(), controller.RelayArkAssetAction)
 	if !routeRegistered(router, "POST", configurable.YouniyoujuAssetPath) {
 		router.POST(configurable.YouniyoujuAssetPath, middleware.RouteTag("relay"), middleware.ConfigurableResource("", ""), middleware.TokenAuth(), controller.RelayArkAssetAction)

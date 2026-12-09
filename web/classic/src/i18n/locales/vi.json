@@ -1,5 +1,7 @@
 {
   "translation": {
+    "协议 JSON": "JSON giao thức",
+    "协议 JSON 必须包含 profile_id": "JSON giao thức phải chứa profile_id",
     "套餐实退额度": "Hạn mức hoàn lại cho gói",
     "令牌实退额度": "Hạn mức hoàn lại cho khóa",
     "预扣周期开始时间": "Bắt đầu kỳ tạm giữ",

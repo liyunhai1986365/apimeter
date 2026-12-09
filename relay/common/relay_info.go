@@ -1001,6 +1001,8 @@ func (info *RelayInfo) HasSendResponse() bool {
 
 type TaskRelayInfo struct {
 	// DurableSubmission identifies paid submissions handled by the asynchronous task controller.
+	SandQueryPath      string
+	SandArk            bool
 	DurableSubmission  bool
 	Action             string
 	OriginTaskID       string

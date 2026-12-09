@@ -1,5 +1,7 @@
 {
   "translation": {
+    "协议 JSON": "Protocol JSON",
+    "协议 JSON 必须包含 profile_id": "Protocol JSON must contain profile_id",
     "套餐实退额度": "Subscription quota restored",
     "令牌实退额度": "Key quota restored",
     "预扣周期开始时间": "Reservation period start",

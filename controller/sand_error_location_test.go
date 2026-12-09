@@ -14,7 +14,7 @@ import (
 func TestSandCreateErrorLocation(t *testing.T) {
 	const generic = "/v1/videos"
 	const genericInput = `{"model":"magi-2","seconds":"5","prompt":"scene"}`
-	const arkInput = `{"model":"magi-2","duration":5,"content":[{"type":"text","text":"scene"}]}`
+	const arkInput = `{"model":"magi-2","duration":5,"ratio":"16:9","content":[{"type":"text","text":"scene"}]}`
 	const receipt = "987654321098765432"
 	for _, tc := range []struct {
 		name, entry, input string

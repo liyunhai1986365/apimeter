@@ -25,7 +25,31 @@ import (
 )
 
 func isSandSubmitPath(path string) bool {
-	return path == relaycommon.SandGenerationsPath || path == relaycommon.SandArkTasksPath
+	return path == relaycommon.SandGenerationsPath || sandArkEntry(path)
+}
+
+func sandArkEntry(path string) bool {
+	return path == relaycommon.SandArkTasksPath || path == "/api/v3/contents/generations/tasks"
+}
+
+// ValidateSandQueryID compares the exact string receipt before reading any result.
+func ValidateSandQueryID(body []byte, id string) error {
+	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
+		return fmt.Errorf("invalid Sand generation response")
+	}
+	count := 0
+	matched := false
+	gjson.ParseBytes(body).ForEach(func(k, v gjson.Result) bool {
+		if k.Str == "id" {
+			count++
+			matched = v.Type == gjson.String && v.Str == id
+		}
+		return true
+	})
+	if id == "" || count != 1 || !matched {
+		return fmt.Errorf("Sand generation query ID does not match the receipt")
+	}
+	return nil
 }
 
 func SandErrorGenerationID(body []byte) string {
@@ -46,7 +70,7 @@ func validSandGenerationID(id string) bool {
 
 // A v2 202 also identifies the generation in Location. Only extract an ID
 // from the original collection; polling still uses the configured upstream.
-func sandLocationGenerationID(resp *http.Response) string {
+func sandLocationGenerationID(resp *http.Response, readTemplate string) string {
 	locations := resp.Header.Values("Location")
 	if len(locations) != 1 {
 		return ""
@@ -58,9 +82,6 @@ func sandLocationGenerationID(resp *http.Response) string {
 	collection := relaycommon.SandGenerationsPath
 	if resp.Request != nil && resp.Request.URL != nil {
 		submit := resp.Request.URL
-		if !strings.HasSuffix(submit.EscapedPath(), collection) {
-			return ""
-		}
 		collection = submit.EscapedPath()
 		if location.IsAbs() && (!strings.EqualFold(location.Scheme, submit.Scheme) || !strings.EqualFold(location.Host, submit.Host)) {
 			return ""
@@ -71,18 +92,23 @@ func sandLocationGenerationID(resp *http.Response) string {
 	if !location.IsAbs() && location.Host != "" {
 		return ""
 	}
-	id, found := strings.CutPrefix(location.EscapedPath(), collection+"/")
-	if !found || !validSandGenerationID(id) {
-		return ""
+	path := location.EscapedPath()
+	if id, found := strings.CutPrefix(path, collection+"/"); found && validSandGenerationID(id) {
+		return id
 	}
-	return id
+	prefix, suffix, found := strings.Cut(readTemplate, "{id}")
+	if found && strings.HasPrefix(path, prefix) {
+		if id, ok := strings.CutSuffix(strings.TrimPrefix(path, prefix), suffix); ok && validSandGenerationID(id) {
+			return id
+		}
+	}
+	return ""
 }
 
-func sandAcceptedReceipt(resp *http.Response, body []byte, readErr error, submitPath string) ([]byte, error) {
-	v2 := submitPath == relaycommon.SandGenerationsPath
+func sandAcceptedReceipt(resp *http.Response, body []byte, readErr error, numericReceipt bool, readTemplate string) ([]byte, error) {
 	var locationID string
-	if v2 && resp.StatusCode == http.StatusAccepted {
-		locationID = sandLocationGenerationID(resp)
+	if numericReceipt && resp.StatusCode == http.StatusAccepted {
+		locationID = sandLocationGenerationID(resp, readTemplate)
 	}
 	// A short HTTP read can still deliver the entire v2 or Ark JSON receipt.
 	if gjson.ValidBytes(body) {
@@ -95,7 +121,7 @@ func sandAcceptedReceipt(resp *http.Response, body []byte, readErr error, submit
 		root.ForEach(func(key, value gjson.Result) bool {
 			if key.Str == "id" {
 				switch {
-				case value.Type != gjson.String || strings.TrimSpace(value.Str) == "" || (v2 && !validSandGenerationID(value.Str)):
+				case value.Type != gjson.String || strings.TrimSpace(value.Str) == "" || (numericReceipt && !validSandGenerationID(value.Str)):
 					receiptErr = fmt.Errorf("invalid Sand AI generation ID")
 				case bodyID != "" && bodyID != value.Str, locationID != "" && locationID != value.Str:
 					receiptErr = fmt.Errorf("Sand AI returned conflicting generation IDs")
@@ -141,7 +167,10 @@ func sandReceiptPrefixMatches(body []byte, id string) bool {
 // Sand AI can rotate or withdraw a completed generation's signed download URL.
 func FetchSandVideoURL(ctx context.Context, ch *model.Channel, task *model.Task) (string, error) {
 	settings := ch.GetSetting()
-	if ch.Type != constant.ChannelTypeConfigurable || settings.Protocol == nil || relaycommon.CanonicalTaskProfile(settings.Protocol.ProfileID) != relaycommon.OfficialMagiProfileID {
+	if id := task.PrivateData.MagiProfileID; relaycommon.IsSandVideoProfile(id) {
+		settings.Protocol = &dto.ChannelProtocolSettings{ProfileID: id}
+	}
+	if ch.Type != constant.ChannelTypeConfigurable || settings.Protocol == nil || !relaycommon.IsSandVideoProfile(settings.Protocol.ProfileID) {
 		return "", fmt.Errorf("original Sand AI channel unavailable")
 	}
 	if task.PrivateData.Key == "" {
@@ -151,11 +180,14 @@ func FetchSandVideoURL(ctx context.Context, ch *model.Channel, task *model.Task)
 	a := &TaskAdaptor{}
 	a.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: ch.Type, ChannelSetting: settings, ChannelBaseUrl: baseURL}})
 	id := task.GetUpstreamTaskID()
-	resp, err := a.fetchTask(ctx, baseURL, task.PrivateData.Key, map[string]any{"task_id": id, "sand_ark": task.PrivateData.SandArk}, settings.Proxy)
+	resp, err := a.fetchTask(ctx, baseURL, task.PrivateData.Key, map[string]any{"task_id": id, "sand_ark": task.PrivateData.SandArk, "sand_query_path": task.PrivateData.SandQueryPath, "sand_account": task.PrivateData.SandAccount}, settings.Proxy)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return "", &service.SandReadRateLimitError{RetryAfter: resp.Header.Get("Retry-After")}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("Sand AI generation query returned %d", resp.StatusCode)
 	}
@@ -178,7 +210,11 @@ func FetchSandVideoURL(ctx context.Context, ch *model.Channel, task *model.Task)
 	if link.Type != gjson.String || !(strings.HasPrefix(link.Str, "https://") || strings.HasPrefix(link.Str, "http://")) {
 		return "", fmt.Errorf("Sand AI video URL unavailable")
 	}
-	if expires := gjson.GetBytes(body, "output.urlExpiresAt"); expires.Type == gjson.String {
+	expiryField := "output.urlExpiresAt"
+	if task.PrivateData.SandArk {
+		expiryField = "content.urlExpiresAt"
+	}
+	if expires := gjson.GetBytes(body, expiryField); expires.Type == gjson.String {
 		deadline, err := time.Parse(time.RFC3339, expires.Str)
 		if err != nil || !deadline.After(time.Now()) {
 			return "", fmt.Errorf("Sand AI video URL expired or invalid")
@@ -205,7 +241,17 @@ func (a *TaskAdaptor) validateSandGeneration(c *gin.Context, info *relaycommon.R
 	var req relaycommon.TaskSubmitReq
 	path := c.Request.URL.Path
 	if isSandSubmitPath(path) {
-		req, err = sandNativeTaskRequest(raw, path == relaycommon.SandArkTasksPath)
+		a.sandArk = sandArkEntry(path)
+		if a.sandArk {
+			// The Python Ark client serializes its optional arguments as null.
+			// Normalize only top-level omissions before validation and forwarding.
+			raw, err = normalizeSandArkInput(raw)
+			if err != nil {
+				return invalid(err)
+			}
+			c.Set("sand_ark_input", raw)
+		}
+		req, err = sandNativeTaskRequest(raw, a.sandArk, a.profile.Sand)
 		if err != nil {
 			return invalid(err)
 		}
@@ -218,14 +264,33 @@ func (a *TaskAdaptor) validateSandGeneration(c *gin.Context, info *relaycommon.R
 		if err != nil {
 			return invalid(err)
 		}
-		path = relaycommon.SandGenerationsPath
+		a.sandArk = false
 		// Native parts require text and cannot designate start or end frames.
 		if req.Mode == "image-to-video" || strings.TrimSpace(req.Prompt) == "" {
-			path = relaycommon.SandArkTasksPath
+			a.sandArk = true
 		}
 	}
-	a.selectedSubmitPath = path
-	c.Set("sand_ark", path == relaycommon.SandArkTasksPath)
+	operation := "native"
+	if a.sandArk {
+		enabled := a.profile.Sand.ArkDefault
+		if cfg := a.protocol.Sand; cfg != nil && cfg.ArkEnabled != nil {
+			enabled = *cfg.ArkEnabled
+		}
+		if !enabled {
+			return invalid(fmt.Errorf("the selected channel supports Sand native only; frames and requests without a prompt require Ark"))
+		}
+		operation = "ark"
+	}
+	a.selectedSubmitPath, err = SandOperationPath(a.protocol, operation+"_create")
+	if err != nil {
+		return invalid(err)
+	}
+	queryPath, err := SandOperationPath(a.protocol, operation+"_query")
+	if err != nil {
+		return invalid(err)
+	}
+	c.Set("sand_query_path", queryPath)
+	c.Set("sand_ark", a.sandArk)
 	info.Action = constant.TaskActionGenerate
 	if info.OriginModelName == "" {
 		info.OriginModelName, info.RequestModelName = req.Model, req.Model
@@ -243,64 +308,7 @@ func (a *TaskAdaptor) validateSandGeneration(c *gin.Context, info *relaycommon.R
 	return nil
 }
 
-func sandNativeTaskRequest(body []byte, ark bool) (relaycommon.TaskSubmitReq, error) {
-	req := relaycommon.TaskSubmitReq{Model: gjson.GetBytes(body, "model").String()}
-	field := "parts"
-	if ark {
-		field = "content"
-	}
-	items := gjson.GetBytes(body, field)
-	if !items.IsArray() || len(items.Array()) == 0 || len(items.Array()) > 21 {
-		return req, fmt.Errorf("%s must contain 1 to 21 items", field)
-	}
-	var frame, reference bool
-	for _, item := range items.Array() {
-		if item.Get("type").String() == "text" {
-			req.Prompt = item.Get("text").String()
-			continue
-		}
-		switch item.Get("role").String() {
-		case "first_frame", "last_frame":
-			frame = true
-		default:
-			reference = true
-		}
-	}
-	if frame && reference {
-		return req, fmt.Errorf("frame inputs cannot be combined with general references")
-	}
-	if !ark && strings.TrimSpace(req.Prompt) == "" {
-		return req, fmt.Errorf("parts requires a nonblank text item")
-	}
-	d := gjson.GetBytes(body, "duration")
-	var duration int
-	var err error
-	switch {
-	case d.Type == gjson.Number:
-		duration, err = strconv.Atoi(d.Raw)
-	case ark && !d.Exists():
-		// Only options at the end of the text are interpreted by the Ark API.
-		raw := strings.Fields(req.Prompt)
-		for len(raw) >= 2 {
-			flag, value := raw[len(raw)-2], raw[len(raw)-1]
-			if flag != "--dur" && flag != "--rs" && flag != "--rt" {
-				break
-			}
-			if flag == "--dur" {
-				duration, err = strconv.Atoi(value)
-				break
-			}
-			raw = raw[:len(raw)-2]
-		}
-	}
-	if err != nil || duration < 1 || (ark && (duration < 4 || duration > 30)) {
-		return req, fmt.Errorf("invalid Sand AI generation duration")
-	}
-	req.Duration = &duration
-	return req, nil
-}
-
-func buildSandGenerationBody(c *gin.Context, info *relaycommon.RelayInfo, path string) (io.Reader, error) {
+func (a *TaskAdaptor) buildSandGenerationBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
 	req, err := relaycommon.GetTaskRequest(c)
 	if err != nil {
 		return nil, err
@@ -318,11 +326,26 @@ func buildSandGenerationBody(c *gin.Context, info *relaycommon.RelayInfo, path s
 		if err != nil {
 			return nil, err
 		}
+		if a.sandArk {
+			if raw, ok := c.Get("sand_ark_input"); ok {
+				body = raw.([]byte)
+			}
+		}
 		body, err = sjson.SetBytes(body, "model", model)
 		if err == nil && !gjson.GetBytes(body, "duration").Exists() {
 			body, err = sjson.SetBytes(body, "duration", req.Duration)
 		}
-		return bytes.NewReader(body), err
+		ratio := "aspectRatio"
+		if a.sandArk {
+			ratio = "ratio"
+		}
+		if err == nil && a.profile.Sand.DefaultRatio != "" && !gjson.GetBytes(body, ratio).Exists() {
+			body, err = sjson.SetBytes(body, ratio, a.profile.Sand.DefaultRatio)
+		}
+		if err == nil && !a.profile.Sand.Watermark {
+			body, err = sjson.DeleteBytes(body, "watermark")
+		}
+		return sandRequestReader(body, info, err)
 	}
 	var opts magiOptions
 	if err := req.UnmarshalMetadata(&opts); err != nil {
@@ -331,7 +354,7 @@ func buildSandGenerationBody(c *gin.Context, info *relaycommon.RelayInfo, path s
 	if opts.AspectRatio == "" {
 		opts.AspectRatio = "16:9"
 	}
-	ark := path == relaycommon.SandArkTasksPath
+	ark := a.sandArk
 	body := map[string]any{"model": model, "duration": req.Duration}
 	items := make([]map[string]any, 0)
 	if req.Prompt != "" {
@@ -366,6 +389,9 @@ func buildSandGenerationBody(c *gin.Context, info *relaycommon.RelayInfo, path s
 	} else {
 		body["parts"], body["aspectRatio"] = items, opts.AspectRatio
 	}
+	if a.profile.Sand.Watermark && opts.Watermark != nil {
+		body["watermark"] = *opts.Watermark
+	}
 	if opts.GenerateAudio != nil {
 		body[audio] = *opts.GenerateAudio
 	}
@@ -379,5 +405,75 @@ func buildSandGenerationBody(c *gin.Context, info *relaycommon.RelayInfo, path s
 		body["resolution"] = opts.Resolution
 	}
 	data, err := common.Marshal(body)
-	return bytes.NewReader(data), err
+	return sandRequestReader(data, info, err)
+}
+func sandRequestReader(body []byte, info *relaycommon.RelayInfo, err error) (io.Reader, error) {
+	if err != nil {
+		return nil, err
+	}
+	var aliases map[string]string
+	if info.TaskRelayInfo != nil {
+		aliases = info.AssetAliases
+	}
+	body, err = RewriteSandAssetReferences(body, aliases)
+	return bytes.NewReader(body), err
+}
+
+// Tasks keep polling their original operation. Clients querying through the
+// other protocol still receive its status names, timestamp and media envelope.
+func sandPublicQueryBody(task *model.Task, body []byte, sourceArk, publicArk bool) ([]byte, error) {
+	if sourceArk == publicArk {
+		return sjson.SetBytes(body, "id", task.TaskID)
+	}
+	root := gjson.ParseBytes(body)
+	status := root.Get("status").Str
+	result := map[string]any{"id": task.TaskID, "status": status}
+	if v := root.Get("error"); v.Exists() {
+		result["error"] = v.Value()
+	}
+	if v := root.Get("usage"); v.Exists() {
+		result["usage"] = v.Value()
+	}
+	if publicArk {
+		if status == "processing" {
+			result["status"] = "running"
+		}
+		if status == "canceled" {
+			result["status"] = "cancelled"
+		}
+		result["model"] = task.Properties.OriginModelName
+		if created, err := time.Parse(time.RFC3339, root.Get("createdAt").Str); err == nil {
+			result["created_at"] = created.Unix()
+		} else {
+			result["created_at"] = task.CreatedAt
+		}
+		result["updated_at"] = task.UpdatedAt
+		if output := root.Get("output"); output.IsObject() {
+			content := map[string]any{"video_url": output.Get("videoUrl").Value()}
+			if exp := output.Get("urlExpiresAt"); exp.Exists() {
+				content["urlExpiresAt"] = exp.Value()
+			}
+			result["content"] = content
+		}
+	} else {
+		if status == "running" {
+			result["status"] = "processing"
+		}
+		if status == "cancelled" {
+			result["status"] = "canceled"
+		}
+		if status == "expired" {
+			result["status"] = "failed"
+		}
+		created := task.CreatedAt
+		if value := root.Get("created_at"); value.Type == gjson.Number {
+			created = value.Int()
+		}
+		result["createdAt"] = time.Unix(created, 0).UTC().Format(time.RFC3339)
+		result["output"] = nil
+		if content := root.Get("content"); content.IsObject() {
+			result["output"] = map[string]any{"videoUrl": content.Get("video_url").Value(), "urlExpiresAt": content.Get("urlExpiresAt").Value()}
+		}
+	}
+	return common.Marshal(result)
 }

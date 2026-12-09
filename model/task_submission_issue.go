@@ -45,28 +45,37 @@ type TaskSubmissionCharge struct {
 
 // TaskSubmissionIssue stores accounting work or a receipt requiring reconciliation.
 // Only explicit charge and refund intents are replayed.
+type SandDispatch struct {
+	Profile   string `json:"profile"`
+	Account   string `json:"account"`
+	BaseURL   string `json:"base_url"`
+	QueryPath string `json:"query_path"`
+	Ark       bool   `json:"ark,omitempty"`
+}
+
 type TaskSubmissionIssue struct {
-	ID                int64  `json:"-"`
-	CreatedAt         int64  `json:"created_at"`
-	UpdatedAt         int64  `json:"-"`
-	RequestID         string `json:"-"`
-	Status            string `json:"-"`
-	NextRetryAt       int64  `json:"-"`
-	ChannelID         int    `json:"channel_id,omitempty"`
-	UserID            int    `json:"user_id,omitempty"`
-	TokenID           int    `json:"token_id,omitempty"`
-	ModelName         string `json:"model_name,omitempty"`
-	PublicTaskID      string `json:"public_task_id,omitempty"`
-	UpstreamTaskID    string `json:"upstream_task_id,omitempty"`
-	UpstreamRequestID string `json:"upstream_request_id,omitempty"`
-	FundingSource     string `json:"funding_source,omitempty"`
-	SubscriptionID    int    `json:"subscription_id,omitempty"`
-	ReservedQuota     int    `json:"reserved_quota,omitempty"`
-	TokenQuota        int    `json:"token_quota,omitempty"`
-	ExtraReserved     int    `json:"extra_reserved,omitempty"`
-	CacheOwner        string `json:"cache_owner,omitempty"`
-	ReservationOwners string `json:"reservation_owners,omitempty"`
-	ChargeData        string `json:"charge_data,omitempty"`
+	SandDispatch      *SandDispatch `json:"sand_dispatch,omitempty"`
+	ID                int64         `json:"-"`
+	CreatedAt         int64         `json:"created_at"`
+	UpdatedAt         int64         `json:"-"`
+	RequestID         string        `json:"-"`
+	Status            string        `json:"-"`
+	NextRetryAt       int64         `json:"-"`
+	ChannelID         int           `json:"channel_id,omitempty"`
+	UserID            int           `json:"user_id,omitempty"`
+	TokenID           int           `json:"token_id,omitempty"`
+	ModelName         string        `json:"model_name,omitempty"`
+	PublicTaskID      string        `json:"public_task_id,omitempty"`
+	UpstreamTaskID    string        `json:"upstream_task_id,omitempty"`
+	UpstreamRequestID string        `json:"upstream_request_id,omitempty"`
+	FundingSource     string        `json:"funding_source,omitempty"`
+	SubscriptionID    int           `json:"subscription_id,omitempty"`
+	ReservedQuota     int           `json:"reserved_quota,omitempty"`
+	TokenQuota        int           `json:"token_quota,omitempty"`
+	ExtraReserved     int           `json:"extra_reserved,omitempty"`
+	CacheOwner        string        `json:"cache_owner,omitempty"`
+	ReservationOwners string        `json:"reservation_owners,omitempty"`
+	ChargeData        string        `json:"charge_data,omitempty"`
 	overflow          int
 }
 
@@ -607,4 +616,18 @@ func cancelUnfundedTask(tx *gorm.DB, issue *TaskSubmissionIssue, charge *TaskSub
 			PublicTaskID: task.TaskID, UserID: issue.UserID, ChannelID: issue.ChannelID, ChargeData: string(work)})
 	}
 	return nil
+}
+
+// DiscardFreeSandDispatch is only used after definite rejection or a duplicate.
+func DiscardFreeSandDispatch(requestID string) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var issue TaskSubmissionIssue
+		if err := lockTaskSubmission(tx, requestID, &issue); err != nil {
+			return err
+		}
+		if issue.SandDispatch == nil || issue.Status != TaskSubmissionUnconfirmed || issue.ReservedQuota != 0 {
+			return errors.New("unexpected Sand dispatch state")
+		}
+		return deleteTaskSubmissionTx(tx, &issue)
+	})
 }

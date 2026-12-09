@@ -16,6 +16,7 @@ import (
 var profileFS embed.FS
 
 type Profile struct {
+	Sand          *SandContract        `yaml:"sand,omitempty"`
 	ID            string               `yaml:"id"`
 	Name          string               `yaml:"name"`
 	Family        string               `yaml:"family"`

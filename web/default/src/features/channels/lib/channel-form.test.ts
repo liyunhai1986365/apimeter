@@ -15,6 +15,34 @@ import {
 } from './channel-form'
 
 describe('channel form payload transforms', () => {
+  test('keeps the Sand account, native-only mode and custom read paths across edits', () => {
+    const values = {
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      type: 999,
+      name: 'Sand video',
+      key: 'test-key',
+      models: 'magi-2',
+      protocol_profile_id: 'sand-xinglang-v1',
+      sand_account_id: ' org-A ',
+      sand_ark_enabled: false,
+      sand_paths: { native_query: '/jobs/{id}', native_create: '' },
+    }
+    const created = transformFormDataToCreatePayload(values).channel
+    const expected = {
+      account_id: 'org-A',
+      ark_enabled: false,
+      paths: { native_query: '/jobs/{id}' },
+    }
+    assert.deepEqual(JSON.parse(created.setting || '{}').protocol.sand, expected)
+    const defaults = transformChannelToFormDefaults({
+      ...created,
+      id: 42,
+      channel_info: { is_multi_key: false },
+    } as Channel)
+    const edited = transformFormDataToUpdatePayload(defaults, 42)
+    assert.deepEqual(JSON.parse(edited.setting || '{}').protocol.sand, expected)
+  })
+
   test('preserves channel cost ratio when creating and updating channels', () => {
     const formData = {
       ...CHANNEL_FORM_DEFAULT_VALUES,

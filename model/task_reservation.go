@@ -518,7 +518,7 @@ func reserveSubmission(issue *TaskSubmissionIssue, previous int, tokenKey string
 
 // Dispatch and rejection transitions are conditional, including the lease race
 // with a worker reclaiming an unused reservation.
-func SetTaskDispatch(requestID string, channelID int, modelName string, dispatched bool) error {
+func SetTaskDispatch(requestID string, channelID int, modelName string, dispatched bool, sand ...*SandDispatch) error {
 	from, to := TaskReserved, TaskSubmissionUnconfirmed
 	if !dispatched {
 		from, to = to, from
@@ -530,6 +530,10 @@ func SetTaskDispatch(requestID string, channelID int, modelName string, dispatch
 		}
 		if issue.Status != from {
 			return fmt.Errorf("task reservation no longer in %s", from)
+		}
+		issue.SandDispatch = nil
+		if dispatched && len(sand) > 0 {
+			issue.SandDispatch = sand[0]
 		}
 		issue.Status, issue.ChannelID, issue.ModelName = to, channelID, modelName
 		issue.UpdatedAt = common.GetTimestamp()

@@ -138,7 +138,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, taskID stri
 
 // DeferTaskCost distinguishes estimated task charges from final per-call prices.
 func DeferTaskCost(info *relaycommon.RelayInfo) bool {
-	return info.TieredBillingSnapshot != nil || (!info.PriceData.UsePrice && !common.StringsContains(constant.TaskPricePatches, info.OriginModelName))
+	return info.TaskRelayInfo != nil && info.Action == model.SandBatchPlatform || info.TieredBillingSnapshot != nil || (!info.PriceData.UsePrice && !common.StringsContains(constant.TaskPricePatches, info.OriginModelName))
 }
 
 func taskCostDeferred(task *model.Task) bool {

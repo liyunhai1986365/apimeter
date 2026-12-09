@@ -4,6 +4,7 @@ const (
 	HiggsfieldMagiProfileID = "sandai-higgsfield-magi-2"
 	ModelSellMagiProfileID  = "sandai-modelsell-magi-2"
 	OfficialMagiProfileID   = "sandai-official-magi-2"
+	XinglangMagiProfileID   = "sand-xinglang-v1"
 	SandReceiptProfileID    = "sandai-official-magi-2-receipts"
 	SandGenerationsPath     = "/v2/generations"
 	SandArkTasksPath        = "/compatible/ark/api/v3/contents/generations/tasks"
@@ -12,7 +13,7 @@ const (
 )
 
 func IsMagiVideoProfile(id string) bool {
-	return id == HiggsfieldMagiProfileID || id == ModelSellMagiProfileID || CanonicalTaskProfile(id) == OfficialMagiProfileID
+	return id == HiggsfieldMagiProfileID || id == ModelSellMagiProfileID || IsSandVideoProfile(id)
 }
 
 // CanonicalTaskProfile maps the receipt-aware rollout setting to the provider
@@ -22,4 +23,8 @@ func CanonicalTaskProfile(id string) string {
 		return OfficialMagiProfileID
 	}
 	return id
+}
+
+func IsSandVideoProfile(id string) bool {
+	return CanonicalTaskProfile(id) == OfficialMagiProfileID || id == XinglangMagiProfileID
 }

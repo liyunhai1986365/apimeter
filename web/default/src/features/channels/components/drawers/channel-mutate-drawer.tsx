@@ -169,6 +169,7 @@ import {
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
 import { ModelMappingEditor } from '../model-mapping-editor'
+import { SandFields } from './sand-fields'
 import { AssetLibraryFields } from './asset-library-fields'
 
 type ChannelMutateDrawerProps = {
@@ -3637,6 +3638,7 @@ export function ChannelMutateDrawer({
                         )}
                       />
 
+                      {currentType === 999 && <SandFields form={form} channelId={channelId} />}
                       {currentType === 999 && (
                         <AssetLibraryFields form={form} />
                       )}

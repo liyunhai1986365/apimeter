@@ -140,6 +140,7 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
+	SandBatch          *SandBatchRead                      `json:"sand_batch,omitempty"`
 	SubmissionPending  bool                                `json:"submission_pending,omitempty"`
 	KlingCreatedMillis int64                               `json:"kling_created_ms,omitempty"`
 	KlingExternalID    string                              `json:"kling_external_id,omitempty"`
@@ -148,6 +149,8 @@ type TaskPrivateData struct {
 	TokenStackBaseURL  string                              `json:"tokenstack_base_url,omitempty"`
 	MagiProfileID      string                              `json:"magi_profile_id,omitempty"`
 	SandBaseURL        string                              `json:"sand_base_url,omitempty"`
+	SandAccount        string                              `json:"sand_account,omitempty"`
+	SandQueryPath      string                              `json:"sand_query_path,omitempty"`
 	SandArk            bool                                `json:"sand_ark,omitempty"`
 	SeedanceDraft      bool                                `json:"seedance_draft,omitempty"`
 	YHServiceTier      string                              `json:"yh_service_tier,omitempty"`
@@ -259,7 +262,7 @@ func (t *Task) GetUpstreamTaskID() string {
 }
 
 func (t *Task) VideoBaseURL(fallback string) string {
-	if t.PrivateData.MagiProfileID == commonRelay.OfficialMagiProfileID && t.PrivateData.SandBaseURL != "" {
+	if commonRelay.IsSandVideoProfile(t.PrivateData.MagiProfileID) && t.PrivateData.SandBaseURL != "" {
 		return t.PrivateData.SandBaseURL
 	}
 	if t.PrivateData.SubmissionBaseURL != "" {
@@ -276,7 +279,7 @@ func (t *Task) ReloadByID() (*Task, bool, error) {
 }
 
 func (t *Task) AllowsVideoToken(tokenID int) bool {
-	if t.PrivateData.MagiProfileID != commonRelay.OfficialMagiProfileID {
+	if !commonRelay.IsSandVideoProfile(t.PrivateData.MagiProfileID) {
 		return true
 	}
 	owner := t.TokenId
@@ -367,7 +370,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 	}
 	if bc := p.BillingContext; bc != nil && bc.BillingRequestInput != nil {
 		billing := *bc
-		if billing.TieredBillingSnapshot == nil && p.MagiProfileID == commonRelay.OfficialMagiProfileID {
+		if billing.TieredBillingSnapshot == nil && commonRelay.IsSandVideoProfile(p.MagiProfileID) {
 			billing.BillingRequestInput = nil
 		} else {
 			expr := ""
@@ -497,7 +500,8 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 		if relayInfo.ChannelType == constant.ChannelTypeConfigurable && relayInfo.ChannelSetting.Protocol != nil &&
 			commonRelay.IsMagiVideoProfile(relayInfo.ChannelSetting.Protocol.ProfileID) {
 			privateData.MagiProfileID = commonRelay.CanonicalTaskProfile(relayInfo.ChannelSetting.Protocol.ProfileID)
-			if privateData.MagiProfileID == commonRelay.OfficialMagiProfileID {
+			if commonRelay.IsSandVideoProfile(privateData.MagiProfileID) {
+				privateData.SandAccount = SandChannelAccount(relayInfo.ChannelSetting.Protocol, privateData.Key)
 				privateData.SandBaseURL = sandReceiptBaseURL(relayInfo.ChannelBaseUrl)
 			}
 		}
@@ -680,9 +684,27 @@ func completeSubmissionTaskTx(tx *gorm.DB, charge *TaskSubmissionCharge) error {
 	return nil
 }
 
+// Columns and paths are internal constants, never client input.
+func taskJSONText(db *gorm.DB, column string, path ...string) string {
+	key := strings.Join(path, ".")
+	switch db.Dialector.Name() {
+	case "mysql":
+		return fmt.Sprintf("NULLIF(JSON_UNQUOTE(JSON_EXTRACT(%s,'$.%s')), 'null')", column, key)
+	case "postgres":
+		return fmt.Sprintf("(%s::json #>> '{%s}')", column, strings.Join(path, ","))
+	default:
+		return fmt.Sprintf("CASE WHEN json_valid(%s) THEN json_extract(%s,'$.%s') END", column, column, key)
+	}
+}
+
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	query := DB.Where("status NOT IN ? AND submit_time < ?", []string{TaskStatusFailure, TaskStatusSuccess}, cutoffUnix)
+	query := DB.Where("status NOT IN ? AND submit_time < ? AND (platform IS NULL OR platform <> ?)", []string{TaskStatusFailure, TaskStatusSuccess}, cutoffUnix, SandBatchPlatform)
+	// A submitted Sand generation can outlive its original endpoint. Its saved
+	// query path identifies receipts that must await the provider's outcome,
+	// including after an explicit address migration. Filter before LIMIT so
+	// unreachable receipts cannot starve the existing timeout sweep.
+	query = query.Where("COALESCE(" + taskJSONText(DB, "private_data", "sand_query_path") + ", '') = ''")
 	for _, field := range []string{"submission_pending", "pending_video_settlement", "pending_image_settlement"} {
 		query = query.Where("NOT (" + pendingTaskField(DB, field) + ")")
 	}
@@ -807,8 +829,9 @@ func GetByTaskIDOrUpstreamID(userID int, taskID string) (*Task, bool, error) {
 		return nil, false, err
 	}
 	var tasks []Task
+	profile := strings.ReplaceAll(expression, "upstream_task_id", "magi_profile_id")
 	err = DB.Where("user_id = ?", userID).
-		Where("task_id = ? OR ("+expression+") = ? OR ("+officialExpression+") = ?", taskID, taskID, taskID).Limit(2).Find(&tasks).Error
+		Where("task_id = ? OR (COALESCE(("+profile+"), '') <> ? AND (("+expression+") = ? OR ("+officialExpression+") = ?))", taskID, commonRelay.XinglangMagiProfileID, taskID, taskID).Limit(2).Find(&tasks).Error
 	if err != nil {
 		return nil, false, err
 	}

@@ -16,10 +16,24 @@ import (
 
 // SetTaskDispatch transfers a paid reservation across the network boundary.
 func SetTaskDispatch(info *relaycommon.RelayInfo, dispatched bool) error {
-	if !info.IsDurableTaskSubmission() || info.Billing == nil || info.Billing.GetPreConsumedQuota() == 0 {
+	if !info.IsDurableTaskSubmission() {
 		return nil
 	}
-	return model.SetTaskDispatch(info.RequestId, info.ChannelId, info.OriginModelName, dispatched)
+	var snapshot *model.SandDispatch
+	if info.SandQueryPath != "" && info.ChannelMeta != nil && info.ChannelSetting.Protocol != nil {
+		snapshot = &model.SandDispatch{Profile: relaycommon.CanonicalTaskProfile(info.ChannelSetting.Protocol.ProfileID), Account: model.SandChannelAccount(info.ChannelSetting.Protocol, info.ApiKey), BaseURL: info.ChannelBaseUrl, QueryPath: info.SandQueryPath, Ark: info.SandArk}
+	}
+	if info.Billing == nil || info.Billing.GetPreConsumedQuota() == 0 {
+		if snapshot != nil && dispatched {
+			return (&model.TaskSubmissionIssue{RequestID: info.RequestId, UserID: info.UserId, TokenID: info.TokenId, ChannelID: info.ChannelId, ModelName: info.OriginModelName, PublicTaskID: info.PublicTaskID, FundingSource: info.BillingSource, Status: model.TaskSubmissionUnconfirmed, SandDispatch: snapshot}).Record()
+		}
+		if snapshot != nil {
+			return model.DiscardFreeSandDispatch(info.RequestId)
+		}
+
+		return nil
+	}
+	return model.SetTaskDispatch(info.RequestId, info.ChannelId, info.OriginModelName, dispatched, snapshot)
 }
 
 // StageInlineVideoResult freezes a terminal response received during creation.

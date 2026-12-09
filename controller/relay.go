@@ -1039,11 +1039,12 @@ func RelayTask(c *gin.Context) {
 	if result != nil {
 		upstreamAccepted = true
 		task := model.InitTask(result.Platform, relayInfo)
-		sand := task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID
+		sand := relaycommon.IsSandVideoProfile(task.PrivateData.MagiProfileID)
 
 		task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 		if sand {
 			task.PrivateData.SandArk = c.GetBool("sand_ark")
+			task.PrivateData.SandQueryPath = c.GetString("sand_query_path")
 		}
 		if task.PrivateData.TokenStack != nil {
 			task.PrivateData.SeedanceDraft = c.GetBool("tokenstack_video_draft")
@@ -1103,6 +1104,12 @@ func RelayTask(c *gin.Context) {
 					return
 				}
 			}
+			if relayInfo.Billing == nil && relayInfo.SandQueryPath != "" {
+				if err := service.SetTaskDispatch(relayInfo, false); err != nil {
+					respondTaskError(c, service.TaskErrorWrapperLocal(err, "task_billing_failed", http.StatusInternalServerError))
+					return
+				}
+			}
 			if ambiguousReceipt || existing.UserId != task.UserId || !existing.AllowsVideoToken(task.TokenId) {
 				taskErr = service.TaskErrorWrapperLocal(errors.New("generation receipt already assigned"), "generation_conflict", http.StatusConflict)
 				respondTaskError(c, taskErr)
@@ -1111,7 +1118,7 @@ func RelayTask(c *gin.Context) {
 			task = existing
 			if nativeResponse && taskErr == nil {
 				responseID := task.TaskID
-				if c.Request.URL.Path == relaycommon.SandGenerationsPath && strings.HasPrefix(responseID, "task_") {
+				if task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID && c.Request.URL.Path == relaycommon.SandGenerationsPath && strings.HasPrefix(responseID, "task_") {
 					responseID = task.GetUpstreamTaskID()
 				}
 				body := pending.([]byte)
@@ -1185,7 +1192,7 @@ func writeLocalVideoReceipt(c *gin.Context, task *model.Task) {
 			}
 		}
 		status := http.StatusOK
-		if c.Request.URL.Path == relaycommon.SandGenerationsPath {
+		if task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID && c.Request.URL.Path == relaycommon.SandGenerationsPath {
 			status = http.StatusAccepted
 			c.Header("Location", relaycommon.SandGenerationsPath+"/"+id)
 		}

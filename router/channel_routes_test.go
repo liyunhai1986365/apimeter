@@ -23,20 +23,23 @@ import (
 func openChannelRouteAuthTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
+	db, err := gorm.Open(sqlite.Open("file:"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	return setupChannelRouteTestDB(t, db)
+}
+
+func setupChannelRouteTestDB(t *testing.T, db *gorm.DB) *gorm.DB {
+	t.Helper()
 	originDB := model.DB
 	originLogDB := model.LOG_DB
 	originUsingSQLite := common.UsingSQLite
 	originUsingMySQL := common.UsingMySQL
 	originUsingPostgreSQL := common.UsingPostgreSQL
 	originRedisEnabled := common.RedisEnabled
-	db, err := gorm.Open(sqlite.Open("file:"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Channel{}, &model.Ability{}, &model.AuthzRole{}, &model.CasbinRule{}, &model.Log{}))
 	model.DB = db
 	model.LOG_DB = db
-	common.UsingSQLite = true
-	common.UsingMySQL = false
-	common.UsingPostgreSQL = false
+	common.SetMainDatabaseType(db.Dialector.Name())
 	common.RedisEnabled = false
 	model.InitColForTest()
 	require.NoError(t, authz.Init(db))

@@ -30,7 +30,7 @@ import (
 )
 
 const sandTestSetting = `{"protocol":{"profile_id":"sandai-official-magi-2"}}`
-const sandTestRequest = `{"model":"magi-2","parts":[{"type":"text","text":"scene"}],"duration":5}`
+const sandTestRequest = `{"model":"magi-2","parts":[{"type":"text","text":"scene"}],"duration":5,"aspectRatio":"16:9"}`
 
 func sandTestRouter(t *testing.T, baseURL string) *gin.Engine {
 	t.Helper()
@@ -177,7 +177,7 @@ func TestSandCreateErrorDoesNotResubmit(t *testing.T) {
 		name, entry, payload, details, outcome string
 	}{
 		{"native_success", relaycommon.SandGenerationsPath, sandTestRequest, `{"generation_id":"` + id + `"}`, "succeeded"},
-		{"ark_failure", relaycommon.SandArkTasksPath, `{"model":"magi-2","duration":5,"content":[{"type":"text","text":"scene"}]}`, `{"generation_id":"` + id + `"}`, "failed"},
+		{"ark_failure", relaycommon.SandArkTasksPath, `{"model":"magi-2","duration":5,"ratio":"16:9","content":[{"type":"text","text":"scene"}]}`, `{"generation_id":"` + id + `"}`, "failed"},
 		{"generic_success", "/v1/videos", `{"model":"magi-2","seconds":"5","prompt":"scene"}`, `{"generation_id":"` + id + `"}`, "succeeded"},
 		{"no_id", relaycommon.SandGenerationsPath, sandTestRequest, `{}`, ""},
 		{"invalid_id", relaycommon.SandGenerationsPath, sandTestRequest, `{"generation_id":"invalid"}`, ""},
@@ -592,7 +592,7 @@ func TestSandFixedPriceInlineImage(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, png.Encode(&buf, img))
 	media := "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
-	payload := fmt.Sprintf(`{"model":"magi-2","duration":5,"content":[{"type":"image_url","role":"first_frame","image_url":{"url":%q}}]}`, media)
+	payload := fmt.Sprintf(`{"model":"magi-2","duration":5,"ratio":"16:9","content":[{"type":"image_url","role":"first_frame","image_url":{"url":%q}}]}`, media)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)

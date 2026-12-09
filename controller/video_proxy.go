@@ -137,9 +137,15 @@ func VideoProxy(c *gin.Context) {
 	}
 
 	switch {
-	case task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID:
+	case relaycommon.IsSandVideoProfile(task.PrivateData.MagiProfileID):
 		videoURL, err = configurable.FetchSandVideoURL(ctx, channel, task)
 		if err != nil {
+			var limited *service.SandReadRateLimitError
+			if errors.As(err, &limited) {
+				c.Header("Retry-After", limited.RetryAfter)
+				videoProxyError(c, http.StatusTooManyRequests, "rate_limit_exceeded", limited.Error())
+				return
+			}
 			videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to resolve Sand AI video URL")
 			return
 		}

@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Migrate a historical read address": "Di chuyển địa chỉ đọc của tài nguyên cũ",
+    "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "Lưu địa chỉ và đường dẫn mới của kênh trước. Sau đó xác minh ID công khai của tài nguyên để chuyển địa chỉ đọc.",
+    "Resource type": "Loại tài nguyên",
+    "Media asset": "Tư liệu đa phương tiện",
+    "Offline batch": "Lô ngoại tuyến",
+    "Public resource ID": "ID tài nguyên công khai",
+    "Verify and migrate": "Xác minh và di chuyển",
+    "Historical read address updated": "Đã cập nhật địa chỉ đọc",
+    "Sand upstream account ID": "ID tài khoản Sand thượng nguồn",
+    "Enable Sand Ark operations": "Bật các thao tác Sand Ark",
     "Subscription quota restored": "Hạn mức hoàn lại cho gói",
     "Key quota restored": "Hạn mức hoàn lại cho khóa",
     "Reservation period start": "Bắt đầu kỳ tạm giữ",

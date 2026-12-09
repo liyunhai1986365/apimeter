@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Migrate a historical read address": "遷移歷史讀取位址",
+    "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "請先儲存新的渠道位址及路徑，再透過公開資源 ID 驗證並遷移該資源。",
+    "Resource type": "資源類型",
+    "Media asset": "媒體素材",
+    "Offline batch": "離線批次",
+    "Public resource ID": "公開資源 ID",
+    "Verify and migrate": "驗證並遷移",
+    "Historical read address updated": "歷史讀取位址已更新",
+    "Sand upstream account ID": "Sand 上游帳戶識別碼",
+    "Enable Sand Ark operations": "啟用 Sand Ark 介面",
     "Subscription quota restored": "套餐實退額度",
     "Key quota restored": "權杖實退額度",
     "Reservation period start": "預扣週期開始時間",

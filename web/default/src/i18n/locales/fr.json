@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Migrate a historical read address": "Migrer l’adresse de lecture d’une ressource existante",
+    "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "Enregistrez d’abord la nouvelle adresse et les chemins du canal. Vérifiez ensuite l’identifiant public de la ressource à migrer.",
+    "Resource type": "Type de ressource",
+    "Media asset": "Fichier multimédia",
+    "Offline batch": "Lot hors ligne",
+    "Public resource ID": "Identifiant public de la ressource",
+    "Verify and migrate": "Vérifier et migrer",
+    "Historical read address updated": "Adresse de lecture mise à jour",
+    "Sand upstream account ID": "Identifiant du compte Sand",
+    "Enable Sand Ark operations": "Activer les opérations Sand Ark",
     "Subscription quota restored": "Quota recrédité à l’abonnement",
     "Key quota restored": "Quota recrédité à la clé",
     "Reservation period start": "Début de la période de réservation",

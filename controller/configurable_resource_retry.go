@@ -20,6 +20,9 @@ import (
 )
 
 func RelayConfigurableResource(c *gin.Context) {
+	if serveSandAsset(c) {
+		return
+	}
 	var reservation configurableTaskReservation
 	defer func() {
 		if reservation.info != nil && !reservation.accepted && reservation.info.Billing != nil {

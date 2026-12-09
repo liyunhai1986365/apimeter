@@ -72,6 +72,9 @@ func configurableNativeProfileIDs(c *gin.Context, fallbackProfileID string, rela
 	if c == nil || c.Request == nil {
 		return []string{fallbackProfileID}
 	}
+	if strings.HasPrefix(c.Request.URL.Path, relaycommon.SandArkTasksPath) {
+		return []string{relaycommon.OfficialMagiProfileID, relaycommon.XinglangMagiProfileID}
+	}
 	var profiles []*configurable.Profile
 	switch relayMode {
 	case relayconstant.RelayModeVideoFetchByID:
@@ -79,7 +82,7 @@ func configurableNativeProfileIDs(c *gin.Context, fallbackProfileID string, rela
 	default:
 		profiles = configurable.MatchNativeSubmitProfiles(c.Request.Method, c.Request.URL.Path)
 	}
-	ids := make([]string, 0, len(profiles)+1)
+	ids := make([]string, 0, len(profiles)+3)
 	seen := map[string]bool{}
 	for _, profile := range profiles {
 		if profile == nil || strings.TrimSpace(profile.ID) == "" || seen[profile.ID] {
@@ -90,6 +93,9 @@ func configurableNativeProfileIDs(c *gin.Context, fallbackProfileID string, rela
 	}
 	if strings.TrimSpace(fallbackProfileID) != "" && !seen[fallbackProfileID] {
 		ids = append(ids, fallbackProfileID)
+	}
+	if c.Request.URL.Path == "/api/v3/contents/generations/tasks" || strings.HasPrefix(c.Request.URL.Path, "/api/v3/contents/generations/tasks/") {
+		ids = append(ids, relaycommon.OfficialMagiProfileID, relaycommon.XinglangMagiProfileID)
 	}
 	return ids
 }

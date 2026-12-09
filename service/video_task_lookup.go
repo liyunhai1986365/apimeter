@@ -53,7 +53,14 @@ func numericVideoID(id string) bool {
 	return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
 }
 
-func FindVideoTask(userID, tokenID int, taskID string, native bool) (*model.Task, bool, error) {
+func FindVideoTask(userID, tokenID int, taskID string, native bool) (task *model.Task, found bool, err error) {
+	// Batch tasks have a separate access contract and result representation.
+	defer func() {
+		if task != nil && task.Platform == model.SandBatchPlatform {
+			task, found = nil, false
+		}
+	}()
+
 	if numericVideoID(taskID) {
 		return model.GetNumericVideoTask(userID, tokenID, taskID, native)
 	}
@@ -73,7 +80,7 @@ func VideoTaskLookupError(err error) *dto.TaskError {
 // CheckVideoTaskAccess runs before model authorization and before any polling.
 func CheckVideoTaskAccess(c *gin.Context, task *model.Task) *dto.TaskError {
 	profile := c.GetString("configurable_native_profile_id")
-	if profile == relaycommon.OfficialMagiProfileID && (task == nil || task.PrivateData.MagiProfileID != profile) ||
+	if relaycommon.IsSandVideoProfile(profile) && (task == nil || !relaycommon.IsSandVideoProfile(task.PrivateData.MagiProfileID)) ||
 		task != nil && !task.AllowsVideoToken(c.GetInt("token_id")) {
 		return TaskErrorWrapperLocal(errors.New("generation not found"), "generation_not_found", http.StatusNotFound)
 	}
@@ -83,7 +90,7 @@ func CheckVideoTaskAccess(c *gin.Context, task *model.Task) *dto.TaskError {
 	if task == nil {
 		return TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
 	}
-	if task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID && profile != "" && profile != task.PrivateData.MagiProfileID {
+	if relaycommon.IsSandVideoProfile(task.PrivateData.MagiProfileID) && profile != "" && !relaycommon.IsSandVideoProfile(profile) && !IsVolcengineVideoTaskQueryRequest(c) {
 		return TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusNotFound)
 	}
 	return nil

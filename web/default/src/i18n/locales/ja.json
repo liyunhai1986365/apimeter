@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Migrate a historical read address": "既存リソースの読み取り先を移行",
+    "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "先に新しいチャネルのアドレスとパスを保存し、公開リソース ID を検証して読み取り先を移行してください。",
+    "Resource type": "リソースの種類",
+    "Media asset": "メディア素材",
+    "Offline batch": "オフラインバッチ",
+    "Public resource ID": "公開リソース ID",
+    "Verify and migrate": "検証して移行",
+    "Historical read address updated": "読み取り先を更新しました",
+    "Sand upstream account ID": "Sand 上流アカウント ID",
+    "Enable Sand Ark operations": "Sand Ark 操作を有効にする",
     "Subscription quota restored": "プランに戻ったクォータ",
     "Key quota restored": "キーに戻ったクォータ",
     "Reservation period start": "仮引き当て期間の開始",

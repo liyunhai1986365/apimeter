@@ -29,6 +29,7 @@ type magiOptions struct {
 	Duration      *int     `json:"duration,omitempty"`
 	GenerateAudio *bool    `json:"generate_audio,omitempty"`
 	Seed          *int64   `json:"seed,omitempty"`
+	Watermark     *bool    `json:"watermark,omitempty"`
 	EnhancePrompt *bool    `json:"enhance_prompt,omitempty"`
 }
 
@@ -55,7 +56,7 @@ func validateMagiVideo(c *gin.Context, info *relaycommon.RelayInfo, action strin
 		return service.TaskErrorWrapperLocal(fmt.Errorf("metadata must be a JSON object"), "invalid_request", http.StatusBadRequest)
 	}
 	req.Metadata = make(map[string]any)
-	for _, key := range []string{"duration", "image_url", "end_image_url", "image_urls", "video_urls", "audio_urls", "aspect_ratio", "resolution", "generate_audio", "seed", "enhance_prompt"} {
+	for _, key := range []string{"duration", "image_url", "end_image_url", "image_urls", "video_urls", "audio_urls", "aspect_ratio", "resolution", "generate_audio", "seed", "enhance_prompt", "watermark"} {
 		value := body[key]
 		if value == nil {
 			value = metadata[key]
@@ -70,7 +71,7 @@ func validateMagiVideo(c *gin.Context, info *relaycommon.RelayInfo, action strin
 		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
 	}
 	modelSell := info.ChannelMeta != nil && info.ChannelSetting.Protocol != nil && info.ChannelSetting.Protocol.ProfileID == relaycommon.ModelSellMagiProfileID
-	official := info.ChannelMeta != nil && info.ChannelSetting.Protocol != nil && relaycommon.CanonicalTaskProfile(info.ChannelSetting.Protocol.ProfileID) == relaycommon.OfficialMagiProfileID
+	official := info.ChannelMeta != nil && info.ChannelSetting.Protocol != nil && relaycommon.IsSandVideoProfile(info.ChannelSetting.Protocol.ProfileID)
 	if opts.Seed != nil && (*opts.Seed > 4294967295 || *opts.Seed < 0 && !(official && *opts.Seed == -1)) {
 		return service.TaskErrorWrapperLocal(fmt.Errorf("invalid MAGI-2 seed"), "invalid_request", http.StatusBadRequest)
 	}
@@ -82,7 +83,7 @@ func validateMagiVideo(c *gin.Context, info *relaycommon.RelayInfo, action strin
 			opts.VideoURLs = append(opts.VideoURLs, req.Video.URL)
 		}
 	}
-	if err := opts.normalize(&req, modelSell); err != nil {
+	if err := opts.normalize(&req, modelSell, official); err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
 	}
 	req.Metadata["image_url"] = opts.ImageURL
@@ -95,7 +96,7 @@ func validateMagiVideo(c *gin.Context, info *relaycommon.RelayInfo, action strin
 	return nil
 }
 
-func (opts *magiOptions) normalize(req *relaycommon.TaskSubmitReq, modelSell bool) error {
+func (opts *magiOptions) normalize(req *relaycommon.TaskSubmitReq, modelSell, sand bool) error {
 	duration := 5
 	if opts.Duration != nil {
 		duration = *opts.Duration
@@ -174,13 +175,13 @@ func (opts *magiOptions) normalize(req *relaycommon.TaskSubmitReq, modelSell boo
 	}
 	for _, urls := range [][]string{opts.ImageURLs, opts.VideoURLs, opts.AudioURLs} {
 		for _, raw := range urls {
-			if !isMagiMediaURL(raw) {
+			if !isMagiMediaURL(raw) && !(sand && strings.HasPrefix(raw, "asset://")) {
 				return fmt.Errorf("MAGI-2 references require HTTPS URLs")
 			}
 		}
 	}
 	for _, raw := range []string{opts.ImageURL, opts.EndImageURL} {
-		if raw != "" && !isMagiMediaURL(raw) {
+		if raw != "" && !isMagiMediaURL(raw) && !(sand && strings.HasPrefix(raw, "asset://")) {
 			return fmt.Errorf("MAGI-2 frames require HTTPS URLs")
 		}
 	}

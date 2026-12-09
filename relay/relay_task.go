@@ -267,14 +267,14 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 		info.BillingRequestInput = nil
 	}
 	info.InitChannelMeta(c)
-	officialSand := info.ChannelType == constant.ChannelTypeConfigurable && info.ChannelSetting.Protocol != nil &&
-		relaycommon.CanonicalTaskProfile(info.ChannelSetting.Protocol.ProfileID) == relaycommon.OfficialMagiProfileID
-	sandEntry := c.GetString("configurable_native_profile_id") == relaycommon.OfficialMagiProfileID
-	if sandEntry && !officialSand {
+	sandChannel := info.ChannelType == constant.ChannelTypeConfigurable && info.ChannelSetting.Protocol != nil &&
+		relaycommon.IsSandVideoProfile(info.ChannelSetting.Protocol.ProfileID)
+	sandEntry := relaycommon.IsSandVideoProfile(c.GetString("configurable_native_profile_id"))
+	if sandEntry && !sandChannel {
 		return nil, service.TaskErrorWrapperLocal(errors.New("selected channel does not support the Sand AI API"), "invalid_channel", http.StatusBadRequest)
 	}
 	if c.GetString(relaycommon.MagiNativeModeKey) != "" && (info.ChannelType != constant.ChannelTypeConfigurable ||
-		info.ChannelSetting.Protocol == nil || officialSand || !relaycommon.IsMagiVideoProfile(info.ChannelSetting.Protocol.ProfileID)) {
+		info.ChannelSetting.Protocol == nil || sandChannel || !relaycommon.IsMagiVideoProfile(info.ChannelSetting.Protocol.ProfileID)) {
 		return nil, service.TaskErrorWrapperLocal(errors.New("selected channel does not support the MAGI-2 protocol"), "invalid_channel", http.StatusBadRequest)
 	}
 
@@ -335,7 +335,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 
 	// 3. 预生成公开 task ID（仅首次）
 	if info.PublicTaskID == "" {
-		if sandEntry {
+		if sandEntry && relaycommon.CanonicalTaskProfile(info.ChannelSetting.Protocol.ProfileID) == relaycommon.OfficialMagiProfileID {
 			// The Sand API contract uses a positive decimal int64 string.
 			id, err := rand.Int(rand.Reader, big.NewInt(1<<63-1))
 			if err != nil {
@@ -396,6 +396,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 	// 9. 发送请求
 	c.Set(common.UpstreamRequestIdKey, "")
 	c.Set(relaycommon.TaskSubmitReceiptKey, "")
+	if info.TaskRelayInfo != nil {
+		info.SandQueryPath = ""
+		if sandChannel {
+			info.SandQueryPath = c.GetString("sand_query_path")
+			info.SandArk = c.GetBool("sand_ark")
+		}
+	}
 	if err := service.SetTaskDispatch(info, true); err != nil {
 		return nil, service.TaskErrorWrapperLocal(err, "task_reservation_failed", http.StatusServiceUnavailable)
 	}
@@ -426,7 +433,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 		if c.GetString("configurable_native_profile_id") != "" {
 			taskErr.RawBody = responseBody
 		}
-		if officialSand {
+		if sandChannel && relaycommon.CanonicalTaskProfile(info.ChannelSetting.Protocol.ProfileID) == relaycommon.OfficialMagiProfileID {
 			// A server error can arrive after Sand AI has dispatched the generation.
 			taskErr.SkipRetry = resp.StatusCode >= http.StatusInternalServerError
 			if id := configurable.SandErrorGenerationID(responseBody); id != "" {
@@ -435,7 +442,11 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 				return &TaskSubmitResult{UpstreamTaskID: id, TaskData: responseBody, Platform: platform, Quota: info.PriceData.Quota}, taskErr
 			}
 		}
-		if relaycommon.UnconfirmedTaskHTTPStatus(resp.StatusCode, responseBody) {
+		// A timeout or a conflict from an intermediary can arrive after the
+		// provider accepted a non-idempotent video POST.
+		sandUnconfirmed := sandChannel && (resp.StatusCode == http.StatusRequestTimeout ||
+			resp.StatusCode == http.StatusConflict || resp.StatusCode >= http.StatusInternalServerError)
+		if sandUnconfirmed || relaycommon.UnconfirmedTaskHTTPStatus(resp.StatusCode, responseBody) {
 			c.Set(TaskSubmitAcceptedKey, true)
 			taskErr.SkipRetry = true
 		}
@@ -660,7 +671,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 			return nil, nil
 		}
 	}
-	sandEntry := c.GetString("configurable_native_profile_id") == relaycommon.OfficialMagiProfileID
+	sandEntry := relaycommon.IsSandVideoProfile(c.GetString("configurable_native_profile_id"))
 	if c.GetString(relaycommon.MagiNativeModeKey) == "status" {
 		return magiNativeTaskStatus(c, originTask)
 	}
@@ -729,7 +740,7 @@ func failedVideoBillingResponse(c *gin.Context, task *model.Task) ([]byte, *dto.
 	switch {
 	case c.GetString(relaycommon.MagiNativeModeKey) == "status":
 		return magiNativeTaskStatus(c, task)
-	case c.GetString("configurable_native_profile_id") == relaycommon.OfficialMagiProfileID:
+	case relaycommon.IsSandVideoProfile(c.GetString("configurable_native_profile_id")):
 		body, err = common.Marshal(gin.H{"id": c.Param("task_id"), "status": "failed", "error": gin.H{"code": "task_failed", "message": task.FailReason}})
 	case service.IsVolcengineVideoTaskQueryRequest(c):
 		body, err = configurable.BuildVolcengineVideoTaskResponse(task, nil)
@@ -921,10 +932,10 @@ func tryConfigurableFetch(c *gin.Context, task *model.Task, returnNativeBody boo
 		c.Set("seedance_native_fetch_error", service.TaskErrorWrapperLocal(errors.New("original TokenStack channel unavailable"), "upstream_query_failed", http.StatusBadGateway))
 		return nil
 	}
-	sand := task.PrivateData.MagiProfileID == relaycommon.OfficialMagiProfileID
+	sand := relaycommon.IsSandVideoProfile(task.PrivateData.MagiProfileID)
 	if sand {
-		if err != nil || channelModel.Type != constant.ChannelTypeConfigurable || channelModel.GetSetting().Protocol == nil ||
-			relaycommon.CanonicalTaskProfile(channelModel.GetSetting().Protocol.ProfileID) != relaycommon.OfficialMagiProfileID {
+		if err != nil || channelModel.Type != constant.ChannelTypeConfigurable || task.SandReadSettings(channelModel).Protocol == nil ||
+			relaycommon.CanonicalTaskProfile(task.SandReadSettings(channelModel).Protocol.ProfileID) != task.PrivateData.MagiProfileID {
 			c.Set("seedance_native_fetch_error", service.TaskErrorWrapperLocal(errors.New("original Sand AI channel unavailable"), "upstream_query_failed", http.StatusBadGateway))
 			return nil
 		}
@@ -945,7 +956,7 @@ func tryConfigurableFetch(c *gin.Context, task *model.Task, returnNativeBody boo
 	}
 	// Task integrity follows the provider protocol, not the client's URL or
 	// response format. Generic queries mutate the same task as native queries.
-	settings := channelModel.GetSetting()
+	settings := task.SandReadSettings(channelModel)
 	protectSeedance := sand || service.IsVolcengineVideoTaskQueryRequest(c) || isDirectVolcEngine ||
 		(isConfigurable && settings.Protocol != nil && relaycommon.IsSeedanceVideoProfile(settings.Protocol.ProfileID))
 	baseURL := task.VideoBaseURL(channelModel.GetBaseURL())
@@ -964,18 +975,22 @@ func tryConfigurableFetch(c *gin.Context, task *model.Task, returnNativeBody boo
 			ChannelType:       channelModel.Type,
 			ChannelBaseUrl:    baseURL,
 			ApiKey:            key,
-			ChannelSetting:    channelModel.GetSetting(),
+			ChannelSetting:    settings,
 			UpstreamModelName: task.Properties.UpstreamModelName,
 		},
 	})
 	sandArk := task.PrivateData.SandArk
-	if sand && returnNativeBody {
-		sandArk = strings.HasPrefix(c.Request.URL.Path, relaycommon.SandArkTasksPath+"/")
+	publicArk := strings.HasPrefix(c.Request.URL.Path, relaycommon.SandArkTasksPath+"/") || service.IsVolcengineVideoTaskQueryRequest(c)
+	if sand && returnNativeBody && task.PrivateData.SandQueryPath == "" {
+		sandArk = publicArk
 	}
 	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
-		"task_id":  task.GetUpstreamTaskID(),
-		"action":   task.Action,
-		"sand_ark": sandArk,
+		"task_id":         task.GetUpstreamTaskID(),
+		"action":          task.Action,
+		"sand_ark":        sandArk,
+		"sand_public_ark": publicArk,
+		"sand_query_path": task.PrivateData.SandQueryPath,
+		"sand_account":    task.PrivateData.SandAccount,
 	}, proxy)
 	if err != nil || resp == nil {
 		if resp != nil && resp.Body != nil {

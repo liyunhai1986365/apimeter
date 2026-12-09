@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Migrate a historical read address": "Migrate a historical read address",
+    "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "Save the new channel address and paths first. Then verify a public resource ID to move its reads.",
+    "Resource type": "Resource type",
+    "Media asset": "Media asset",
+    "Offline batch": "Offline batch",
+    "Public resource ID": "Public resource ID",
+    "Verify and migrate": "Verify and migrate",
+    "Historical read address updated": "Historical read address updated",
+    "Sand upstream account ID": "Sand upstream account ID",
+    "Enable Sand Ark operations": "Enable Sand Ark operations",
     "Subscription quota restored": "Subscription quota restored",
     "Key quota restored": "Key quota restored",
     "Reservation period start": "Reservation period start",

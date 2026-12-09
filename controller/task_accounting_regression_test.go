@@ -1014,7 +1014,7 @@ func TestTaskAccountingArkCancelledDelivery(t *testing.T) {
 					path, input = relaycommon.SandGenerationsPath, sandTestRequest
 					success = `{"id":"912379","status":"succeeded","duration":5,"output":{"videoUrl":"` + url + `"}}`
 				} else {
-					path, input = relaycommon.SandArkTasksPath, `{"model":"magi-2","content":[{"type":"text","text":"scene"}],"duration":5}`
+					path, input = relaycommon.SandArkTasksPath, `{"model":"magi-2","content":[{"type":"text","text":"scene"}],"duration":5,"ratio":"16:9"}`
 					success = `{"id":"912379","status":"succeeded","duration":5,"content":{"video_url":"` + url + `"}}`
 				}
 				r = sandTestRouter(t, "https://provider.invalid")

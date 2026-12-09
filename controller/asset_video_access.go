@@ -88,7 +88,7 @@ func lockAssetVideoChannel(c *gin.Context, info *relaycommon.RelayInfo) error {
 			// labels and negative prompts can legitimately contain URI text.
 			childMedia := false
 			switch strings.ToLower(key.String()) {
-			case "image", "images", "image_url", "image_urls", "video", "videos", "video_url", "video_urls", "audio", "audio_url", "audio_urls", "url", "input_reference", "reference_images", "content", "metadata":
+			case "image", "images", "image_url", "image_urls", "end_image_url", "video", "videos", "video_url", "video_urls", "audio", "audio_url", "audio_urls", "url", "input_reference", "reference_images", "content", "metadata":
 				childMedia = true
 			}
 			if key.String() != "prompt" && key.String() != "text" {
@@ -106,6 +106,9 @@ func lockAssetVideoChannel(c *gin.Context, info *relaycommon.RelayInfo) error {
 	}
 	if len(ids) == 0 {
 		return nil
+	}
+	if handled, err := lockSandVideoAssets(c, info, ids); handled {
+		return err
 	}
 	input := gjson.ParseBytes(body)
 	projects := []gjson.Result{input}

@@ -33,6 +33,9 @@ type TaskAdaptor struct {
 	apiKey             string
 	baseURL            string
 	profile            *Profile
+	protocol           *dto.ChannelProtocolSettings
+	sandArk            bool
+	sandPublicArk      bool
 	selectedSubmitPath string
 	selectedFetchResp  *ResponseConfig
 	fetchedTaskID      string
@@ -65,10 +68,13 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 		a.baseURL = info.ChannelMeta.ChannelBaseUrl
 	}
 	a.profile = resolveProfile(info)
+	if info.ChannelMeta != nil {
+		a.protocol = info.ChannelSetting.Protocol
+	}
 }
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
-	if a.profile != nil && a.profile.ID == relaycommon.OfficialMagiProfileID {
+	if a.profile != nil && a.profile.Sand != nil {
 		return a.validateSandGeneration(c, info)
 	}
 	if a.isNativeSubmitRequest(c) {
@@ -123,6 +129,9 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 	if strings.TrimSpace(a.selectedSubmitPath) != "" {
 		path = a.selectedSubmitPath
 	}
+	if profile.Sand != nil {
+		return SandOperationURL(a.baseURL, path, "")
+	}
 	if profile.ID == "seedance-yh" {
 		return YHURL(a.baseURL, path), nil
 	}
@@ -146,8 +155,8 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, err
 	}
-	if profile.ID == relaycommon.OfficialMagiProfileID {
-		return buildSandGenerationBody(c, info, a.selectedSubmitPath)
+	if profile.Sand != nil {
+		return a.buildSandGenerationBody(c, info)
 	}
 	if a.isNativeSubmitRequest(c) && profile.videoNative().Submit.Passthrough {
 		var body json.RawMessage
@@ -269,14 +278,18 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	if err != nil {
 		return "", nil, service.TaskErrorWrapper(err, "configurable_profile_error", http.StatusBadRequest)
 	}
+	defer resp.Body.Close()
 	responseBody, err := io.ReadAll(resp.Body)
-	if profile.ID == relaycommon.OfficialMagiProfileID {
-		responseBody, err = sandAcceptedReceipt(resp, responseBody, err, a.selectedSubmitPath)
+	if profile.Sand != nil {
+		readTemplate := ""
+		if base, parseErr := url.Parse(a.baseURL); parseErr == nil {
+			readTemplate = strings.TrimRight(base.EscapedPath(), "/") + c.GetString("sand_query_path")
+		}
+		responseBody, err = sandAcceptedReceipt(resp, responseBody, err, !a.sandArk && profile.Sand.NativeReceipt == "positive_int64", readTemplate)
 	}
 	if err != nil {
 		return "", nil, service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusInternalServerError)
 	}
-	_ = resp.Body.Close()
 
 	responseConfig := profile.videoSubmit().Response
 	if profile.ID == "kling-video" {
@@ -291,7 +304,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	idValue := gjson.GetBytes(responseBody, responseConfig.TaskIDPath)
 	officialID := gjson.GetBytes(responseBody, "upstream_task_id")
 	taskID := strings.TrimSpace(idValue.Str)
-	if profile.ID == relaycommon.OfficialMagiProfileID {
+	if profile.Sand != nil {
 		taskID = idValue.Str
 	}
 	if profile.ID == "kling-video" {
@@ -324,7 +337,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		}
 	}
 
-	if profile.ID == relaycommon.OfficialMagiProfileID && isSandSubmitPath(c.Request.URL.Path) {
+	if profile.Sand != nil && isSandSubmitPath(c.Request.URL.Path) {
 		body, err := common.Marshal(map[string]string{"id": publicTaskID(info)})
 		if err != nil {
 			return "", nil, service.TaskErrorWrapper(err, "build_native_response_failed", http.StatusInternalServerError)
@@ -428,11 +441,26 @@ func (a *TaskAdaptor) fetchTask(ctx context.Context, baseUrl, key string, body m
 			break
 		}
 	}
-	pathID := taskID
-	if profile.ID == relaycommon.OfficialMagiProfileID {
-		pathID = url.PathEscape(taskID)
+	url := joinURL(baseUrl, strings.ReplaceAll(path, "{task_id}", taskID))
+	if profile.Sand != nil {
+		a.sandArk, _ = body["sand_ark"].(bool)
+		a.sandPublicArk, _ = body["sand_public_ark"].(bool)
+		path, _ = body["sand_query_path"].(string)
+		if path == "" {
+			operation := "native_query"
+			if ark, _ := body["sand_ark"].(bool); ark {
+				operation = "ark_query"
+			}
+			path, err = SandOperationPath(a.protocol, operation)
+			if err != nil {
+				return nil, err
+			}
+		}
+		url, err = SandOperationURL(baseUrl, path, taskID)
+		if err != nil {
+			return nil, err
+		}
 	}
-	url := joinURL(baseUrl, strings.ReplaceAll(path, "{task_id}", pathID))
 	if profile.ID == "seedance-yh" {
 		url = YHURL(baseUrl, strings.ReplaceAll(path, "{task_id}", taskID))
 	}
@@ -468,6 +496,17 @@ func (a *TaskAdaptor) fetchTask(ctx context.Context, baseUrl, key string, body m
 	if client == nil {
 		client = http.DefaultClient
 	}
+	if profile.Sand != nil {
+		account, _ := body["sand_account"].(string)
+		if account == "" {
+			account = model.SandChannelAccount(a.protocol, key)
+		}
+		operation := service.SandGenerationQuery
+		if a.sandArk {
+			operation = service.SandArkQuery
+		}
+		return service.DoSandRead(service.WithoutRedirects(client), req, profile.ID, account, operation)
+	}
 	return client.Do(req)
 }
 
@@ -488,8 +527,13 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		}
 	}
 	result := ParseConfiguredTaskInfo(resp, respBody)
-	if profile.ID == relaycommon.OfficialMagiProfileID {
+	if profile.Sand != nil {
 		result.TaskID = gjson.GetBytes(respBody, "id").Str
+		field := "output.videoUrl"
+		if a.sandArk {
+			field = "content.video_url"
+		}
+		result.Url = gjson.GetBytes(respBody, field).Str
 	}
 	if profile.ID == "seedance-yh" && result.Status != model.TaskStatusFailure {
 		result.Reason = ""
@@ -531,6 +575,9 @@ func (a *TaskAdaptor) ValidateTaskStatus(body []byte) error {
 func (a *TaskAdaptor) ValidateTaskIdentity(body []byte, info *relaycommon.TaskInfo, upstreamID, officialID string) error {
 	if _, err := a.requireProfile(); err != nil {
 		return err
+	}
+	if a.profile.Sand != nil {
+		return ValidateSandQueryID(body, upstreamID)
 	}
 	if a.profile.ID == relaycommon.TokenStackProfileID {
 		if info == nil || officialID != "" && info.OfficialTaskID != officialID {
@@ -639,7 +686,7 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(originTask *model.Task) ([]byte, erro
 	video.ID = originTask.TaskID
 	video.Model = originTask.Properties.OriginModelName
 	video.Status = configurableVideoStatus(originTask.Status)
-	if profile != nil && (relaycommon.IsSeedanceVideoProfile(profile.ID) || profile.ID == relaycommon.OfficialMagiProfileID) && originTask.Status == model.TaskStatusNotStart {
+	if profile != nil && (relaycommon.IsSeedanceVideoProfile(profile.ID) || profile.Sand != nil) && originTask.Status == model.TaskStatusNotStart {
 		video.Status = dto.VideoStatusQueued
 	}
 	video.SetProgressStr(originTask.Progress)
@@ -778,6 +825,10 @@ func profileForTask(task *model.Task) *Profile {
 	if task == nil || task.ChannelId <= 0 {
 		return nil
 	}
+	if id := task.PrivateData.MagiProfileID; relaycommon.IsSandVideoProfile(id) {
+		p, _ := GetProfile(id)
+		return p
+	}
 	channelModel, err := model.RequirePlatformChannel(model.CacheGetChannel(task.ChannelId))
 	if err != nil || channelModel == nil || channelModel.Type != constant.ChannelTypeConfigurable {
 		return nil
@@ -798,11 +849,11 @@ func (a *TaskAdaptor) ConvertToNativeFetchResponse(originTask *model.Task, upstr
 	if err != nil {
 		return nil, err
 	}
-	if profile.ID == relaycommon.OfficialMagiProfileID {
-		if !gjson.ValidBytes(upstream) || gjson.GetBytes(upstream, "id").String() != originTask.GetUpstreamTaskID() {
+	if profile.Sand != nil {
+		if ValidateSandQueryID(upstream, originTask.GetUpstreamTaskID()) != nil {
 			return nil, fmt.Errorf("invalid Sand AI generation response")
 		}
-		return sjson.SetBytes(upstream, "id", originTask.TaskID)
+		return sandPublicQueryBody(originTask, upstream, a.sandArk, a.sandPublicArk)
 	}
 	if profile.ID == "seedance-yh" {
 		return BuildYHVideoTaskResponse(originTask, upstream)

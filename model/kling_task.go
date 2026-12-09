@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -55,23 +54,10 @@ func (q KlingTaskQuery) Channels(ctx context.Context, pinnedID int) ([]KlingTask
 	return rows, err
 }
 
-// Columns and paths are internal constants, never client input.
-func klingJSONText(db *gorm.DB, column string, path ...string) string {
-	key := strings.Join(path, ".")
-	switch db.Dialector.Name() {
-	case "mysql":
-		return fmt.Sprintf("NULLIF(JSON_UNQUOTE(JSON_EXTRACT(%s,'$.%s')), 'null')", column, key)
-	case "postgres":
-		return fmt.Sprintf("(%s::json #>> '{%s}')", column, strings.Join(path, ","))
-	default:
-		return fmt.Sprintf("CASE WHEN json_valid(%s) THEN json_extract(%s,'$.%s') END", column, column, key)
-	}
-}
-
 // Historical turbo polls stored an array of tasks. Match both handles on the
 // same element, before pagination, so another item's alias cannot identify this row.
 func klingLegacyTurboAlias(db *gorm.DB, ids []string) *gorm.DB {
-	ownerID := "COALESCE(NULLIF(" + klingJSONText(db, "private_data", "upstream_task_id") + ", ''), tasks.task_id)"
+	ownerID := "COALESCE(NULLIF(" + taskJSONText(db, "private_data", "upstream_task_id") + ", ''), tasks.task_id)"
 	switch db.Dialector.Name() {
 	case "mysql":
 		// MySQL 5.7 has JSON_CONTAINS but no JSON_TABLE. Preserve JSON's distinction
@@ -106,7 +92,7 @@ func (q KlingTaskQuery) Find(ctx context.Context) ([]Task, error) {
 	}
 	db := DB.WithContext(ctx)
 	where := db.Model(&Task{}).Where("user_id = ? AND channel_id IN ? AND action = ? AND platform = ?", q.UserID, q.ChannelIDs, q.Action, strconv.Itoa(constant.ChannelTypeConfigurable))
-	name := "COALESCE(NULLIF(" + klingJSONText(db, "properties", "origin_model_name") + ", ''), " + klingJSONText(db, "private_data", "billing_context", "origin_model_name") + ", '')"
+	name := "COALESCE(NULLIF(" + taskJSONText(db, "properties", "origin_model_name") + ", ''), " + taskJSONText(db, "private_data", "billing_context", "origin_model_name") + ", '')"
 	// MySQL installations commonly use a case-insensitive collation. Model
 	// limits and provider handles have the same exact semantics on each DB.
 	exact := func(field string) string {
@@ -144,13 +130,13 @@ func (q KlingTaskQuery) Find(ctx context.Context) ([]Task, error) {
 		where = where.Where(name+" = ?", q.Model)
 	}
 	if len(q.IDs)+len(q.ExternalIDs) > 0 {
-		upstream := exact(klingJSONText(db, "private_data", "upstream_task_id"))
+		upstream := exact(taskJSONText(db, "private_data", "upstream_task_id"))
 		match := db.Where(exact("task_id")+" IN ? OR "+upstream+" IN ?", q.IDs, q.IDs)
 		if len(q.ExternalIDs) > 0 {
-			external := "COALESCE(NULLIF(" + klingJSONText(db, "private_data", "kling_external_id") + ", ''), " + klingJSONText(db, "data", "data", "external_id") + ", " + klingJSONText(db, "data", "data", "task_info", "external_task_id") + ")"
+			external := "COALESCE(NULLIF(" + taskJSONText(db, "private_data", "kling_external_id") + ", ''), " + taskJSONText(db, "data", "data", "external_id") + ", " + taskJSONText(db, "data", "data", "task_info", "external_task_id") + ")"
 			match = match.Or(exact(external)+" IN ?", q.ExternalIDs)
 			if q.Action == "kling-turbo" {
-				legacy := db.Where("COALESCE(" + klingJSONText(db, "private_data", "kling_external_id") + ", '') = ''").Where(klingLegacyTurboAlias(db, q.ExternalIDs))
+				legacy := db.Where("COALESCE(" + taskJSONText(db, "private_data", "kling_external_id") + ", '') = ''").Where(klingLegacyTurboAlias(db, q.ExternalIDs))
 				match = match.Or(legacy)
 			}
 		}
@@ -165,7 +151,7 @@ func (q KlingTaskQuery) Find(ctx context.Context) ([]Task, error) {
 		if db.Dialector.Name() == "mysql" {
 			numeric = "SIGNED"
 		}
-		created := "COALESCE(CAST(" + klingJSONText(db, "private_data", "kling_created_ms") + " AS " + numeric + "), created_at * 1000)"
+		created := "COALESCE(CAST(" + taskJSONText(db, "private_data", "kling_created_ms") + " AS " + numeric + "), created_at * 1000)"
 		where = where.Where(created+" BETWEEN ? AND ?", q.StartMillis, q.EndMillis)
 	}
 	if q.BeforeID != 0 {

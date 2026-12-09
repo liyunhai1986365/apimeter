@@ -10,7 +10,9 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -18,6 +20,33 @@ import (
 var ErrAmbiguousVideoTask = errors.New("ambiguous video task ID")
 
 const sandReceiptResource = "generation_receipt"
+
+// SandAccountScope is independent of endpoint and safe to use as a receipt key.
+// Set one account_id across credentials that share the provider's namespace.
+func SandAccountScope(accountID, credential string) string {
+	value := "key:" + credential
+	if id := strings.TrimSpace(accountID); id != "" {
+		value = "account:" + id
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
+}
+
+func SandChannelAccount(protocol *dto.ChannelProtocolSettings, credential string) string {
+	var id string
+	if protocol != nil && protocol.Sand != nil {
+		id = protocol.Sand.AccountID
+	}
+	return SandAccountScope(id, credential)
+}
+
+// SandReadSettings selects the saved protocol while retaining the channel transport.
+func (t *Task) SandReadSettings(ch *Channel) dto.ChannelSettings {
+	settings := ch.GetSetting()
+	if t.PrivateData.SandQueryPath != "" && relaycommon.IsSandVideoProfile(t.PrivateData.MagiProfileID) {
+		settings.Protocol = &dto.ChannelProtocolSettings{ProfileID: t.PrivateData.MagiProfileID}
+	}
+	return settings
+}
 
 // Numeric Sand error receipts are public IDs as well as provider aliases.
 // Released rows may have only the provider alias in private_data.
@@ -34,8 +63,8 @@ func GetNumericVideoTask(userID, tokenID int, id string, native bool) (*Task, bo
 	direct := "task_id = " + param
 	args := []any{id}
 	if native {
-		direct += " OR (" + upstream + ") = " + param + " OR (" + official + ") = " + param
-		args = append(args, id, id)
+		direct += " OR (COALESCE((" + profile + "), '') <> ? AND ((" + upstream + ") = " + param + " OR (" + official + ") = " + param + "))"
+		args = append(args, relaycommon.XinglangMagiProfileID, id, id)
 	}
 	valid := direct + " OR ((" + profile + ") = ? AND COALESCE(NULLIF((" + upstream + "), ''),task_id) = " + param + ")"
 	args = append(args, relaycommon.OfficialMagiProfileID, id)
@@ -84,12 +113,19 @@ func InsertSubmittedTask(task *Task, account func(*gorm.DB) error) (existing *Ta
 		}
 		return nil
 	}
-	if task.PrivateData.MagiProfileID != relaycommon.OfficialMagiProfileID {
+	if task.PrivateData.SandBatch != nil {
+		return insertSandBatchTask(task, create)
+	}
+	if !relaycommon.IsSandVideoProfile(task.PrivateData.MagiProfileID) {
 		return nil, DB.Transaction(create)
 	}
 	base := sandReceiptBaseURL(task.PrivateData.SandBaseURL)
 	receipt := task.GetUpstreamTaskID()
 	scope := sandReceiptScope(task.ChannelId, base, task.PrivateData.Key, receipt)
+	if task.PrivateData.SandAccount != "" {
+		scope.ProfileID = task.PrivateData.MagiProfileID
+		scope.StateKey = "account:" + task.PrivateData.SandAccount
+	}
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		row, err := lockSandReceipt(tx, scope)
 		if err != nil {
@@ -104,11 +140,15 @@ func InsertSubmittedTask(task *Task, account func(*gorm.DB) error) (existing *Ta
 			if err := tx.First(&owner, pk).Error; err != nil {
 				return err
 			}
-			if owner.PrivateData.MagiProfileID != scope.ProfileID || owner.GetUpstreamTaskID() != receipt || owner.PrivateData.Key != task.PrivateData.Key {
+			if owner.PrivateData.MagiProfileID != scope.ProfileID || owner.GetUpstreamTaskID() != receipt {
 				return errors.New("SandAI receipt registration does not match the saved task")
 			}
-			if snapshot := owner.PrivateData.SandBaseURL; snapshot != "" && sandReceiptBaseURL(snapshot) != base {
-				return errors.New("SandAI receipt registration does not match the saved endpoint")
+			if owner.PrivateData.SandAccount != "" {
+				if task.PrivateData.SandAccount != owner.PrivateData.SandAccount {
+					return errors.New("Sand receipt account mismatch")
+				}
+			} else if owner.PrivateData.Key != task.PrivateData.Key || (task.PrivateData.SandAccount == "" && owner.PrivateData.SandBaseURL != "" && sandReceiptBaseURL(owner.PrivateData.SandBaseURL) != base) {
+				return errors.New("Sand receipt account mismatch")
 			}
 			if row.Status == ConfigurableResourceStateStatusInvalid {
 				return ErrAmbiguousVideoTask
@@ -145,13 +185,26 @@ func historicalSandOwner(tx *gorm.DB, task *Task, base, receipt string) (*Task, 
 		param = "BINARY ?"
 	}
 	var matches []Task
-	if err := tx.Where("("+profile+") = ? AND COALESCE(NULLIF(("+upstream+"), ''), task_id) = "+param, relaycommon.OfficialMagiProfileID, receipt).Find(&matches).Error; err != nil {
+	if err := tx.Where("("+profile+") = ? AND COALESCE(NULLIF(("+upstream+"), ''), task_id) = "+param, task.PrivateData.MagiProfileID, receipt).Find(&matches).Error; err != nil {
 		return nil, err
 	}
 	var owner *Task
 	for i := range matches {
 		saved := &matches[i]
-		if saved.PrivateData.Key != task.PrivateData.Key || saved.GetUpstreamTaskID() != receipt {
+		if saved.GetUpstreamTaskID() != receipt {
+			continue
+		}
+		if saved.PrivateData.SandAccount != "" {
+			if saved.PrivateData.SandAccount != task.PrivateData.SandAccount {
+				continue
+			}
+			if owner != nil {
+				return nil, ErrAmbiguousVideoTask
+			}
+			owner = saved
+			continue
+		}
+		if saved.PrivateData.Key != task.PrivateData.Key {
 			continue
 		}
 		endpoint := sandReceiptBaseURL(saved.VideoBaseURL(""))
@@ -159,7 +212,7 @@ func historicalSandOwner(tx *gorm.DB, task *Task, base, receipt string) (*Task, 
 			// The historical account cannot be identified after an endpoint change.
 			return nil, ErrAmbiguousVideoTask
 		}
-		if endpoint != "" && endpoint != base {
+		if endpoint != "" && endpoint != base && !(task.PrivateData.SandAccount != "" && saved.ChannelId == task.ChannelId) {
 			continue
 		}
 		if owner != nil {
@@ -337,4 +390,30 @@ func sandReceiptBaseURL(raw string) string {
 		u.Host = strings.TrimSuffix(u.Host, ":80")
 	}
 	return u.String()
+}
+
+// MigrateSandVideoRead preserves private fields understood by newer writers.
+// A poll or another migration racing the probe must finish before a retry.
+func MigrateSandVideoRead(t *Task, baseURL, path string) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var raw string
+		if err := lockForUpdate(tx).Model(&Task{}).Where("id = ? AND image_base64_version = ?", t.ID, t.ImageBase64Version).Select("private_data").Take(&raw).Error; err != nil {
+			return err
+		}
+		var err error
+		for k, v := range map[string]string{"sand_base_url": baseURL, "sand_query_path": path} {
+			raw, err = sjson.Set(raw, k, v)
+			if err != nil {
+				return err
+			}
+		}
+		res := tx.Model(&Task{}).Where("id = ? AND image_base64_version = ?", t.ID, t.ImageBase64Version).UpdateColumns(map[string]any{"private_data": raw, "image_base64_version": gorm.Expr("image_base64_version + 1")})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return errors.New("task changed during migration")
+		}
+		return nil
+	})
 }

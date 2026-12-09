@@ -235,6 +235,9 @@ export const channelFormSchema = z
     protocol_native_modes: z.array(z.string()).optional(),
     protocol_enabled_conversions: z.array(z.string()).optional(),
     protocol_profile_id: z.string().optional(),
+    sand_account_id: z.string().optional(),
+    sand_ark_enabled: z.boolean().optional(),
+    sand_paths: z.record(z.string(), z.string()).optional(),
     protocol_project_name: z.string().optional(),
     asset_backend: z.string().optional(),
     asset_base_url: z.string().optional(),
@@ -431,6 +434,9 @@ export function transformChannelToFormDefaults(
     protocol_enabled_conversions: [] as string[],
     protocol_profile_id: '',
     protocol_project_name: '',
+    sand_account_id: '',
+    sand_paths: {} as Record<string,string>,
+    sand_ark_enabled: undefined as boolean | undefined,
     ...ARK_ASSET_DEFAULTS,
     asset_backend: 'inherit',
     asset_base_url: '',
@@ -505,6 +511,9 @@ export function transformChannelToFormDefaults(
           typeof parsed.protocol?.profile_id === 'string'
             ? parsed.protocol.profile_id
             : '',
+        sand_account_id: parsed.protocol?.sand?.account_id || '',
+        sand_paths: parsed.protocol?.sand?.paths || {},
+        sand_ark_enabled: parsed.protocol?.sand?.ark_enabled,
         protocol_project_name:
           typeof parsed.protocol?.project_name === 'string'
             ? parsed.protocol.project_name
@@ -630,6 +639,7 @@ function buildSettingJSON(formData: ChannelFormValues): string {
     native_modes: string[]
     enabled_conversions: string[]
     profile_id?: string
+    sand?: { account_id?: string; ark_enabled?: boolean; paths: Record<string, string> }
     project_name?: string
     asset_library?: AssetLibrarySettings
     image_async_wait_timeout_seconds?: number
@@ -643,6 +653,13 @@ function buildSettingJSON(formData: ChannelFormValues): string {
   }
   if (formData.protocol_profile_id?.trim()) {
     protocol.profile_id = formData.protocol_profile_id.trim()
+    if (formData.type === 999 && ['sand-xinglang-v1', 'sandai-official-magi-2', 'sandai-official-magi-2-receipts'].includes(protocol.profile_id)) {
+      protocol.sand = {
+        account_id: formData.sand_account_id?.trim() || undefined,
+        ark_enabled: formData.sand_ark_enabled,
+        paths: Object.fromEntries(Object.entries(formData.sand_paths || {}).filter(([, path]) => path.trim())),
+      }
+    }
   }
 
   if (

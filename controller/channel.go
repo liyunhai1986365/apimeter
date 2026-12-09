@@ -640,6 +640,19 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	}
 
 	if channel.Type == constant.ChannelTypeConfigurable {
+		if protocol := channel.GetSetting().Protocol; protocol != nil && protocol.Sand != nil {
+			if _, err := configurable.SandOperationURL(channel.GetBaseURL(), "/", ""); err != nil {
+				return err
+			}
+			if _, err := configurable.SandOperationPath(protocol, "native_create"); err != nil {
+				return err
+			}
+			for op := range protocol.Sand.Paths {
+				if _, err := configurable.SandOperationPath(protocol, op); err != nil {
+					return err
+				}
+			}
+		}
 		if protocol := channel.GetSetting().Protocol; protocol != nil && protocol.ProfileID == "seedance-tgxmaas" && (protocol.AssetLibrary == nil || protocol.AssetLibrary.Backend == "inherit" || protocol.AssetLibrary.Backend == "tgxmaas") && strings.TrimSpace(protocol.ProjectName) == "" {
 			return fmt.Errorf("Seedance TgxMaas 渠道必须填写 ProjectName")
 		}

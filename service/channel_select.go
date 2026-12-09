@@ -484,6 +484,12 @@ func protocolChannelFilters(param *RetryParam) (model.ChannelFilter, model.Chann
 				}
 				for _, id := range profileIDs {
 					if relaycommon.CanonicalTaskProfile(settings.Protocol.ProfileID) == id {
+						if relaycommon.IsSandVideoProfile(id) && (param.Ctx.Request.URL.Path == relaycommon.SandArkTasksPath || param.Ctx.Request.URL.Path == "/api/v3/contents/generations/tasks") {
+							if sand := settings.Protocol.Sand; sand != nil && sand.ArkEnabled != nil {
+								return *sand.ArkEnabled
+							}
+							return id == relaycommon.OfficialMagiProfileID
+						}
 						return true
 					}
 				}

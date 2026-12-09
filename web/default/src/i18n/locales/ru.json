@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Migrate a historical read address": "Перенос адреса чтения ресурса",
+    "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "Сначала сохраните новый адрес и пути канала. Затем укажите публичный ID ресурса для проверки и переноса.",
+    "Resource type": "Тип ресурса",
+    "Media asset": "Медиаресурс",
+    "Offline batch": "Пакетное задание",
+    "Public resource ID": "Публичный ID ресурса",
+    "Verify and migrate": "Проверить и перенести",
+    "Historical read address updated": "Адрес чтения обновлён",
+    "Sand upstream account ID": "Идентификатор аккаунта Sand",
+    "Enable Sand Ark operations": "Включить операции Sand Ark",
     "Subscription quota restored": "Возвращено на подписку",
     "Key quota restored": "Возвращено на ключ",
     "Reservation period start": "Начало периода резервирования",

@@ -7,6 +7,7 @@ type (
 	Request                             = relaydto.Request
 	ChannelSettings                     = relaydto.ChannelSettings
 	ChannelOtherSettings                = relaydto.ChannelOtherSettings
+	SandSettings                        = relaydto.SandSettings
 	ChannelProtocolSettings             = relaydto.ChannelProtocolSettings
 	AdvancedCustomConfig                = relaydto.AdvancedCustomConfig
 	AdvancedCustomRoute                 = relaydto.AdvancedCustomRoute

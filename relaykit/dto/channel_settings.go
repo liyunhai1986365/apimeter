@@ -104,7 +104,14 @@ type ArkCompatibleAssetSettings struct {
 	Pagination   string            `json:"pagination,omitempty"`
 }
 
+type SandSettings struct {
+	AccountID  string            `json:"account_id,omitempty"`
+	ArkEnabled *bool             `json:"ark_enabled,omitempty"`
+	Paths      map[string]string `json:"paths,omitempty"`
+}
+
 type ChannelProtocolSettings struct {
+	Sand                         *SandSettings         `json:"sand,omitempty"`
 	AssetLibrary                 *AssetLibrarySettings `json:"asset_library,omitempty"`
 	ProjectName                  string                `json:"project_name,omitempty"`
 	NativeModes                  []string              `json:"native_modes,omitempty"`
