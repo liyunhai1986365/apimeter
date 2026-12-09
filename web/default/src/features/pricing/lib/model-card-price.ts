@@ -36,7 +36,12 @@ import {
   formatRequestPrice,
 } from './price'
 
-export type ModelCardPriceKind = 'token' | 'request' | 'dynamic' | 'special'
+export type ModelCardPriceKind =
+  | 'token'
+  | 'request'
+  | 'dynamic'
+  | 'special'
+  | 'video'
 
 export type ModelCardPriceEntry = {
   key: string
@@ -225,9 +230,9 @@ function buildDynamicDisplay(
   const unitLabel = tokenUnitLabel(shared.tokenUnit)
   const tiers = getDynamicPricingTiers(model)
   const tier = tiers[0] || null
-  const displayTiers = options.includeAllDynamicTiers
-    ? tiers
-    : [tier].filter(Boolean)
+  const video = tier?.videoInputSecondPrice !== undefined
+  const displayTiers =
+    video || options.includeAllDynamicTiers ? tiers : [tier].filter(Boolean)
   const discountRatio = getLowestEnabledGroupRatio(displayModel)
   const includeEntry = (entry: { field: string }) =>
     options.includeCacheWritePrices ||
@@ -288,9 +293,9 @@ function buildDynamicDisplay(
     getLowestVisibleGroupRatio(model, options.hiddenDiscountGroups) < 1
 
   return {
-    kind: 'dynamic',
-    billingLabelKey: 'Dynamic Pricing',
-    unitLabel,
+    kind: video ? 'video' : 'dynamic',
+    billingLabelKey: video ? 'Actual video seconds' : 'Dynamic Pricing',
+    unitLabel: video ? 'second' : unitLabel,
     isFree: false,
     discountLabel: getDiscountLabel(
       model,

@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Actual video seconds": "Theo số giây video thực tế",
+    "Same price for input and output": "Cùng đơn giá cho đầu vào và đầu ra",
+    "Video resolution": "Độ phân giải video",
+    "Price (USD/s)": "Đơn giá (USD/giây)",
+    "Input (USD/s)": "Đầu vào (USD/giây)",
+    "Output (USD/s)": "Đầu ra (USD/giây)",
+    "Enter a nonnegative USD/second price for every displayed rate.": "Nhập đơn giá USD mỗi giây lớn hơn hoặc bằng 0 cho từng mức giá.",
     "Migrate a historical read address": "Di chuyển địa chỉ đọc của tài nguyên cũ",
     "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "Lưu địa chỉ và đường dẫn mới của kênh trước. Sau đó xác minh ID công khai của tài nguyên để chuyển địa chỉ đọc.",
     "Resource type": "Loại tài nguyên",

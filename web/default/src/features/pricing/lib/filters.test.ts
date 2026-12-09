@@ -4,10 +4,12 @@ import {
   FILTER_ALL,
   MODALITY_TYPES,
   MODEL_CATEGORIES,
+  QUOTA_TYPES,
   SORT_OPTIONS,
 } from '../constants'
 import type { PricingModel, ModelCategory, Modality } from '../types'
 import { filterAndSortModels } from './filters'
+import { buildVideoUsageExpression } from './video-usage-pricing'
 
 const baseFilters = {
   search: '',
@@ -46,6 +48,43 @@ function model(
 }
 
 describe('pricing model filters', () => {
+  test('classifies actual video seconds by the full pricing formula independently of fallback quota type', () => {
+    const row = { input: 0, output: 0.05 }
+    const expr = buildVideoUsageExpression({
+      samePrice: false,
+      rates: { '480P': row, '720P': row, '1080P': row },
+    })
+    const fromExpr = (name: string, formula: string, quota_type = 0) =>
+      model(name, 'video', undefined, {
+        billing_mode: 'tiered_expr',
+        billing_expr: formula,
+        quota_type,
+      })
+    const models = [
+      fromExpr('seconds', expr),
+      fromExpr('seconds-with-request-fallback', expr, 1),
+      fromExpr('custom-token', 'tier("base", p * 2)'),
+      fromExpr('modified-rule', '(' + expr + ') * 2'),
+      model('plain-token', 'video'),
+      model('per-request', 'video', undefined, { quota_type: 1 }),
+    ]
+    const names = (quotaType: string) =>
+      filterAndSortModels(models, { ...baseFilters, quotaType }).map(
+        (item) => item.model_name
+      )
+    assert.deepEqual(names(QUOTA_TYPES.VIDEO_SECONDS), [
+      'seconds',
+      'seconds-with-request-fallback',
+    ])
+    assert.deepEqual(names(QUOTA_TYPES.TOKEN), [
+      'custom-token',
+      'modified-rule',
+      'plain-token',
+    ])
+    assert.deepEqual(names(QUOTA_TYPES.REQUEST), ['per-request'])
+    assert.equal(names(QUOTA_TYPES.ALL).length, 6)
+  })
+
   test('filters model square results by model category', () => {
     const result = filterAndSortModels(
       [model('embedding-model', 'vector'), model('chat-model', 'text')],

@@ -83,7 +83,7 @@ import {
   formatThroughput,
 } from '@/features/performance-metrics/lib/format'
 import type { PerformanceGroup } from '@/features/performance-metrics/types'
-import { DEFAULT_TOKEN_UNIT, QUOTA_TYPE_VALUES } from '../constants'
+import { DEFAULT_TOKEN_UNIT, QUOTA_TYPES } from '../constants'
 import { usePricingData } from '../hooks/use-pricing-data'
 import {
   buildDynamicTierPriceDisplayRows,
@@ -93,7 +93,7 @@ import {
   type DynamicPriceEntry,
   type DynamicTierPriceDisplayRow,
 } from '../lib/dynamic-price'
-import { parseTags } from '../lib/filters'
+import { getModelQuotaType, parseTags } from '../lib/filters'
 import { isGroupDiscountHidden } from '../lib/group-display'
 import {
   buildEffectiveModelGroupRatios,
@@ -342,6 +342,12 @@ function ModelSignalsSection(props: {
 // Model header (always visible above the detail sections)
 // ----------------------------------------------------------------------------
 
+function billingUnitLabel(model: PricingModel) {
+  const type = getModelQuotaType(model)
+  if (type === QUOTA_TYPES.VIDEO_SECONDS) return 'Actual video seconds'
+  return type === QUOTA_TYPES.TOKEN ? 'Token-based' : 'Per Request'
+}
+
 function ModelHeader(props: {
   model: PricingModel
   variant?: ModelDetailsVariant
@@ -360,10 +366,11 @@ function ModelHeader(props: {
   const description = model.description || model.vendor_description || null
   const tags = parseTags(model.tags)
   const aliasModels = model.alias_models || []
+  const dynamicTiers = getDynamicPricingTiers(model)
   const isSpecialExpression =
     model.billing_mode === 'tiered_expr' &&
     Boolean(model.billing_expr) &&
-    getDynamicPricingTiers(model).length === 0
+    dynamicTiers.length === 0
   const descriptionExpanded = expandedDescriptionModel === model.model_name
 
   useEffect(() => {
@@ -430,9 +437,7 @@ function ModelHeader(props: {
           )}
           <span className='text-muted-foreground/30'>·</span>
           <span className='text-muted-foreground/70'>
-            {model.quota_type === QUOTA_TYPE_VALUES.TOKEN
-              ? t('Token-based')
-              : t('Per Request')}
+            {t(billingUnitLabel(model))}
           </span>
           {model.billing_mode === 'tiered_expr' && model.billing_expr && (
             <>
@@ -1757,9 +1762,7 @@ function ModelDetailsStickyNav(props: {
                   <span className='text-muted-foreground/40'>/</span>
                 )}
                 <span className='shrink-0'>
-                  {props.model.quota_type === QUOTA_TYPE_VALUES.TOKEN
-                    ? t('Token-based')
-                    : t('Per Request')}
+                  {t(billingUnitLabel(props.model))}
                 </span>
               </p>
             </div>

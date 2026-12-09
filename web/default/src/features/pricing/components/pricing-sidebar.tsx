@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { ChevronDown, ListFilter, RotateCcw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { formatGroupDiscount } from '@/lib/group-discount'
@@ -41,6 +41,7 @@ import {
   getModalityTypeLabels,
   getQuotaTypeLabels,
 } from '../constants'
+import { getModelQuotaType } from '../lib/filters'
 import { isGroupDiscountHidden } from '../lib/group-display'
 import { inferModelMetadata } from '../lib/model-metadata'
 import { sortVendorsByConfiguredOrder } from '../lib/vendor-order'
@@ -234,23 +235,26 @@ export function PricingSidebar(props: PricingSidebarProps) {
       .filter((vendor) => vendor.count > 0),
   ]
 
-  const quotaOptions: FilterOption[] = [
-    {
-      value: QUOTA_TYPES.ALL,
-      label: quotaTypeLabels[QUOTA_TYPES.ALL],
-      count: props.models.length,
-    },
-    {
-      value: QUOTA_TYPES.TOKEN,
-      label: quotaTypeLabels[QUOTA_TYPES.TOKEN],
-      count: countBy(props.models, (model) => model.quota_type === 0),
-    },
-    {
-      value: QUOTA_TYPES.REQUEST,
-      label: quotaTypeLabels[QUOTA_TYPES.REQUEST],
-      count: countBy(props.models, (model) => model.quota_type === 1),
-    },
-  ]
+  const quotaCounts = useMemo(() => {
+    const counts = {
+      [QUOTA_TYPES.ALL]: props.models.length,
+      [QUOTA_TYPES.TOKEN]: 0,
+      [QUOTA_TYPES.REQUEST]: 0,
+      [QUOTA_TYPES.VIDEO_SECONDS]: 0,
+    }
+    for (const model of props.models) {
+      const type = getModelQuotaType(model)
+      if (type) counts[type]++
+    }
+    return counts
+  }, [props.models])
+  const quotaOptions: FilterOption[] = Object.values(QUOTA_TYPES).map(
+    (value) => ({
+      value,
+      label: quotaTypeLabels[value],
+      count: quotaCounts[value],
+    })
+  )
 
   const groupOptions: FilterOption[] = [
     {

@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Actual video seconds": "按实际视频秒数",
+    "Same price for input and output": "输入和输出同价",
+    "Video resolution": "视频分辨率",
+    "Price (USD/s)": "单价（美元/秒）",
+    "Input (USD/s)": "输入（美元/秒）",
+    "Output (USD/s)": "输出（美元/秒）",
+    "Enter a nonnegative USD/second price for every displayed rate.": "请为每一项填写每秒美元单价，允许为 0。",
     "Migrate a historical read address": "迁移历史读取地址",
     "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "请先保存新的渠道地址和路径，再通过公开资源 ID 验证并迁移该资源。",
     "Resource type": "资源类型",

@@ -25,8 +25,9 @@ import {
   MODALITY_TYPES,
   MODEL_CATEGORIES,
 } from '../constants'
-import { inferModelMetadata } from './model-metadata'
 import type { Modality, PricingModel } from '../types'
+import { inferModelMetadata } from './model-metadata'
+import { parseVideoUsagePricing } from './video-usage-pricing'
 
 // ----------------------------------------------------------------------------
 // Filter Utilities
@@ -74,19 +75,29 @@ export function filterByGroup(
   return models.filter((m) => m.enable_groups?.includes(group))
 }
 
-/**
- * Filter models by quota type
- */
+export function getModelQuotaType(model: PricingModel) {
+  if (
+    model.billing_mode === 'tiered_expr' &&
+    model.billing_expr &&
+    parseVideoUsagePricing(model.billing_expr)
+  ) {
+    return QUOTA_TYPES.VIDEO_SECONDS
+  }
+  if (model.quota_type === QUOTA_TYPE_VALUES.TOKEN) return QUOTA_TYPES.TOKEN
+  if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) return QUOTA_TYPES.REQUEST
+  return undefined
+}
+
 export function filterByQuotaType(
   models: PricingModel[],
   quotaType: string
 ): PricingModel[] {
   if (quotaType === QUOTA_TYPES.ALL) return models
   const targetType =
-    quotaType === QUOTA_TYPES.TOKEN
-      ? QUOTA_TYPE_VALUES.TOKEN
-      : QUOTA_TYPE_VALUES.REQUEST
-  return models.filter((m) => m.quota_type === targetType)
+    quotaType === QUOTA_TYPES.TOKEN || quotaType === QUOTA_TYPES.VIDEO_SECONDS
+      ? quotaType
+      : QUOTA_TYPES.REQUEST
+  return models.filter((model) => getModelQuotaType(model) === targetType)
 }
 
 /**

@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { EXCLUDED_GROUPS } from './constants'
 import type { PricingData, PricingModel } from './types'
 
 // ----------------------------------------------------------------------------
@@ -45,6 +46,9 @@ export async function getPricingForUserGroup(
 
 export function hydratePricingModels(data: PricingData): PricingModel[] {
   const vendorMap = new Map(data.vendors.map((vendor) => [vendor.id, vendor]))
+  const usableGroups = Object.keys(data.usable_group ?? {}).filter(
+    (group) => group !== 'all' && !EXCLUDED_GROUPS.includes(group)
+  )
 
   return data.data.map((model) => {
     const vendor = model.vendor_id ? vendorMap.get(model.vendor_id) : undefined
@@ -57,6 +61,9 @@ export function hydratePricingModels(data: PricingData): PricingModel[] {
     }
     return {
       ...model,
+      enable_groups: model.enable_groups?.includes('all')
+        ? usableGroups
+        : model.enable_groups,
       key: model.model_name,
       vendor_name: vendor?.name,
       vendor_icon: vendor?.icon,

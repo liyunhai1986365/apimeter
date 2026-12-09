@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Actual video seconds": "Actual video seconds",
+    "Same price for input and output": "Same price for input and output",
+    "Video resolution": "Video resolution",
+    "Price (USD/s)": "Price (USD/s)",
+    "Input (USD/s)": "Input (USD/s)",
+    "Output (USD/s)": "Output (USD/s)",
+    "Enter a nonnegative USD/second price for every displayed rate.": "Enter a nonnegative USD/second price for every displayed rate.",
     "Migrate a historical read address": "Migrate a historical read address",
     "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "Save the new channel address and paths first. Then verify a public resource ID to move its reads.",
     "Resource type": "Resource type",

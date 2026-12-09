@@ -24,6 +24,14 @@ import { cn } from '@/lib/utils'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useGroupDiscountLabels } from '@/hooks/use-group-discount-labels'
 import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -33,6 +41,7 @@ import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { getHiddenDiscountGroups } from '../lib/group-display'
 import { buildModelCardPriceDisplay } from '../lib/model-card-price'
 import { inferModelMetadata } from '../lib/model-metadata'
+import { VIDEO_RESOLUTIONS } from '../lib/video-usage-pricing'
 import type {
   PricingGroupDisplayConfig,
   PricingModel,
@@ -188,7 +197,44 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             </div>
           </div>
 
-          {priceDisplay.rawExpression ? (
+          {priceDisplay.kind === 'video' ? (
+            <Table className='text-xs'>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('Video resolution')}</TableHead>
+                  <TableHead className='text-end'>
+                    {t('Input')} / {t('second')}
+                  </TableHead>
+                  <TableHead className='text-end'>
+                    {t('Output')} / {t('second')}
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {VIDEO_RESOLUTIONS.map((resolution) => (
+                  <TableRow key={resolution}>
+                    <TableCell>{resolution}</TableCell>
+                    {priceDisplay.entries
+                      .filter((entry) => entry.specLabel === resolution)
+                      .map((entry) => (
+                        <TableCell
+                          key={entry.key}
+                          className='text-end tabular-nums'
+                        >
+                          {priceDisplay.hasDiscount &&
+                            entry.original !== entry.current && (
+                              <del className='text-muted-foreground me-1'>
+                                {entry.original}
+                              </del>
+                            )}
+                          {entry.current}
+                        </TableCell>
+                      ))}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : priceDisplay.rawExpression ? (
             <code className='text-muted-foreground mt-1.5 line-clamp-2 font-mono text-[11px] leading-4 break-all'>
               {priceDisplay.rawExpression}
             </code>

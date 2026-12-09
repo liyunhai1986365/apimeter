@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 import type { PricingModel } from '../types'
 import {
   buildEffectiveModelGroupRatios,
   buildModelCardPriceDisplay,
   isModelPriceFreeForRatio,
 } from './model-card-price'
+import { buildQuotationRows } from './quotation'
+import { buildVideoUsageExpression } from './video-usage-pricing'
 
 const zhDiscountLabels = {
   originalPrice: '原价',
@@ -29,6 +32,71 @@ function tokenModel(overrides: Partial<PricingModel> = {}): PricingModel {
 }
 
 describe('buildModelCardPriceDisplay', () => {
+  test('displays all video rates per second and exports base prices in the site currency', (t) => {
+    const state = useSystemConfigStore.getState()
+    t.after(() => useSystemConfigStore.setState(state, true))
+    useSystemConfigStore.setState({
+      displayCurrency: 'CNY',
+      config: {
+        ...state.config,
+        currency: { ...state.config.currency, usdExchangeRate: 6.8 },
+      },
+    })
+    const expr = buildVideoUsageExpression({
+      samePrice: false,
+      rates: {
+        '480P': { input: 0, output: 0.45 / 6.8 },
+        '720P': { input: 0.54 / 6.8, output: 0.9 / 6.8 },
+        '1080P': { input: 1.08 / 6.8, output: 1.8 / 6.8 },
+      },
+    })
+    const model = tokenModel({
+      billing_mode: 'tiered_expr',
+      billing_expr: expr,
+    })
+    const card = buildModelCardPriceDisplay(model, { tokenUnit: 'K' })
+    assert.equal(card.kind, 'video')
+    assert.equal(card.billingLabelKey, 'Actual video seconds')
+    assert.deepEqual(
+      card.entries.map((e) => [
+        e.specLabel,
+        e.key,
+        e.original,
+        e.current,
+        e.unitLabel,
+      ]),
+      [
+        ['480P', 'input', '¥0', '¥0', 'second'],
+        ['480P', 'output', '¥0.45', '¥0.225', 'second'],
+        ['720P', 'input', '¥0.54', '¥0.27', 'second'],
+        ['720P', 'output', '¥0.9', '¥0.45', 'second'],
+        ['1080P', 'input', '¥1.08', '¥0.54', 'second'],
+        ['1080P', 'output', '¥1.8', '¥0.9', 'second'],
+      ]
+    )
+    assert.deepEqual(
+      buildQuotationRows([model]).map((row) => [
+        row.scenario,
+        row.primaryPrice,
+        row.outputPrice,
+        row.primaryUnitLabel,
+        row.outputUnitLabel,
+      ]),
+      [
+        ['480P', '¥0', '¥0.45', 'second', 'second'],
+        ['720P', '¥0.54', '¥0.9', 'second', 'second'],
+        ['1080P', '¥1.08', '¥1.8', 'second', 'second'],
+      ]
+    )
+    const customExpr = expr.replaceAll('usage.SR', 'usage.other_resolution')
+    const custom = buildModelCardPriceDisplay({
+      ...model,
+      billing_expr: customExpr,
+    })
+    assert.equal(custom.kind, 'special')
+    assert.equal(custom.rawExpression, customExpr)
+  })
+
   test('shows the magi-2 base price per second and applies the group discount', () => {
     const display = buildModelCardPriceDisplay(
       tokenModel({

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { restoreBrowserGlobalsAfterEach } from '../../tests/browser-globals'
 import { beforeEach, describe, test } from 'node:test'
 import {
   applyGoogleAnalytics,
@@ -86,6 +87,8 @@ describe('normalizeGoogleAnalyticsId', () => {
 })
 
 describe('applyGoogleAnalytics', () => {
+  restoreBrowserGlobalsAfterEach()
+
   beforeEach(installFakeDom)
 
   test('loads and configures gtag once for the current measurement ID', () => {

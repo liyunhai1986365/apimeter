@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Actual video seconds": "Durée vidéo réelle",
+    "Same price for input and output": "Même tarif en entrée et en sortie",
+    "Video resolution": "Résolution vidéo",
+    "Price (USD/s)": "Tarif (USD/s)",
+    "Input (USD/s)": "Entrée (USD/s)",
+    "Output (USD/s)": "Sortie (USD/s)",
+    "Enter a nonnegative USD/second price for every displayed rate.": "Pour chaque tarif, saisissez un prix en USD par seconde supérieur ou égal à zéro.",
     "Migrate a historical read address": "Migrer l’adresse de lecture d’une ressource existante",
     "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "Enregistrez d’abord la nouvelle adresse et les chemins du canal. Vérifiez ensuite l’identifiant public de la ressource à migrer.",
     "Resource type": "Type de ressource",

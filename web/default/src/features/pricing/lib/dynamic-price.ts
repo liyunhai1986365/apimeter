@@ -27,6 +27,10 @@ import {
   type BillingVar,
   type ParsedTier,
 } from './billing-expr'
+import {
+  parseVideoUsagePricing,
+  VIDEO_RESOLUTIONS,
+} from './video-usage-pricing'
 
 type DynamicPriceOptions = {
   tokenUnit: TokenUnit
@@ -71,7 +75,32 @@ export type DynamicTierPriceDisplayRow = {
   originalCacheWriteEntries: DynamicPriceEntry[]
 }
 
-const PRIMARY_DYNAMIC_FIELDS = new Set(['inputPrice', 'outputPrice'])
+const VIDEO_SECOND_VARS: BillingVar[] = [
+  {
+    key: 'input',
+    field: 'videoInputSecondPrice',
+    tierField: null,
+    label: 'Input',
+    shortLabel: 'Input',
+    side: 'input',
+    unit: 'second',
+  },
+  {
+    key: 'output',
+    field: 'videoOutputSecondPrice',
+    tierField: null,
+    label: 'Output',
+    shortLabel: 'Output',
+    side: 'output',
+    unit: 'second',
+  },
+]
+const PRIMARY_DYNAMIC_FIELDS = new Set([
+  'inputPrice',
+  'outputPrice',
+  'videoInputSecondPrice',
+  'videoOutputSecondPrice',
+])
 const CACHE_WRITE_LABELS = {
   '30m': 'Cache Write (30m)',
   '5m': 'Cache Write (5m)',
@@ -189,6 +218,15 @@ export function getDynamicPriceUnitLabelKey(
 
 export function getDynamicPricingTiers(model: PricingModel): ParsedTier[] {
   if (!isDynamicPricingModel(model)) return []
+  const video = parseVideoUsagePricing(model.billing_expr || '')
+  if (video) {
+    return VIDEO_RESOLUTIONS.map((label) => ({
+      label,
+      conditions: [],
+      videoInputSecondPrice: video.rates[label].input,
+      videoOutputSecondPrice: video.rates[label].output,
+    }))
+  }
   const { billingExpr } = splitBillingExprAndRequestRules(
     model.billing_expr || ''
   )
@@ -209,10 +247,15 @@ export function getDynamicPriceEntries(
 ): DynamicPriceEntry[] {
   if (!tier) return []
 
-  return BILLING_PRICING_VARS.flatMap((variable) => {
-    if (!variable.field) return []
-    const value = Number(tier[variable.field])
-    if (!Number.isFinite(value) || value < 0) return []
+  const variables =
+    tier.videoInputSecondPrice !== undefined
+      ? VIDEO_SECOND_VARS
+      : BILLING_PRICING_VARS
+  return variables
+    .flatMap((variable) => {
+      if (!variable.field) return []
+      const value = Number(tier[variable.field])
+      if (!Number.isFinite(value) || value < 0) return []
 
     return [
       {

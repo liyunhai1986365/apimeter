@@ -830,6 +830,20 @@ export const ModelRatioVisualEditor = memo(
           if (Number.isFinite(parsed)) target[name] = parsed
         }
 
+        // Keep the original formatting and grouping when an existing rule is
+        // saved or copied without editing its expression.
+        let combined = ''
+        if (data.billingMode === 'tiered_expr' && data.billingExpr?.trim()) {
+          const stored = billingExprMap[data.name] || ''
+          const parts = splitBillingExprAndRequestRules(stored)
+          const rules = data.requestRuleExpr || ''
+          combined =
+            parts.billingExpr === data.billingExpr &&
+            parts.requestRuleExpr === rules
+              ? stored
+              : combineBillingExpr(data.billingExpr, rules)
+        }
+
         targetNames.forEach((name) => {
           delete priceMap[name]
           delete ratioMap[name]
@@ -844,10 +858,6 @@ export const ModelRatioVisualEditor = memo(
           delete billingExprMap[name]
 
           if (data.billingMode === 'tiered_expr') {
-            const combined = combineBillingExpr(
-              data.billingExpr || '',
-              data.requestRuleExpr || ''
-            )
             if (combined) {
               billingModeMap[name] = 'tiered_expr'
               billingExprMap[name] = combined

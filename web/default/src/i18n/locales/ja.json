@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Actual video seconds": "動画の実利用秒数",
+    "Same price for input and output": "入力と出力に同じ単価を使用",
+    "Video resolution": "動画の解像度",
+    "Price (USD/s)": "単価（米ドル/秒）",
+    "Input (USD/s)": "入力（米ドル/秒）",
+    "Output (USD/s)": "出力（米ドル/秒）",
+    "Enter a nonnegative USD/second price for every displayed rate.": "各欄に 0 以上の秒単価を米ドルで入力してください。",
     "Migrate a historical read address": "既存リソースの読み取り先を移行",
     "Save the new channel address and paths first. Then verify a public resource ID to move its reads.": "先に新しいチャネルのアドレスとパスを保存し、公開リソース ID を検証して読み取り先を移行してください。",
     "Resource type": "リソースの種類",

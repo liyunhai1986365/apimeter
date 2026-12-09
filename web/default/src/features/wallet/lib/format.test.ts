@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { describe, test, type TestContext } from 'node:test'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 import { formatCurrency, formatPaymentAmountFromUSD } from './format'
 
-function resetCurrency(displayCurrency: 'USD' | 'CNY') {
+function resetCurrency(t: TestContext, displayCurrency: 'USD' | 'CNY') {
+  const originalState = useSystemConfigStore.getState()
+  t.after(() => useSystemConfigStore.setState(originalState, true))
   useSystemConfigStore.setState((state) => ({
     ...state,
     displayCurrency,
@@ -20,26 +22,26 @@ function resetCurrency(displayCurrency: 'USD' | 'CNY') {
 }
 
 describe('wallet currency formatting', () => {
-  test('formats local CNY payment amounts as CNY', () => {
-    resetCurrency('CNY')
+  test('formats local CNY payment amounts as CNY', (t) => {
+    resetCurrency(t, 'CNY')
 
     assert.equal(formatCurrency(73), '¥73')
   })
 
-  test('converts local CNY payment amounts back to USD for USD display', () => {
-    resetCurrency('USD')
+  test('converts local CNY payment amounts back to USD for USD display', (t) => {
+    resetCurrency(t, 'USD')
 
     assert.equal(formatCurrency(73), '$10')
   })
 
-  test('keeps provider USD payment amounts unchanged for USD display', () => {
-    resetCurrency('USD')
+  test('keeps provider USD payment amounts unchanged for USD display', (t) => {
+    resetCurrency(t, 'USD')
 
     assert.equal(formatPaymentAmountFromUSD(73), '$73')
   })
 
-  test('converts provider USD payment amounts for CNY display', () => {
-    resetCurrency('CNY')
+  test('converts provider USD payment amounts for CNY display', (t) => {
+    resetCurrency(t, 'CNY')
 
     assert.equal(formatPaymentAmountFromUSD(10), '¥73')
   })

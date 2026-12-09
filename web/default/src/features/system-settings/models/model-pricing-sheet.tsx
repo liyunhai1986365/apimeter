@@ -68,6 +68,13 @@ import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 import { formatDerivedCacheCreate1hValue } from '@/features/pricing/lib/price'
 import { formatPricingNumber } from './pricing-format'
 import { TieredPricingEditor } from './tiered-pricing-editor'
+import {
+  createVideoPricingDraft,
+  expressionForPricingTab,
+  videoPricingDraftExpression,
+  type PricingTab,
+} from './video-pricing-draft'
+import { VideoPricingFields } from './video-pricing-fields'
 
 const createModelPricingSchema = (t: (key: string) => string) =>
   z.object({
@@ -284,7 +291,8 @@ function createInitialLaneState(data?: ModelRatioData | null) {
   }
 }
 
-function getModeLabel(mode: PricingMode) {
+function getModeLabel(mode: PricingTab) {
+  if (mode === 'actual-video') return 'Actual video seconds'
   if (mode === 'per-request') return 'Per-request'
   if (mode === 'tiered_expr') return 'Expression'
   return 'Per-token'
@@ -364,11 +372,12 @@ function buildPreviewRows(
     {
       key: 'createCache1h',
       label: t('Cache Write (1h) Price'),
-      value: laneEnabled.createCache1h && lanePrices.createCache1h
-        ? `$${lanePrices.createCache1h}`
-        : laneEnabled.createCache && lanePrices.createCache
-          ? `$${formatDerivedCacheCreate1hValue(lanePrices.createCache)}`
-          : t('Empty'),
+      value:
+        laneEnabled.createCache1h && lanePrices.createCache1h
+          ? `$${lanePrices.createCache1h}`
+          : laneEnabled.createCache && lanePrices.createCache
+            ? `$${formatDerivedCacheCreate1hValue(lanePrices.createCache)}`
+            : t('Empty'),
     },
     {
       key: 'image',
@@ -439,7 +448,8 @@ export function ModelPricingEditorPanel({
   className,
 }: ModelPricingEditorPanelProps) {
   const { t } = useTranslation()
-  const [pricingMode, setPricingMode] = useState<PricingMode>('per-token')
+  const [pricingTab, setPricingTab] = useState<PricingTab>('per-token')
+  const pricingMode = pricingTab === 'actual-video' ? 'tiered_expr' : pricingTab
   const [promptPrice, setPromptPrice] = useState('')
   const [lanePrices, setLanePrices] = useState<Record<LaneKey, string>>({
     ...EMPTY_LANE_PRICES,
@@ -448,6 +458,18 @@ export function ModelPricingEditorPanel({
     ...EMPTY_LANE_ENABLED,
   })
   const [billingExpr, setBillingExpr] = useState('')
+  const [videoDraft, setVideoDraft] = useState(() =>
+    createVideoPricingDraft('')
+  )
+  const videoExpr = useMemo(
+    () => videoPricingDraftExpression(videoDraft),
+    [videoDraft]
+  )
+  const effectiveBillingExpr = expressionForPricingTab(
+    pricingTab,
+    billingExpr,
+    videoExpr
+  )
   const [requestRuleExpr, setRequestRuleExpr] = useState('')
   const [previewOpen, setPreviewOpen] = useState(true)
   const isEditMode = !!editData
@@ -470,6 +492,8 @@ export function ModelPricingEditorPanel({
 
   useEffect(() => {
     const nextLaneState = createInitialLaneState(editData)
+    const nextVideoDraft = createVideoPricingDraft(editData?.billingExpr ?? '')
+    setVideoDraft(nextVideoDraft)
 
     if (editData) {
       form.reset({
@@ -484,13 +508,11 @@ export function ModelPricingEditorPanel({
         audioRatio: editData.audioRatio || '',
         audioCompletionRatio: editData.audioCompletionRatio || '',
       })
-      setPricingMode(
-        editData.billingMode === 'tiered_expr'
-          ? 'tiered_expr'
-          : editData.price
-            ? 'per-request'
-            : 'per-token'
-      )
+      if (editData.billingMode === 'tiered_expr') {
+        setPricingTab(nextVideoDraft.source ? 'actual-video' : 'tiered_expr')
+      } else {
+        setPricingTab(editData.price ? 'per-request' : 'per-token')
+      }
       setBillingExpr(editData.billingExpr || '')
       setRequestRuleExpr(editData.requestRuleExpr || '')
     } else {
@@ -506,7 +528,7 @@ export function ModelPricingEditorPanel({
         audioRatio: '',
         audioCompletionRatio: '',
       })
-      setPricingMode('per-token')
+      setPricingTab('per-token')
       setBillingExpr('')
       setRequestRuleExpr('')
     }
@@ -630,11 +652,13 @@ export function ModelPricingEditorPanel({
   }
 
   const handleModeChange = (value: string) => {
-    const nextMode = value as PricingMode
-    setPricingMode(nextMode)
-    if (nextMode === 'tiered_expr' && !billingExpr) {
+    const nextTab = value as PricingTab
+    if (pricingTab === 'actual-video') {
+      if (videoExpr !== null) setBillingExpr(videoExpr)
+    } else if (nextTab === 'tiered_expr' && !billingExpr) {
       setBillingExpr('tier("base", p * 0 + c * 0)')
     }
+    setPricingTab(nextTab)
   }
 
   const watchedValues = form.watch()
@@ -643,7 +667,7 @@ export function ModelPricingEditorPanel({
       buildPreviewRows(
         watchedValues,
         pricingMode,
-        billingExpr,
+        effectiveBillingExpr ?? '',
         requestRuleExpr,
         promptPrice,
         lanePrices,
@@ -651,7 +675,7 @@ export function ModelPricingEditorPanel({
         t
       ),
     [
-      billingExpr,
+      effectiveBillingExpr,
       laneEnabled,
       lanePrices,
       pricingMode,
@@ -709,6 +733,7 @@ export function ModelPricingEditorPanel({
   }, [editData, laneEnabled, lanePrices, pricingMode, promptPrice, t])
 
   const handleSubmit = (values: ModelPricingFormValues) => {
+    if (effectiveBillingExpr === null) return
     if (
       pricingMode === 'per-token' &&
       toNumberOrNull(promptPrice) === null &&
@@ -748,7 +773,7 @@ export function ModelPricingEditorPanel({
     }
 
     if (pricingMode === 'tiered_expr') {
-      data.billingExpr = billingExpr
+      data.billingExpr = effectiveBillingExpr
       data.requestRuleExpr = requestRuleExpr
     }
 
@@ -777,7 +802,7 @@ export function ModelPricingEditorPanel({
             </p>
           </div>
           <Badge variant={getModeBadgeVariant(pricingMode)}>
-            {t(getModeLabel(pricingMode))}
+            {t(getModeLabel(pricingTab))}
           </Badge>
         </div>
       </div>
@@ -824,14 +849,17 @@ export function ModelPricingEditorPanel({
                 )}
               />
 
-              <Tabs value={pricingMode} onValueChange={handleModeChange}>
-                <TabsList className='grid w-full grid-cols-3'>
+              <Tabs value={pricingTab} onValueChange={handleModeChange}>
+                <TabsList className='grid w-full grid-cols-2 group-data-horizontal/tabs:h-auto sm:grid-cols-4'>
                   <TabsTrigger value='per-token'>{t('Per-token')}</TabsTrigger>
                   <TabsTrigger value='per-request'>
                     {t('Per-request')}
                   </TabsTrigger>
                   <TabsTrigger value='tiered_expr'>
                     {t('Expression')}
+                  </TabsTrigger>
+                  <TabsTrigger value='actual-video'>
+                    {t('Actual video seconds')}
                   </TabsTrigger>
                 </TabsList>
 
@@ -926,8 +954,19 @@ export function ModelPricingEditorPanel({
                     modelName={watchedValues.name}
                     billingExpr={billingExpr}
                     requestRuleExpr={requestRuleExpr}
-                    onBillingExprChange={setBillingExpr}
+                    onBillingExprChange={(next) => {
+                      setBillingExpr(next)
+                      const nextDraft = createVideoPricingDraft(next)
+                      if (nextDraft.source || videoExpr !== null)
+                        setVideoDraft(nextDraft)
+                    }}
                     onRequestRuleExprChange={setRequestRuleExpr}
+                  />
+                </TabsContent>
+                <TabsContent value='actual-video'>
+                  <VideoPricingFields
+                    draft={videoDraft}
+                    onChange={setVideoDraft}
                   />
                 </TabsContent>
               </Tabs>
@@ -995,7 +1034,7 @@ export function ModelPricingEditorPanel({
               <Button type='button' variant='outline' onClick={onCancel}>
                 {t('Cancel')}
               </Button>
-              <Button type='submit'>
+              <Button type='submit' disabled={effectiveBillingExpr === null}>
                 {isEditMode ? t('Update') : t('Add')}
               </Button>
             </div>

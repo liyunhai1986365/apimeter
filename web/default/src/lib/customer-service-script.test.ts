@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { restoreBrowserGlobalsAfterEach } from '../../tests/browser-globals'
 import { describe, test } from 'node:test'
 import {
   applyCustomerServiceScript,
@@ -162,6 +163,8 @@ describe('extractScriptSrc', () => {
 })
 
 describe('applyCustomerServiceScript', () => {
+  restoreBrowserGlobalsAfterEach()
+
   test('keeps Tidio hidden after close until the current page is reloaded', () => {
     installFakeDom()
     resetCustomerServiceScriptDismissal()
@@ -239,6 +242,8 @@ describe('applyCustomerServiceScript', () => {
 })
 
 describe('openCustomerServiceChat', () => {
+  restoreBrowserGlobalsAfterEach()
+
   test('shows and opens a ready Tidio widget', () => {
     installFakeDom()
     let shown = 0
