@@ -17,6 +17,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -28,6 +30,114 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSingleChannelStreamWithAndWithoutPing(t *testing.T) {
+	const modelName = "gpt-6.1-sol"
+	const payload = `{"model":"gpt-6.1-sol","stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"low","prompt_cache_key":"chat-audit-A","prompt_cache_options":{"mode":"implicit","ttl":"30m"},"messages":[{"role":"user","content":"hi"}]}`
+	const rejection = `{"error":{"message":"prompt_cache_options is not supported on this model","type":"invalid_request_error","code":"invalid_parameter"}}`
+	const answer = `{"choices":[{"index":0,"delta":{"content":"test answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`
+	for _, outcome := range []string{"HTTP rejection", "SSE rejection", "success"} {
+		t.Run(outcome, func(t *testing.T) {
+			var calls atomic.Int32
+			outbound := make(chan string, 2)
+			release := make(chan struct{})
+			var once sync.Once
+			finishWait := func() { once.Do(func() { close(release) }) }
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				data, err := io.ReadAll(r.Body)
+				if !assert.NoError(t, err) || !assert.LessOrEqual(t, n, int32(2)) {
+					return
+				}
+				outbound <- string(data)
+				if outcome == "HTTP rejection" {
+					w.Header().Set("Content-Type", "application/json")
+				} else {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.(http.Flusher).Flush()
+				}
+				if n == 2 {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				switch outcome {
+				case "HTTP rejection":
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, rejection)
+				case "SSE rejection":
+					_, _ = io.WriteString(w, ": PING\n\ndata: "+rejection+"\n\n")
+				case "success":
+					_, _ = io.WriteString(w, "data: "+answer+"\n\ndata: [DONE]\n\n")
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			r := seedanceTestRouter(t, upstream.URL, "local", modelName) // One channel, zero retries.
+			r.POST("/v1/chat/completions", middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAI) })
+			require.NoError(t, model.DB.AutoMigrate(&model.BillingStatementEvent{}))
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 20).Update("type", constant.ChannelTypeOpenAI).Error)
+			gateway := httptest.NewServer(r)
+			t.Cleanup(gateway.Close)
+			defer finishWait()
+			cfg := operation_setting.GetGeneralSetting()
+			oldEnabled, oldInterval, oldTimeout := cfg.PingIntervalEnabled, cfg.PingIntervalSeconds, constant.StreamingTimeout
+			oldErrorLog, oldConsumeLog := constant.ErrorLogEnabled, common.LogConsumeEnabled
+			t.Cleanup(func() {
+				cfg.PingIntervalEnabled, cfg.PingIntervalSeconds, constant.StreamingTimeout = oldEnabled, oldInterval, oldTimeout
+				constant.ErrorLogEnabled, common.LogConsumeEnabled = oldErrorLog, oldConsumeLog
+			})
+			cfg.PingIntervalSeconds, constant.StreamingTimeout = 1, 10
+			constant.ErrorLogEnabled, common.LogConsumeEnabled = true, true
+			client := &http.Client{Timeout: 8 * time.Second}
+			for i, enabled := range []bool{false, true} {
+				cfg.PingIntervalEnabled = enabled
+				req, err := http.NewRequest(http.MethodPost, gateway.URL+"/v1/chat/completions", strings.NewReader(payload))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer seedancetest1")
+				resp, err := client.Do(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				reader := bufio.NewReader(resp.Body)
+				if enabled {
+					line, err := reader.ReadString('\n')
+					require.NoError(t, err)
+					require.Equal(t, ": PING\n", line)
+					finishWait()
+				}
+				body, err := io.ReadAll(reader)
+				require.NoError(t, err)
+				require.EqualValues(t, i+1, calls.Load())
+				var logs []model.Log
+				require.NoError(t, model.LOG_DB.Where("request_id = ?", resp.Header.Get(common.RequestIdKey)).Find(&logs).Error)
+				require.Len(t, logs, 1)
+				if outcome == "success" {
+					require.Equal(t, http.StatusOK, resp.StatusCode)
+					require.Contains(t, string(body), "test answer")
+					require.Contains(t, string(body), "data: [DONE]")
+					require.Equal(t, model.LogTypeConsume, logs[0].Type)
+					require.Positive(t, logs[0].Quota)
+					continue
+				}
+				require.Equal(t, model.LogTypeError, logs[0].Type)
+				require.Zero(t, logs[0].Quota)
+				require.Contains(t, string(body), "prompt_cache_options is not supported on this model")
+				if enabled {
+					require.Equal(t, http.StatusOK, resp.StatusCode)
+					require.Contains(t, string(body), "data: {")
+				} else {
+					require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+					require.JSONEq(t, `{"error":{"message":"prompt_cache_options is not supported on this model","type":"invalid_request_error","param":"","code":"invalid_parameter"}}`, string(body))
+				}
+			}
+			withoutPing, withPing := <-outbound, <-outbound
+			require.JSONEq(t, payload, withoutPing)
+			require.Equal(t, withoutPing, withPing)
+		})
+	}
+}
 
 func TestRelayKeepAliveDuringImagePreparation(t *testing.T) {
 	settings := operation_setting.GetGeneralSetting()

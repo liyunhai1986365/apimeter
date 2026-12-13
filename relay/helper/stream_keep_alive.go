@@ -97,10 +97,14 @@ func ResponseStarted(c *gin.Context) bool {
 	if c == nil || c.Writer == nil {
 		return false
 	}
-	if writer, ok := c.Writer.(*streamKeepAliveWriter); ok {
-		return writer.started.Load()
+	writer := c.Writer
+	if wallet, ok := writer.(*WalletResponse); ok {
+		writer = wallet.ResponseWriter
 	}
-	return c.Writer.Written()
+	if keepAlive, ok := writer.(*streamKeepAliveWriter); ok {
+		return keepAlive.started.Load()
+	}
+	return writer.Written()
 }
 
 // StopStreamKeepAlive joins the pinger before changing response headers or
@@ -119,25 +123,26 @@ func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
 	if c == nil || c.Writer == nil || c.Request == nil || requestContextDone(c) {
 		return func() {}
 	}
-	started := &atomic.Bool{}
-	if writer, ok := c.Writer.(*WalletResponse); ok {
-		if _, active := writer.ResponseWriter.(*streamKeepAliveWriter); active {
-			return func() {}
-		}
+	// Keep the pinger beneath the per-attempt wallet buffer. Its output
+	// state must survive when the controller releases or discards the buffer.
+	target := &c.Writer
+	if wallet, ok := c.Writer.(*WalletResponse); ok {
+		target = &wallet.ResponseWriter
 	}
-	if previous, ok := c.Writer.(*streamKeepAliveWriter); ok {
+	started := &atomic.Bool{}
+	if previous, ok := (*target).(*streamKeepAliveWriter); ok {
 		if previous.started.Load() {
 			return func() {}
 		}
 		select {
 		case <-previous.done:
-			c.Writer = previous.ResponseWriter
+			*target = previous.ResponseWriter
 			started = previous.started
 		default:
 			return func() {}
 		}
 	} else {
-		started.Store(c.Writer.Written())
+		started.Store((*target).Written())
 		if started.Load() {
 			return func() {}
 		}
@@ -148,9 +153,9 @@ func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
 	SetEventStreamHeaders(c)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 120*time.Minute)
 	pingContext := c.Copy()
-	pingContext.Writer = c.Writer
-	writer := &streamKeepAliveWriter{ResponseWriter: c.Writer, cancel: cancel, done: make(chan struct{}), pingContext: pingContext, started: started}
-	c.Writer = writer
+	pingContext.Writer = *target
+	writer := &streamKeepAliveWriter{ResponseWriter: *target, cancel: cancel, done: make(chan struct{}), pingContext: pingContext, started: started}
+	*target = writer
 	go writer.keepAlive(ctx, interval)
 	return writer.stop
 }

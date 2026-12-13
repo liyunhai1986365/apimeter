@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -17,6 +20,47 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUpstreamSSERejectionRefundsWalletAndToken(t *testing.T) {
+	const modelName = "gpt-6.1-sol"
+	const initialQuota = 100000
+	const frame = `{"error":{"message":"gpt-6.1-sol does not support reasoning effort \"none\"; use low, medium, high, xhigh or max","type":"invalid_request_error","param":"","code":null}}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, ": PING\n\ndata: "+frame+"\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(upstream.Close)
+	r := seedanceTestRouter(t, upstream.URL, "local", modelName)
+	service.InitTokenEncoders()
+	oldTimeout, oldCount := constant.StreamingTimeout, constant.CountToken
+	oldConsume, oldError := common.LogConsumeEnabled, constant.ErrorLogEnabled
+	t.Cleanup(func() {
+		constant.StreamingTimeout, constant.CountToken = oldTimeout, oldCount
+		common.LogConsumeEnabled, constant.ErrorLogEnabled = oldConsume, oldError
+	})
+	constant.StreamingTimeout, constant.CountToken = 30, true
+	common.LogConsumeEnabled, constant.ErrorLogEnabled = true, true
+	require.NoError(t, model.DB.AutoMigrate(&model.BillingStatementEvent{}))
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", 1).Update("quota", initialQuota).Error)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", 1).Update("remain_quota", initialQuota).Error)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 20).Update("type", constant.ChannelTypeOpenAI).Error)
+	r.POST("/v1/chat/completions", middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAI) })
+
+	resp := seedanceCall(r, http.MethodPost, "/v1/chat/completions", `{"model":"gpt-6.1-sol","stream":true,"reasoning_effort":"none","messages":[{"role":"user","content":"hello"}]}`, 1)
+	require.Contains(t, resp.Body.String(), "does not support reasoning effort")
+	var user model.User
+	var token model.Token
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	require.NoError(t, model.DB.First(&token, 1).Error)
+	require.Equal(t, initialQuota, user.Quota)
+	require.Equal(t, initialQuota, token.RemainQuota)
+	require.Zero(t, user.UsedQuota)
+	var logs []model.Log
+	require.NoError(t, model.LOG_DB.Where("request_id = ?", resp.Header().Get(common.RequestIdKey)).Find(&logs).Error)
+	require.Len(t, logs, 1)
+	require.Equal(t, model.LogTypeError, logs[0].Type)
+	require.Equal(t, http.StatusBadRequest, resp.Code)
+}
 
 func TestInterruptedStreamNeverRetriesOrFallsBack(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())

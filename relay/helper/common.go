@@ -116,6 +116,18 @@ func PingData(c *gin.Context) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
+	// The scanner takes over after preparation. Keep its heartbeats out of
+	// business-write tracking, including when a wallet owns the stream.
+	writer := c.Writer
+	if wallet, ok := writer.(*WalletResponse); ok {
+		if wallet.terminal || wallet.streamFrame.Len() != 0 {
+			return nil
+		}
+		writer = wallet.ResponseWriter
+	}
+	if keepAlive, ok := writer.(*streamKeepAliveWriter); ok {
+		return keepAlive.ping()
+	}
 	if _, err := c.Writer.Write([]byte(": PING\n\n")); err != nil {
 		return fmt.Errorf("write ping data failed: %w", err)
 	}

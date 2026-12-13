@@ -11,11 +11,61 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestStreamErrorEnvelopeStopsBeforeEstimatedUsage(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const rejection = `{"error":{"type":"invalid_request_error","message":"unsupported effort","param":"reasoning_effort","code":null}}`
+	for name, handler := range map[string]func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError){
+		"chat": OaiStreamHandler, "responses": OaiResponsesStreamHandler,
+		"chat to responses": OaiChatToResponsesStreamHandler, "responses to chat": OaiResponsesToChatStreamHandler,
+		"buffered responses to chat": OaiResponsesToChatBufferedStreamHandler,
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := ": PING\n\ndata: " + rejection + "\n\ndata: [DONE]\n\n"
+			c, w, resp, info := newResponsesChatTestContext(t, body, true)
+			info.SetEstimatePromptTokens(900)
+			usage, failure := handler(c, info, resp)
+			require.Nil(t, usage)
+			require.ErrorContains(t, failure, "unsupported effort")
+			require.Equal(t, http.StatusBadRequest, failure.StatusCode)
+			require.Equal(t, "reasoning_effort", failure.ToOpenAIError().Param)
+			require.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+			require.Empty(t, w.Body.String())
+		})
+	}
+}
+
+func TestChatStreamFailureSettlesOnlyReportedUsage(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const body = "data: " + `{"error":null,"choices":[{"delta":{"content":"partial answer"}}],"usage":{"prompt_tokens":13}}` + "\n\n" +
+		"data: " + `{"error":{"message":"upstream stopped"},"usage":{"completion_tokens":2}}` + "\n\n" +
+		"data: " + `{"choices":[],"usage":{"total_tokens":999}}` + "\n\ndata: [DONE]\n\n"
+	for _, handler := range []func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError){OaiStreamHandler, OaiChatToResponsesStreamHandler} {
+		c, w, resp, info := newResponsesChatTestContext(t, body, true)
+		info.SetEstimatePromptTokens(900)
+		usage, failure := handler(c, info, resp)
+		require.ErrorContains(t, failure, "upstream stopped")
+		require.NotNil(t, usage)
+		require.Equal(t, 13, usage.PromptTokens)
+		require.Equal(t, 2, usage.CompletionTokens)
+		require.Equal(t, 15, usage.TotalTokens)
+		var billable *relaycommon.StreamUsageError
+		require.ErrorAs(t, failure, &billable)
+		require.Contains(t, w.Body.String(), "partial answer")
+		require.NotContains(t, w.Body.String(), "[DONE]")
+		require.NotContains(t, w.Body.String(), "response.completed")
+	}
+}
 
 func TestOaiStreamHandlerCompletesReportedUsage(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout

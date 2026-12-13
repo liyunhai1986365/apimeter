@@ -117,6 +117,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var responseTextBuilder strings.Builder
 	var toolCount int
 	var reports chatStreamUsage
+	var streamErr *types.NewAPIError
 	var lastFrame, pendingChoice string
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
@@ -126,10 +127,6 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			return
 		}
 		lastFrame = data
-		collectStreamFunctionCallNames(data, seenStreamToolCalls, &streamFunctionCallNames)
-		if err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount); err != nil {
-			sr.Error(err)
-		}
 		reports.observeCache(info.ChannelType, data)
 		raw := gjson.Get(data, "usage")
 		if raw.IsObject() {
@@ -137,6 +134,14 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				sr.Error(err)
 			}
 			data, _ = sjson.Delete(data, "usage")
+		}
+		if streamErr = streamEnvelopeError(data); streamErr != nil {
+			sr.Stop(streamErr)
+			return
+		}
+		collectStreamFunctionCallNames(lastFrame, seenStreamToolCalls, &streamFunctionCallNames)
+		if err := processTokenData(info.RelayMode, lastFrame, &responseTextBuilder, &toolCount); err != nil {
+			sr.Error(err)
 		}
 		if raw.Exists() && isUsageOnlyFrame(data) {
 			return
@@ -156,6 +161,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	})
 
+	if streamErr != nil {
+		return reports.failure(info, streamErr)
+	}
 	usage, public, err := reports.finish(c, info, responseTextBuilder.String(), toolCount)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)

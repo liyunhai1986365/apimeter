@@ -178,9 +178,15 @@ type responsesStreamOutcome struct {
 	terminal *dto.OpenAIResponsesResponse
 }
 
-func (s *responsesStreamOutcome) observe(event *dto.ResponsesStreamResponse) {
+func (s *responsesStreamOutcome) observe(event *dto.ResponsesStreamResponse, data string) *types.NewAPIError {
 	if event.Response != nil && event.Response.Usage != nil {
 		s.reported = event.Response.Usage
+	}
+	if err := streamEnvelopeError(data); err != nil {
+		return err
+	}
+	if failure := event.StreamError(); failure != nil {
+		return types.WithOpenAIError(*failure, http.StatusBadGateway)
 	}
 	switch event.Type {
 	case "response.completed", "response.done", "response.incomplete":
@@ -195,6 +201,7 @@ func (s *responsesStreamOutcome) observe(event *dto.ResponsesStreamResponse) {
 		}
 		s.terminal = event.Response
 	}
+	return nil
 }
 
 func failedResponsesUsage(reported *dto.Usage, err *types.NewAPIError) (*dto.Usage, *types.NewAPIError) {
@@ -243,9 +250,8 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			logger.LogError(c, "failed to unmarshal buffered responses stream event: "+err.Error())
 			return reported.failure(types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError))
 		}
-		reported.observe(&streamResp)
-		if failure := streamResp.StreamError(); failure != nil {
-			return reported.failure(types.WithOpenAIError(*failure, http.StatusBadGateway))
+		if failure := reported.observe(&streamResp, data); failure != nil {
+			return reported.failure(failure)
 		}
 		accumulator.ProcessEvent(&streamResp)
 		if reported.terminal != nil {
@@ -392,9 +398,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
-		reported.observe(&streamResp)
-		if failure := streamResp.StreamError(); failure != nil {
-			streamErr = types.WithOpenAIError(*failure, http.StatusBadGateway)
+		if streamErr = reported.observe(&streamResp, data); streamErr != nil {
 			sr.Stop(streamErr)
 			return
 		}

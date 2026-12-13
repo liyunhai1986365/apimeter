@@ -106,6 +106,33 @@ func TestStreamKeepAliveNestedLifetimeAndRestart(t *testing.T) {
 	require.False(t, ResponseStarted(c), "restarting after an attempt must preserve ping-only state")
 }
 
+func TestWalletStreamKeepAliveAcrossAttempts(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	wallet := &WalletResponse{ResponseWriter: c.Writer}
+	c.Writer = wallet
+	stop := StartStreamKeepAlive(c, time.Millisecond)
+	defer stop()
+	require.Eventually(t, c.Writer.Written, time.Second, time.Millisecond)
+	stop()
+	require.NoError(t, PingData(c)) // The scanner has taken over from the preparation pinger.
+	require.False(t, ResponseStarted(c))
+	require.NoError(t, wallet.Finish(false))
+	c.Writer = wallet.ResponseWriter
+	require.False(t, ResponseStarted(c))
+
+	next := &WalletResponse{ResponseWriter: c.Writer}
+	c.Writer = next
+	StartStreamKeepAlive(c, time.Hour)()
+	_, err := c.Writer.WriteString("data: answer\n\n")
+	require.NoError(t, err)
+	require.NoError(t, PingData(c))
+	c.Writer = next.ResponseWriter
+	require.True(t, ResponseStarted(c))
+	require.Contains(t, recorder.Body.String(), "data: answer\n\n: PING\n\n")
+}
+
 func TestStreamKeepAliveCancellationJoinsWriter(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx, cancel := context.WithCancel(context.Background())

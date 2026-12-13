@@ -2,6 +2,7 @@ package openai
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,7 +15,35 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
+
+// Some compatible upstreams return HTTP 200 and put the rejection in an SSE
+// data frame. Only inspect its top-level error field, never generated text.
+func streamEnvelopeError(data string) *types.NewAPIError {
+	raw := gjson.Get(data, "error")
+	var failure types.OpenAIError
+	switch {
+	case raw.IsObject():
+		if err := common.UnmarshalJsonStr(raw.Raw, &failure); err != nil {
+			return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		if failure.Message == "" && failure.Type == "" && failure.Code == nil {
+			return nil
+		}
+	case raw.Type == gjson.String && strings.TrimSpace(raw.Str) != "":
+		failure.Message = raw.Str
+	default:
+		return nil
+	}
+	status := http.StatusBadGateway
+	if code, ok := failure.Code.(float64); ok && code >= 400 && code <= 599 && code == float64(int(code)) {
+		status = int(code)
+	} else if failure.Type == "invalid_request_error" {
+		status = http.StatusBadRequest
+	}
+	return types.WithOpenAIError(failure, status)
+}
 
 // 辅助函数
 func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {

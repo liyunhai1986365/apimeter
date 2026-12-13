@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -154,16 +155,46 @@ func (s *chatStreamUsage) observeCache(channel int, frame string) {
 	}
 }
 
-func (s *chatStreamUsage) finish(c *gin.Context, info *relaycommon.RelayInfo, text string, tools int) (*dto.Usage, json.RawMessage, error) {
+func (s *chatStreamUsage) reportedUsage(info *relaycommon.RelayInfo) (*dto.Usage, []byte, error) {
 	for k, v := range map[string]*int{"prompt_tokens": s.counts.prompt, "completion_tokens": s.counts.completion, "total_tokens": s.counts.total} {
 		if v != nil {
 			s.fields[k] = strconv.AppendInt(nil, int64(*v), 10)
 		}
 	}
-	body, _ := common.Marshal(map[string]any{"usage": s.fields})
-	var usage dto.Usage
-	raw := gjson.GetBytes(body, "usage")
-	if err := common.UnmarshalJsonStr(raw.Raw, &usage); err != nil {
+	body, err := common.Marshal(map[string]any{"usage": s.fields})
+	if err != nil {
+		return nil, nil, err
+	}
+	var snapshot dto.SimpleResponse
+	if err := common.Unmarshal(body, &snapshot); err != nil {
+		return nil, nil, err
+	}
+	usage := &snapshot.Usage
+	applyUsagePostProcessing(info, usage, body)
+	if usage.PromptTokensDetails.CachedTokens == 0 {
+		usage.PromptTokensDetails.CachedTokens = s.cached
+	}
+	return usage, body, nil
+}
+
+// Failure settlement may use an upstream snapshot, never a local estimate.
+func (s *chatStreamUsage) failure(info *relaycommon.RelayInfo, apiErr *types.NewAPIError) (*dto.Usage, *types.NewAPIError) {
+	if s.fields == nil && s.cached == 0 {
+		return nil, apiErr
+	}
+	usage, _, err := s.reportedUsage(info)
+	if err != nil {
+		return nil, apiErr
+	}
+	if s.counts.total == nil {
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	}
+	return usage, relaycommon.WithStreamUsage(apiErr, usage)
+}
+
+func (s *chatStreamUsage) finish(c *gin.Context, info *relaycommon.RelayInfo, text string, tools int) (*dto.Usage, json.RawMessage, error) {
+	usage, body, err := s.reportedUsage(info)
+	if err != nil {
 		return nil, nil, err
 	}
 	prompt := func() int {
@@ -174,15 +205,11 @@ func (s *chatStreamUsage) finish(c *gin.Context, info *relaycommon.RelayInfo, te
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		return service.EstimateTokenByModel(info.UpstreamModelName, text) + tools*7
 	}
-	body, err := fillMissingChatUsage(body, &usage, prompt, completion)
+	body, err = fillMissingChatUsage(body, usage, prompt, completion)
 	if err != nil {
 		return nil, nil, err
 	}
-	applyUsagePostProcessing(info, &usage, body)
-	if usage.PromptTokensDetails.CachedTokens == 0 {
-		usage.PromptTokensDetails.CachedTokens = s.cached
-	}
-	return &usage, json.RawMessage(gjson.GetBytes(body, "usage").Raw), nil
+	return usage, json.RawMessage(gjson.GetBytes(body, "usage").Raw), nil
 }
 
 // Never discard a tool, finish reason, or vendor event along with its usage.
