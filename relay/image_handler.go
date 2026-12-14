@@ -42,9 +42,14 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		info.PriceData.AddOtherRatio("n", float64(n))
 	}
 	info.OutboundImageCount = nil
+	info.BillingImageCount = nil
 	// Response handling can change IsStream. Each channel attempt must start
 	// with the original client intent, including after a JSON upstream error.
 	info.IsStream = imageReq.IsStream(c.Request)
+	info.TrackSyncImageClient(c)
+	if canceled := info.SyncImageCancellation(c); canceled != nil {
+		return canceled
+	}
 
 	request, err := common.DeepCopy(imageReq)
 	if err != nil {
@@ -152,6 +157,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 	originalWriter := c.Writer
 
+	if canceled := info.SyncImageCancellation(c); canceled != nil {
+		return canceled
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		return newImageSubmitUncertainError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
@@ -257,15 +265,27 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		return nil
 	}
 
+	if !responseCapture.HasBody() {
+		return newImageSubmitUncertainError(fmt.Errorf("image response body is empty"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
+	// Some adapters only convert the upstream payload. Confirm their images
+	// before estimating usage or falling back to the requested quantity.
+	if info.IsSyncImageRequest() && info.BillingImageCount == nil {
+		count := relaycommon.ImageResponseCount(responseCapture.BodyBytes())
+		if count == 0 {
+			return newImageSubmitUncertainError(fmt.Errorf("image response contains no completed images"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		info.UpdateImageCount(count)
+	}
 	usageData := usage.(*dto.Usage)
 	estimatedUsage := ensureEstimatedImageUsageIfMissing(info, request, usageData)
-	if responseCapture.HasBody() && (estimatedUsage || isLocalImageAsyncWorker(c)) {
+	if estimatedUsage || isLocalImageAsyncWorker(c) {
 		if body, injected := imageResponseBodyWithUsage(responseCapture.BodyBytes(), usageData); injected {
 			responseCapture.ReplaceBody(responseCapture.Status(), body)
 		}
 	}
 
-	if responseCapture.HasBody() && !responseNormalized {
+	if !responseNormalized && !relaycommon.SyncImageClientCanceled(c) {
 		// Resolved tasks and split results already passed the storage policy.
 		body, normalized, err := normalizeOpenAIImageResponseByFormat(c, info, responseCapture.BodyBytes())
 		if err != nil {
@@ -322,13 +342,13 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if !isLocalImageAsyncWorker(c) {
 		service.PostTextConsumeQuota(c, info, usageData, logContent)
 	}
+	if relaycommon.SyncImageClientCanceled(c) {
+		return nil
+	}
 	if wrapped, wrapErr := maybeWrapImageResponse(c, info, responseCapture.BodyBytes(), usageData); wrapErr != nil {
 		return wrapErr
 	} else if wrapped {
 		return nil
-	}
-	if !responseCapture.HasBody() {
-		return newImageSubmitUncertainError(fmt.Errorf("image response body is empty"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
 	logImageCapturedResponse(c, responseCapture)
 	if err := responseCapture.WriteCaptured(); err != nil {

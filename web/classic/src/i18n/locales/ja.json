@@ -1257,6 +1257,7 @@
     "容器配置": "Container Configuration",
     "容器配置更新成功": "Container configuration updated successfully",
     "容器销毁请求已提交": "Container deletion request submitted",
+    "客户端已取消请求": "クライアントがリクエストをキャンセル",
     "密码": "パスワード",
     "密码修改成功！": "パスワードの変更に成功しました",
     "密码已复制到剪贴板：": "パスワードがクリップボードにコピーされました：",

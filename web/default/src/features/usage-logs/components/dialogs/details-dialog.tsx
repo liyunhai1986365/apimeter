@@ -578,6 +578,12 @@ export function DetailsDialog(props: DetailsDialogProps) {
                   mono
                 />
               )}
+              {props.isAdmin && adminInfo?.client_canceled && (
+                <DetailRow
+                  label={t('Client canceled request')}
+                  value={t('Yes')}
+                />
+              )}
               {props.log.upstream_request_id && (
                 <DetailRow
                   label={t('Upstream Request ID')}

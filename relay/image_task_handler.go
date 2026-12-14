@@ -815,7 +815,10 @@ func convertImageAsyncResultToOpenAIResponse(c *gin.Context, info *relaycommon.R
 	}
 	for _, image := range taskResp.Data.Images {
 		imageData, err := imageTaskImageToOpenAIData(imageStorageContext(c, info), image, buildImageResponsePolicy(info))
-		if err != nil {
+		if errors.Is(err, context.Canceled) && relaycommon.SyncImageClientCanceled(c) {
+			// The completed task already supplied this image. Only delivery was interrupted.
+			imageData = dto.ImageData{Url: image.URL, B64Json: image.B64Json}
+		} else if err != nil {
 			return nil, err
 		}
 		if imageData.Url != "" || imageData.B64Json != "" {
@@ -1004,6 +1007,10 @@ func normalizeOpenAIImageResponseByFormat(c *gin.Context, info *relaycommon.Rela
 			URL:     stringFromImageMap(image, "url"),
 			B64Json: stringFromImageMap(image, "b64_json", "base64", "image_base64", "imageBase64"),
 		}, policy)
+		if errors.Is(err, context.Canceled) && relaycommon.SyncImageClientCanceled(c) {
+			// Keep the provider's completed response for settlement.
+			return body, false, nil
+		}
 		if err != nil {
 			return nil, false, err
 		}

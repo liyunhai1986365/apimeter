@@ -2,20 +2,58 @@ package ali
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+type failingTaskTransport struct{ calls int }
+
+func (f *failingTaskTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	f.calls++
+	return nil, io.ErrUnexpectedEOF
+}
+
+func TestAliImagePollingLimitsConsecutiveErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := &failingTaskTransport{}
+		previous := http.DefaultTransport
+		http.DefaultTransport = transport
+		defer func() { http.DefaultTransport = previous }()
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		info := &relaycommon.RelayInfo{
+			RelayMode:   relayconstant.RelayModeImagesGenerations,
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://example.test"},
+		}
+		_, _, err := asyncTaskWait(c, info, "pending")
+		require.ErrorContains(t, err, "timeout")
+		require.Equal(t, 20, transport.calls)
+	})
+}
+
+func TestSyncImageCancelStopsAliPolling(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx, cancel := context.WithCancel(context.Background())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil).WithContext(ctx)
+	info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeImagesGenerations}
+	cancel()
+	_, _, err := asyncTaskWait(c, info, "pending")
+	require.ErrorIs(t, err, context.Canceled)
+}
 
 func TestWanImageEditBuildsDistinctBaseAndMask(t *testing.T) {
 	var buffer bytes.Buffer

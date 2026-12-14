@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -198,7 +199,7 @@ func TestTerminalResponsesUsageAndShellDeltas(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
-	for _, event := range []string{"completed", "done", "incomplete", "failed", "cancelled", "canceled"} {
+	for _, event := range []string{"completed", "done", "incomplete", "cancelled", "canceled"} {
 		t.Run(event, func(t *testing.T) {
 			frames := []string{
 				`{"type":"response.shell_call_output_content.delta","delta":{"stdout":"hello"}}`,
@@ -217,6 +218,80 @@ func TestTerminalResponsesUsageAndShellDeltas(t *testing.T) {
 			require.Zero(t, u.CompletionTokens)
 			require.Equal(t, 100, u.TotalTokens)
 			require.Equal(t, 40, u.PromptTokensDetails.CacheWrite12hTokens())
+		})
+	}
+}
+
+func TestNativeResponsesStreamFailure(t *testing.T) {
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+	const delta = `{"type":"response.output_text.delta","delta":"partial"}`
+	const failure = `{"type":"response.failed","response":{"status":"failed","error":{"message":"stopped"}}}`
+	const rejected = `{"type":"error","code":"invalid_request_error","message":"bad input"}`
+	const snapshot = `{"type":"response.in_progress","response":{"usage":{"input_tokens":11,"output_tokens":5}}}`
+	const final = `{"type":"response.failed","response":{"error":{"message":"stopped"},"usage":{"input_tokens":12,"output_tokens":6}}}`
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		total  int
+	}{
+		{"first error", []string{rejected}, 0},
+		{"failed without usage", []string{delta, failure}, 0},
+		{"earlier usage", []string{snapshot, delta, failure}, 16},
+		{"final usage", []string{snapshot, delta, final}, 18},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "data: " + strings.Join(tc.frames, "\n\ndata: ") + "\n\ndata: [DONE]\n\n"
+			c, w, resp, info := newResponsesChatTestContext(t, body, true)
+			info.SetEstimatePromptTokens(999)
+			usage, err := OaiResponsesStreamHandler(c, info, resp)
+			require.NotNil(t, err)
+			if tc.total == 0 {
+				require.Nil(t, usage)
+			} else {
+				require.Equal(t, tc.total, usage.TotalTokens)
+				var billable *relaycommon.StreamUsageError
+				require.ErrorAs(t, err, &billable)
+			}
+			if len(tc.frames) == 1 {
+				require.Equal(t, http.StatusBadRequest, err.StatusCode)
+				require.Empty(t, w.Body.String())
+			} else {
+				require.Equal(t, 1, strings.Count(w.Body.String(), tc.frames[len(tc.frames)-1]))
+				require.True(t, common.GetContextKeyBool(c, constant.ContextKeyRelayStreamErrorSent))
+			}
+		})
+	}
+}
+
+func TestResponsesFailureMergesPartialUsage(t *testing.T) {
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+	const first = `{"type":"response.in_progress","response":{"usage":{"input_tokens":100,"output_tokens":5,"total_tokens":105,"input_tokens_details":{"cached_tokens":70,"image_tokens":4}}}}`
+	const last = `{"type":"response.failed","response":{"error":{"message":"stopped"},"usage":{"output_tokens":8,"input_tokens_details":{"image_tokens":0}}}}`
+	for _, tc := range []struct {
+		name    string
+		handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"native", OaiResponsesStreamHandler},
+		{"chat", OaiResponsesToChatStreamHandler},
+		{"buffered", OaiResponsesToChatBufferedStreamHandler},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "data: " + first + "\n\ndata: " + last + "\n\ndata: [DONE]\n\n"
+			c, _, resp, info := newResponsesChatTestContext(t, body, true)
+			info.SetEstimatePromptTokens(999)
+			usage, err := tc.handler(c, info, resp)
+			var billable *relaycommon.StreamUsageError
+			require.ErrorAs(t, err, &billable)
+			require.NotNil(t, usage)
+			require.Equal(t, 100, usage.PromptTokens)
+			require.Equal(t, 8, usage.CompletionTokens)
+			require.Equal(t, 108, usage.TotalTokens)
+			require.Equal(t, 70, usage.PromptTokensDetails.CachedTokens)
+			require.Zero(t, usage.PromptTokensDetails.ImageTokens)
 		})
 	}
 }

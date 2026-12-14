@@ -18,6 +18,8 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 )
 
 func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -175,18 +177,44 @@ func writeClaudeResponsesJSONStream(c *gin.Context, info *relaycommon.RelayInfo,
 // upstream snapshot; never estimate tokens from partially delivered text.
 type responsesStreamOutcome struct {
 	reported *dto.Usage
+	counts   chatTokenCounts
 	terminal *dto.OpenAIResponsesResponse
+}
+
+func (s *responsesStreamOutcome) observeUsage(raw gjson.Result, usage *dto.Usage) error {
+	count := func(key string) *int {
+		n := raw.Get(key)
+		if n.Type != gjson.Number {
+			return nil
+		}
+		return common.GetPointer(int(n.Int()))
+	}
+	s.counts = (chatTokenCounts{count("input_tokens"), count("output_tokens"), count("total_tokens")}).merge(s.counts)
+	if s.reported == nil {
+		s.reported = usage
+	} else {
+		// Overlay only fields present in this snapshot, including explicit zeros.
+		if err := common.UnmarshalJsonStr(raw.Raw, s.reported); err != nil {
+			return err
+		}
+	}
+	s.reported.InputTokens = lo.FromPtr(s.counts.prompt)
+	s.reported.OutputTokens = lo.FromPtr(s.counts.completion)
+	s.reported.TotalTokens = lo.FromPtr(s.counts.total)
+	return nil
 }
 
 func (s *responsesStreamOutcome) observe(event *dto.ResponsesStreamResponse, data string) *types.NewAPIError {
 	if event.Response != nil && event.Response.Usage != nil {
-		s.reported = event.Response.Usage
+		if err := s.observeUsage(gjson.Get(data, "response.usage"), event.Response.Usage); err != nil {
+			return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
 	}
 	if err := streamEnvelopeError(data); err != nil {
 		return err
 	}
 	if failure := event.StreamError(); failure != nil {
-		return types.WithOpenAIError(*failure, http.StatusBadGateway)
+		return newStreamFailure(*failure)
 	}
 	switch event.Type {
 	case "response.completed", "response.done", "response.incomplete":
@@ -196,9 +224,7 @@ func (s *responsesStreamOutcome) observe(event *dto.ResponsesStreamResponse, dat
 		if event.Type == "response.incomplete" && len(event.Response.Status) == 0 {
 			event.Response.Status = []byte(`"incomplete"`)
 		}
-		if event.Response.Usage == nil {
-			event.Response.Usage = s.reported
-		}
+		event.Response.Usage = s.reported
 		s.terminal = event.Response
 	}
 	return nil

@@ -1270,6 +1270,7 @@
     "容器配置": "Container Configuration",
     "容器配置更新成功": "Container configuration updated successfully",
     "容器销毁请求已提交": "Container deletion request submitted",
+    "客户端已取消请求": "Requête annulée par le client",
     "密码": "Mot de passe",
     "密码修改成功！": "Mot de passe changé avec succès !",
     "密码已复制到剪贴板：": "Le mot de passe a été copié dans le presse-papiers : ",

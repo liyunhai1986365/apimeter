@@ -922,6 +922,7 @@
     "Click to view full prompt": "點擊查看完整提示詞",
     "Click to view image": "點擊查看圖片",
     "Client header value": "用戶端請求頭值",
+    "Client canceled request": "用戶端已取消請求",
     "Client ID": "Client ID",
     "Client model": "客戶端 model",
     "Client model matching": "客戶端 model 匹配",

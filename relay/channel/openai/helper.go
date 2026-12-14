@@ -36,10 +36,14 @@ func streamEnvelopeError(data string) *types.NewAPIError {
 	default:
 		return nil
 	}
+	return newStreamFailure(failure)
+}
+
+func newStreamFailure(failure types.OpenAIError) *types.NewAPIError {
 	status := http.StatusBadGateway
 	if code, ok := failure.Code.(float64); ok && code >= 400 && code <= 599 && code == float64(int(code)) {
 		status = int(code)
-	} else if failure.Type == "invalid_request_error" {
+	} else if failure.Type == "invalid_request_error" || failure.Code == "invalid_request_error" {
 		status = http.StatusBadRequest
 	}
 	return types.WithOpenAIError(failure, status)

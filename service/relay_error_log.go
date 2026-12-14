@@ -5,12 +5,43 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
 
 const ginKeyRelayErrorLog = "relay_error_log"
+
+const imageCancellationLoggedKey = "image_cancellation_logged"
+
+func appendImageCancellation(c *gin.Context, adminInfo map[string]any) {
+	if relaycommon.SyncImageClientCanceled(c) {
+		adminInfo["client_canceled"] = true
+		c.Set(imageCancellationLoggedKey, true)
+	}
+}
+
+// Cancellation can arrive during delivery or while waiting to retry, after
+// the last consumption or error log has already been written.
+func FinalizeImageCancellation(c *gin.Context, failed bool) {
+	if !relaycommon.SyncImageClientCanceled(c) || c.GetBool(imageCancellationLoggedKey) {
+		return
+	}
+	var errorLogID int
+	if failed {
+		raw, _ := c.Get(ginKeyRelayErrorLog)
+		last, ok := raw.(relayAttemptLog)
+		if !ok || last.retryIndex != c.GetInt("relay_retry_index") || last.fallbackModel != c.GetString("model_fallback_model") {
+			return
+		}
+		errorLogID = last.id
+	}
+	if err := model.MarkImageClientCanceled(c, errorLogID); err != nil {
+		logger.LogError(c, "failed to record image client cancellation: "+err.Error())
+	}
+}
 
 type relayAttemptLog struct {
 	id            int
@@ -135,6 +166,7 @@ func buildRelayErrorLogOther(c *gin.Context, err *types.NewAPIError, channelId i
 func buildRelayErrorAdminInfo(c *gin.Context) map[string]interface{} {
 	adminInfo := make(map[string]interface{})
 	adminInfo["use_channel"] = c.GetStringSlice("use_channel")
+	appendImageCancellation(c, adminInfo)
 	if c.GetString("model_fallback_model") != "" {
 		adminInfo["model_fallback"] = map[string]interface{}{
 			"primary_model":  c.GetString("model_fallback_primary"),

@@ -1,12 +1,14 @@
 package ali
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -197,12 +199,12 @@ func oaiFormEdit2AliImageEdit(c *gin.Context, info *relaycommon.RelayInfo, reque
 	return &imageRequest, nil
 }
 
-func updateTask(info *relaycommon.RelayInfo, taskID string) (*AliResponse, error, []byte) {
+func updateTask(ctx context.Context, info *relaycommon.RelayInfo, taskID string) (*AliResponse, error, []byte) {
 	url := fmt.Sprintf("%s/api/v1/tasks/%s", info.ChannelBaseUrl, taskID)
 
 	var aliResponse AliResponse
 
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return &aliResponse, err, nil
 	}
@@ -218,6 +220,9 @@ func updateTask(info *relaycommon.RelayInfo, taskID string) (*AliResponse, error
 	defer resp.Body.Close()
 
 	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return &aliResponse, err, nil
+	}
 
 	var response AliResponse
 	err = common.Unmarshal(responseBody, &response)
@@ -230,47 +235,36 @@ func updateTask(info *relaycommon.RelayInfo, taskID string) (*AliResponse, error
 }
 
 func asyncTaskWait(c *gin.Context, info *relaycommon.RelayInfo, taskID string) (*AliResponse, []byte, error) {
-	waitSeconds := 10
-	step := 0
-	maxStep := 20
-
-	var taskResponse AliResponse
-	var responseBody []byte
-
-	time.Sleep(time.Duration(5) * time.Second)
-
-	for {
-		logger.LogDebug(c, "asyncTaskWait step %d/%d, wait %d seconds", step, maxStep, waitSeconds)
-		step++
-		rsp, err, body := updateTask(info, taskID)
-		responseBody = body
+	const maxStep = 20
+	ctx := info.SyncImageContext(c)
+	delay := 5 * time.Second
+	for step := 1; step <= maxStep; step++ {
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		delay = 10 * time.Second
+		logger.LogDebug(c, "asyncTaskWait step %d/%d", step, maxStep)
+		rsp, err, responseBody := updateTask(ctx, info, taskID)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
 			logger.LogWarn(c, "asyncTaskWait UpdateTask err: "+err.Error())
-			time.Sleep(time.Duration(waitSeconds) * time.Second)
 			continue
 		}
 
 		if rsp.Output.TaskStatus == "" {
-			return &taskResponse, responseBody, nil
+			return &AliResponse{}, responseBody, nil
 		}
 
 		switch rsp.Output.TaskStatus {
-		case "FAILED":
-			fallthrough
-		case "CANCELED":
-			fallthrough
-		case "SUCCEEDED":
-			fallthrough
-		case "UNKNOWN":
+		case "FAILED", "CANCELED", "SUCCEEDED", "UNKNOWN":
 			return rsp, responseBody, nil
 		}
-		if step >= maxStep {
-			break
-		}
-		time.Sleep(time.Duration(waitSeconds) * time.Second)
 	}
-
-	return nil, nil, fmt.Errorf("aliAsyncTaskWait timeout")
+	return nil, nil, errors.New("aliAsyncTaskWait timeout")
 }
 
 func responseAli2OpenAIImage(c *gin.Context, response *AliResponse, originBody []byte, info *relaycommon.RelayInfo, responseFormat string) *dto.ImageResponse {
@@ -279,9 +273,9 @@ func responseAli2OpenAIImage(c *gin.Context, response *AliResponse, originBody [
 	}
 
 	if len(response.Output.Results) > 0 {
-		imageResponse.Data = response.Output.ResultToOpenAIImageDate(c, responseFormat)
+		imageResponse.Data = response.Output.ResultToOpenAIImageDate(info.SyncImageContext(c), responseFormat)
 	} else if len(response.Output.Choices) > 0 {
-		imageResponse.Data = response.Output.ChoicesToOpenAIImageDate(c, responseFormat)
+		imageResponse.Data = response.Output.ChoicesToOpenAIImageDate(info.SyncImageContext(c), responseFormat)
 	}
 
 	imageResponse.Metadata = originBody
@@ -338,18 +332,37 @@ func aliImageHandler(a *Adaptor, c *gin.Context, resp *http.Response, info *rela
 	}
 
 	imageResponses := responseAli2OpenAIImage(c, aliResponse, originRespBody, info, responseFormat)
-	if n := aliResponse.Usage.OutputImageCount; strings.HasPrefix(info.UpstreamModelName, "qwen-image-3.0") && n != nil {
-		if *n < 0 || *n > 6 || (*n == 0 && len(imageResponses.Data) > 0) {
-			return types.NewError(fmt.Errorf("invalid Qwen Image 3.0 output count"), types.ErrorCodeBadResponseBody), nil
+	qwen3 := strings.HasPrefix(info.UpstreamModelName, "qwen-image-3.0")
+	reported := aliResponse.Usage.OutputImageCount
+	if qwen3 && reported != nil && (*reported < 0 || *reported > 6 || (*reported == 0 && len(imageResponses.Data) > 0)) {
+		return types.NewError(errors.New("invalid Qwen Image 3.0 output count"), types.ErrorCodeBadResponseBody), nil
+	}
+	if info.IsSyncImageRequest() {
+		// Failed results and text-only choices can occupy slots in a successful response.
+		imageResponses.Data = slices.DeleteFunc(imageResponses.Data, func(image dto.ImageData) bool {
+			return strings.TrimSpace(image.Url) == "" && strings.TrimSpace(image.B64Json) == ""
+		})
+		if len(imageResponses.Data) == 0 {
+			return types.NewError(errors.New("image response contains no completed images"), types.ErrorCodeBadResponseBody), nil
 		}
-		info.UpdateImageCount(int64(*n))
+		count := len(imageResponses.Data)
+		if qwen3 && reported != nil {
+			count = min(count, *reported)
+		}
+		info.UpdateImageCount(int64(count))
+		// Ali can also set n during request conversion on ratio-priced models.
+		if !info.PriceData.UsePrice && info.PriceData.HasOtherRatio("n") {
+			info.PriceData.AddOtherRatio("n", float64(count))
+		}
+	} else if qwen3 && reported != nil {
+		info.UpdateImageCount(int64(*reported))
 	} else if aliResponse.Usage.ImageCount != 0 {
 		info.PriceData.AddOtherRatio("n", float64(aliResponse.Usage.ImageCount))
 	} else if len(imageResponses.Data) != 0 {
 		info.PriceData.AddOtherRatio("n", float64(len(imageResponses.Data)))
 	}
 	var output any = imageResponses
-	if strings.HasPrefix(info.UpstreamModelName, "qwen-image-3.0") {
+	if qwen3 {
 		usage := gjson.GetBytes(originRespBody, "usage")
 		if usage.IsObject() {
 			// Keep the reported input count and size tier available to response() pricing.

@@ -8,11 +8,39 @@ import (
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
 const lastConsumeLogIDKey = "last_consume_log_id"
+
+// MarkImageClientCanceled patches a committed image log without overwriting
+// pricing or retry metadata written concurrently. Both writers create admin_info.
+func MarkImageClientCanceled(c *gin.Context, errorLogID int) error {
+	id, logType := c.GetInt(lastConsumeLogIDKey), LogTypeConsume
+	if errorLogID > 0 {
+		id, logType = errorLogID, LogTypeError
+	}
+	requestID := c.GetString(common.RequestIdKey)
+	if id <= 0 || requestID == "" {
+		return nil
+	}
+	var patch string
+	switch LOG_DB.Dialector.Name() {
+	case "sqlite":
+		patch = "json_set(other, '$.admin_info.client_canceled', json('true'))"
+	case "mysql":
+		patch = "JSON_SET(other, '$.admin_info.client_canceled', JSON_EXTRACT('true', '$'))"
+	case "postgres":
+		patch = "jsonb_set(other::jsonb, '{admin_info,client_canceled}', 'true'::jsonb)::text"
+	default:
+		return fmt.Errorf("unsupported log database %q", LOG_DB.Dialector.Name())
+	}
+	return LOG_DB.Model(&Log{}).
+		Where("id = ? AND type = ? AND request_id = ? AND user_id = ?", id, logType, requestID, common.GetContextKeyInt(c, constant.ContextKeyUserId)).
+		UpdateColumn("other", gorm.Expr(patch)).Error
+}
 
 // The log database can use a different server/version from the main database.
 var pgLogJSONValidation sync.Map // *gorm.DB -> func() bool

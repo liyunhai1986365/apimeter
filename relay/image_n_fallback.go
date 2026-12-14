@@ -40,6 +40,9 @@ func shouldSplitImageNAfterError(c *gin.Context, relayMode int, info *relaycommo
 	if info.IsStream || (info.IsAsyncImageRequest && !isLocalImageAsyncWorker(c)) || *request.N < 2 || *request.N > maxSplitImageN || apiErr.StatusCode != http.StatusBadRequest {
 		return false
 	}
+	if info.SyncImageCancellation(c) != nil {
+		return false
+	}
 
 	upstreamErr := apiErr.ToOpenAIError()
 	if strings.EqualFold(strings.TrimSpace(upstreamErr.Param), "n") {
@@ -162,10 +165,13 @@ func submitSingleSplitImageRequest(
 	if apiErr != nil {
 		return splitImageAttemptResult{apiErr: apiErr}
 	}
-	respValue, err := attemptAdaptor.DoRequest(attemptContext, attemptInfo, requestBody)
 	if closer != nil {
-		_ = closer.Close()
+		defer closer.Close()
 	}
+	if canceled := attemptInfo.SyncImageCancellation(attemptContext); canceled != nil {
+		return splitImageAttemptResult{apiErr: canceled}
+	}
+	respValue, err := attemptAdaptor.DoRequest(attemptContext, attemptInfo, requestBody)
 	if err != nil {
 		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)}
 	}
@@ -215,7 +221,7 @@ func submitSingleSplitImageRequest(
 	if !capture.HasBody() {
 		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(fmt.Errorf("image split response body is empty"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)}
 	}
-	if !responseNormalized {
+	if !responseNormalized && !relaycommon.SyncImageClientCanceled(attemptContext) {
 		body, changed, err := normalizeOpenAIImageResponseByFormat(attemptContext, attemptInfo, capture.BodyBytes())
 		if err != nil {
 			return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)}

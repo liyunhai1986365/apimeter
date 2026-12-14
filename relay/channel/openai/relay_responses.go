@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -15,7 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 )
 
 func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -83,12 +83,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	defer service.CloseResponseBodyGracefully(resp)
 
-	var usage = &dto.Usage{}
-	var counts chatTokenCounts
 	var responseTextBuilder strings.Builder
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	imageCommitted := false
-	var reported *dto.Usage
+	var outcome responsesStreamOutcome
 	var streamErr *types.NewAPIError
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -100,42 +98,17 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Error(err)
 			return
 		}
-		if streamResponse.Response != nil && streamResponse.Response.Usage != nil {
-			reported = streamResponse.Response.Usage
-		}
-		if streamErr = streamEnvelopeError(data); streamErr != nil {
+		if streamErr = outcome.observe(&streamResponse, data); streamErr != nil {
+			// Once output has started, preserve the original protocol failure
+			// and suppress the controller's second error event.
+			if helper.ResponseStarted(c) && streamResponse.StreamError() != nil {
+				sendResponsesStreamData(c, streamResponse, data)
+				common.SetContextKey(c, constant.ContextKeyRelayStreamErrorSent, true)
+			}
 			sr.Stop(streamErr)
 			return
 		}
 		sendResponsesStreamData(c, streamResponse, data)
-		switch streamResponse.Type {
-		case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
-			raw := gjson.Get(data, "response.usage")
-			if raw.IsObject() {
-				reported := func(key string) *int {
-					n := raw.Get(key)
-					if n.Type != gjson.Number {
-						return nil
-					}
-					v := int(n.Int())
-					return &v
-				}
-				counts = (chatTokenCounts{reported("input_tokens"), reported("output_tokens"), reported("total_tokens")}).merge(counts)
-				if details := raw.Get("output_tokens_details"); details.IsObject() {
-					if err := common.UnmarshalJsonStr(details.Raw, &usage.CompletionTokenDetails); err != nil {
-						sr.Error(err)
-						return
-					}
-				}
-				if details := raw.Get("input_tokens_details"); details.IsObject() {
-					// Overlay reported fields so partial cumulative frames retain prior details.
-					if err := common.UnmarshalJsonStr(details.Raw, &usage.PromptTokensDetails); err != nil {
-						sr.Error(err)
-						return
-					}
-				}
-			}
-		}
 		switch streamResponse.Type {
 		case "response.completed", "response.done":
 			if streamResponse.Response != nil {
@@ -157,7 +130,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				imageCounter.Commit(info)
 				imageCommitted = true
 			}
-		case "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+		case "response.incomplete", "response.cancelled", "response.canceled":
 			if !imageCommitted {
 				imageCounter.Reset()
 				imageCounter.Commit(info)
@@ -185,8 +158,18 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	})
 
 	if streamErr != nil {
-		return failedResponsesUsage(reported, streamErr)
+		return outcome.failure(streamErr)
 	}
+	usage := &dto.Usage{}
+	if reported := outcome.reported; reported != nil {
+		if reported.InputTokensDetails != nil {
+			usage.PromptTokensDetails = reported.InputTokensDetails.Clone()
+		}
+		if reported.OutputTokensDetails != nil {
+			usage.CompletionTokenDetails = *reported.OutputTokensDetails
+		}
+	}
+	counts := outcome.counts
 	if counts.completion != nil {
 		usage.CompletionTokens = *counts.completion
 	} else {

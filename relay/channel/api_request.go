@@ -349,7 +349,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
-	req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
+	req, err := http.NewRequestWithContext(info.SyncImageContext(c), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		return nil, errors.New("invalid upstream request URL or method")
 	}

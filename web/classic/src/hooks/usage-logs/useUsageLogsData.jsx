@@ -402,6 +402,12 @@ export const useLogsData = () => {
           value: logs[i].request_id,
         });
       }
+      if (isAdminUser && other?.admin_info?.client_canceled) {
+        expandDataLocal.push({
+          key: t('客户端已取消请求'),
+          value: t('是'),
+        });
+      }
       if (other?.ws || other?.audio) {
         expandDataLocal.push({
           key: t('语音输入'),

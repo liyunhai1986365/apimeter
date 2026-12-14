@@ -137,6 +137,7 @@ export interface LogOtherData {
   login_method?: string
   user_agent?: string
   admin_info?: {
+    client_canceled?: boolean
     upstream_transport_reason?: string
     is_multi_key?: boolean
     multi_key_index?: number

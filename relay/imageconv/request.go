@@ -2,6 +2,7 @@ package imageconv
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -243,8 +244,12 @@ func BuildOpenAIJSONEditMultipart(c *gin.Context, request dto.ImageRequest) (*by
 	if len(imageRefs) > 1 {
 		fieldName = "image[]"
 	}
+	ctx := context.Background()
+	if c != nil && c.Request != nil && !request.IsStream(c.Request) && !strings.EqualFold(strings.TrimSpace(c.Query("async")), "true") {
+		ctx = c.Request.Context()
+	}
 	for i, ref := range imageRefs {
-		data, mimeType, filename, err := imageReferenceBytes(ref, i+1)
+		data, mimeType, filename, err := imageReferenceBytes(ctx, ref, i+1)
 		if err != nil {
 			return nil, err
 		}
@@ -363,13 +368,16 @@ func writeRawFormField(writer *multipart.Writer, key string, raw json.RawMessage
 	return writer.WriteField(key, value)
 }
 
-func imageReferenceBytes(ref string, index int) ([]byte, string, string, error) {
+func imageReferenceBytes(ctx context.Context, ref string, index int) ([]byte, string, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", "", err
+	}
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return nil, "", "", errors.New("image is required")
 	}
 	if IsHTTPReference(ref) {
-		mimeType, base64Data, err := service.GetImageFromUrl(ref)
+		mimeType, base64Data, err := service.GetImageFromUrlContext(ctx, ref)
 		if err != nil {
 			return nil, "", "", err
 		}

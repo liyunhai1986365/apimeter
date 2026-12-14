@@ -103,6 +103,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	defer func() {
+		defer service.FinalizeImageCancellation(c, newAPIError != nil)
 		if newAPIError != nil {
 			common.SetContextKey(c, constant.ContextKeyRelayFailed, true)
 			service.MarkRetryRouteFinal(c, false, "failed")
@@ -336,6 +337,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				return
 			}
 
+			// Keep client cancellations out of upstream health and retry decisions.
+			if canceled := relayInfo.SyncImageCancellation(c); canceled != nil {
+				newAPIError = canceled
+				relayInfo.LastError = canceled
+				return
+			}
 			service.SettleInterruptedStream(c, relayInfo, newAPIError)
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
 			relayInfo.LastError = newAPIError

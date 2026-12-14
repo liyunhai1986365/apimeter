@@ -1,12 +1,12 @@
 package ali
 
 import (
+	"context"
 	"strings"
 
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/gin-gonic/gin"
 )
 
 type AliMessage struct {
@@ -103,7 +103,7 @@ type AliOutput struct {
 	} `json:"choices,omitempty"`
 }
 
-func (o *AliOutput) ChoicesToOpenAIImageDate(c *gin.Context, responseFormat string) []dto.ImageData {
+func (o *AliOutput) ChoicesToOpenAIImageDate(ctx context.Context, responseFormat string) []dto.ImageData {
 	var imageData []dto.ImageData
 	if len(o.Choices) > 0 {
 		for _, choice := range o.Choices {
@@ -112,10 +112,10 @@ func (o *AliOutput) ChoicesToOpenAIImageDate(c *gin.Context, responseFormat stri
 				if content.Image != "" {
 					if strings.HasPrefix(content.Image, "http") {
 						var b64Json string
-						if responseFormat == "b64_json" {
-							_, b64, err := service.GetImageFromUrl(content.Image)
-							if err != nil {
-								logger.LogError(c, "get_image_data_failed: "+err.Error())
+						if responseFormat == "b64_json" && ctx.Err() != context.Canceled {
+							_, b64, err := service.GetImageFromUrlContext(ctx, content.Image)
+							if err != nil && ctx.Err() != context.Canceled {
+								logger.LogError(ctx, "get_image_data_failed: "+err.Error())
 								continue
 							}
 							b64Json = b64
@@ -136,14 +136,14 @@ func (o *AliOutput) ChoicesToOpenAIImageDate(c *gin.Context, responseFormat stri
 	return imageData
 }
 
-func (o *AliOutput) ResultToOpenAIImageDate(c *gin.Context, responseFormat string) []dto.ImageData {
+func (o *AliOutput) ResultToOpenAIImageDate(ctx context.Context, responseFormat string) []dto.ImageData {
 	var imageData []dto.ImageData
 	for _, data := range o.Results {
 		var b64Json string
-		if responseFormat == "b64_json" {
-			_, b64, err := service.GetImageFromUrl(data.Url)
-			if err != nil {
-				logger.LogError(c, "get_image_data_failed: "+err.Error())
+		if responseFormat == "b64_json" && ctx.Err() != context.Canceled {
+			_, b64, err := service.GetImageFromUrlContext(ctx, data.Url)
+			if err != nil && ctx.Err() != context.Canceled {
+				logger.LogError(ctx, "get_image_data_failed: "+err.Error())
 				continue
 			}
 			b64Json = b64

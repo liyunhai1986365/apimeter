@@ -2,6 +2,7 @@ package replicate
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -280,28 +281,31 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		Data:    make([]dto.ImageData, 0),
 	}
 
-	if wantsBase64 {
-		converted, convErr := downloadImagesToBase64(urls)
-		if convErr != nil {
-			return nil, types.NewError(convErr, types.ErrorCodeBadResponse)
-		}
-		for _, content := range converted {
-			if content == "" {
-				continue
+	ctx := info.SyncImageContext(c)
+	for _, url := range urls {
+		// The prediction already supplied a completed image. If delivery is
+		// canceled, retain its URL so settlement still sees the full result.
+		image := dto.ImageData{Url: url}
+		if wantsBase64 && ctx.Err() != context.Canceled {
+			_, data, err := service.GetImageFromUrlContext(ctx, url)
+			if err != nil && ctx.Err() != context.Canceled {
+				return nil, types.NewError(fmt.Errorf("replicate adaptor: failed to download image from %s: %w", url, err), types.ErrorCodeBadResponse)
 			}
-			imageResponse.Data = append(imageResponse.Data, dto.ImageData{B64Json: content})
-		}
-	} else {
-		for _, url := range urls {
-			if url == "" {
-				continue
+			if err == nil {
+				if data == "" {
+					continue
+				}
+				image = dto.ImageData{B64Json: data}
 			}
-			imageResponse.Data = append(imageResponse.Data, dto.ImageData{Url: url})
 		}
+		imageResponse.Data = append(imageResponse.Data, image)
 	}
 
 	if len(imageResponse.Data) == 0 {
 		return nil, types.NewError(errors.New("replicate adaptor: no usable image data"), types.ErrorCodeBadResponse)
+	}
+	if info.IsSyncImageRequest() {
+		info.UpdateImageCount(int64(len(imageResponse.Data)))
 	}
 
 	responseBytes, err := common.Marshal(imageResponse)
@@ -323,21 +327,6 @@ func (a *Adaptor) GetModelList() []string {
 
 func (a *Adaptor) GetChannelName() string {
 	return ChannelName
-}
-
-func downloadImagesToBase64(urls []string) ([]string, error) {
-	results := make([]string, 0, len(urls))
-	for _, url := range urls {
-		if strings.TrimSpace(url) == "" {
-			continue
-		}
-		_, data, err := service.GetImageFromUrl(url)
-		if err != nil {
-			return nil, fmt.Errorf("replicate adaptor: failed to download image from %s: %w", url, err)
-		}
-		results = append(results, data)
-	}
-	return results, nil
 }
 
 func mapOpenAISizeToFlux(size string) (aspect string, width int, height int, ok bool) {
@@ -497,7 +486,7 @@ func uploadFileFromForm(c *gin.Context, info *relaycommon.RelayInfo, fieldCandid
 	}
 	uploadURL := relaycommon.GetFullRequestURL(baseURL, "/v1/files", info.ChannelType)
 
-	req, err := http.NewRequest(http.MethodPost, uploadURL, &body)
+	req, err := http.NewRequestWithContext(info.SyncImageContext(c), http.MethodPost, uploadURL, &body)
 	if err != nil {
 		return "", fmt.Errorf("replicate adaptor: create upload request failed: %w", err)
 	}
