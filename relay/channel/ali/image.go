@@ -8,7 +8,6 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -272,10 +271,22 @@ func responseAli2OpenAIImage(c *gin.Context, response *AliResponse, originBody [
 		Created: info.StartTime.Unix(),
 	}
 
-	if len(response.Output.Results) > 0 {
-		imageResponse.Data = response.Output.ResultToOpenAIImageDate(info.SyncImageContext(c), responseFormat)
-	} else if len(response.Output.Choices) > 0 {
-		imageResponse.Data = response.Output.ChoicesToOpenAIImageDate(info.SyncImageContext(c), responseFormat)
+	ctx := info.SyncImageContext(c)
+	if info.IsSyncImageRequest() {
+		// Results and choices can describe the same images. Leave downloads
+		// to the shared response policy after selecting one representation.
+		for _, result := range response.Output.Results {
+			if strings.TrimSpace(result.Url) != "" || strings.TrimSpace(result.B64Image) != "" {
+				imageResponse.Data = append(imageResponse.Data, dto.ImageData{Url: result.Url, B64Json: result.B64Image})
+			}
+		}
+		if len(imageResponse.Data) == 0 {
+			imageResponse.Data = response.Output.choicesToOpenAIImages(ctx, "", true)
+		}
+	} else if len(response.Output.Results) > 0 {
+		imageResponse.Data = response.Output.ResultToOpenAIImageDate(ctx, responseFormat)
+	} else {
+		imageResponse.Data = response.Output.ChoicesToOpenAIImageDate(ctx, responseFormat)
 	}
 
 	imageResponse.Metadata = originBody
@@ -334,30 +345,29 @@ func aliImageHandler(a *Adaptor, c *gin.Context, resp *http.Response, info *rela
 	imageResponses := responseAli2OpenAIImage(c, aliResponse, originRespBody, info, responseFormat)
 	qwen3 := strings.HasPrefix(info.UpstreamModelName, "qwen-image-3.0")
 	reported := aliResponse.Usage.OutputImageCount
-	if qwen3 && reported != nil && (*reported < 0 || *reported > 6 || (*reported == 0 && len(imageResponses.Data) > 0)) {
-		return types.NewError(errors.New("invalid Qwen Image 3.0 output count"), types.ErrorCodeBadResponseBody), nil
-	}
 	if info.IsSyncImageRequest() {
-		// Failed results and text-only choices can occupy slots in a successful response.
-		imageResponses.Data = slices.DeleteFunc(imageResponses.Data, func(image dto.ImageData) bool {
-			return strings.TrimSpace(image.Url) == "" && strings.TrimSpace(image.B64Json) == ""
-		})
 		if len(imageResponses.Data) == 0 {
 			return types.NewError(errors.New("image response contains no completed images"), types.ErrorCodeBadResponseBody), nil
 		}
-		count := len(imageResponses.Data)
-		if qwen3 && reported != nil {
-			count = min(count, *reported)
+		if aliResponse.Usage.ImageCount != nil {
+			reported = aliResponse.Usage.ImageCount
+		}
+		maxImages := 12
+		if qwen3 {
+			maxImages = 6
+		}
+		count := lo.FromPtrOr(reported, len(imageResponses.Data))
+		if count <= 0 || count > maxImages || len(imageResponses.Data) > maxImages {
+			return types.NewError(errors.New("invalid Ali image output count"), types.ErrorCodeBadResponseBody), nil
 		}
 		info.UpdateImageCount(int64(count))
-		// Ali can also set n during request conversion on ratio-priced models.
-		if !info.PriceData.UsePrice && info.PriceData.HasOtherRatio("n") {
-			info.PriceData.AddOtherRatio("n", float64(count))
-		}
 	} else if qwen3 && reported != nil {
+		if *reported < 0 || *reported > 6 || (*reported == 0 && len(imageResponses.Data) > 0) {
+			return types.NewError(errors.New("invalid Qwen Image 3.0 output count"), types.ErrorCodeBadResponseBody), nil
+		}
 		info.UpdateImageCount(int64(*reported))
-	} else if aliResponse.Usage.ImageCount != 0 {
-		info.PriceData.AddOtherRatio("n", float64(aliResponse.Usage.ImageCount))
+	} else if count := lo.FromPtr(aliResponse.Usage.ImageCount); count != 0 {
+		info.PriceData.AddOtherRatio("n", float64(count))
 	} else if len(imageResponses.Data) != 0 {
 		info.PriceData.AddOtherRatio("n", float64(len(imageResponses.Data)))
 	}

@@ -85,13 +85,22 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 }
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
-	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
+	err, _ := ReadRelayError(ctx, resp, showBodyWhenFail)
+	return err
+}
 
+// ReadRelayError returns the same complete body for protocol-specific usage accounting.
+func ReadRelayError(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (*types.NewAPIError, []byte) {
+	defer CloseResponseBodyGracefully(resp)
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return
+		return types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode), nil
 	}
-	CloseResponseBodyGracefully(resp)
+	return parseRelayError(ctx, resp, showBodyWhenFail, responseBody), responseBody
+}
+
+func parseRelayError(ctx context.Context, resp *http.Response, showBodyWhenFail bool, responseBody []byte) (newApiErr *types.NewAPIError) {
+	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)
@@ -102,7 +111,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		return fmt.Errorf("bad response status code %d, message: %s, body: %s", resp.StatusCode, message, responseBodyText)
 	}
 
-	err = common.Unmarshal(responseBody, &errResponse)
+	err := common.Unmarshal(responseBody, &errResponse)
 	if err != nil {
 		if showBodyWhenFail {
 			newApiErr.Err = buildErrWithBody("")

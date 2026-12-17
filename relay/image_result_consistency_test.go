@@ -103,7 +103,7 @@ func TestImageCompletedObjectAppliesPolicyWithoutPolling(t *testing.T) {
 							require.True(t, gjson.Get(recorder.Body.String(), "data").IsArray())
 							// The local async worker and chat wrappers must also be able
 							// to consume the canonical response, including alias images.
-							taskBody, err := localImageTaskResponseFromOpenAIImageBody("local-task", "", time.Now(), recorder.Body.Bytes())
+							taskBody, err := localImageTaskResponseFromOpenAIImageBody("local-task", "", time.Now(), recorder.Body.Bytes(), false)
 							require.NoError(t, err)
 							require.Len(t, gjson.GetBytes(taskBody, "data.images").Array(), 1)
 						} else {

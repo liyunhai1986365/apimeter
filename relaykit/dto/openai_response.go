@@ -3,6 +3,7 @@ package dto
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -111,6 +112,9 @@ type ChatCompletionsStreamResponseChoice struct {
 }
 
 type ChatCompletionsStreamResponseChoiceDelta struct {
+	FunctionCall     json.RawMessage    `json:"function_call,omitempty"`
+	Audio            json.RawMessage    `json:"audio,omitempty"`
+	Refusal          *string            `json:"refusal,omitempty"`
 	Annotations      json.RawMessage    `json:"annotations,omitempty"`
 	Content          *string            `json:"content,omitempty"`
 	ReasoningContent *string            `json:"reasoning_content,omitempty"`
@@ -163,6 +167,15 @@ type FunctionResponse struct {
 	// call function with arguments in JSON format
 	Parameters any    `json:"parameters,omitempty"` // request
 	Arguments  string `json:"arguments"`            // response
+}
+
+// A provider may stream either name fragments or successively longer names.
+func MergeChatToolName(current, incoming string) string {
+	incoming = strings.TrimSpace(incoming)
+	if strings.HasPrefix(incoming, current) {
+		return incoming
+	}
+	return current + incoming
 }
 
 type ChatCompletionsStreamResponse struct {
@@ -410,6 +423,26 @@ func (d InputTokenDetails) CacheCreationTokensTotal() int {
 	return total
 }
 
+// ApplyOutputTokenDetails fills missing Chat fields from Responses usage.
+func (u *Usage) ApplyOutputTokenDetails() {
+	details := u.OutputTokensDetails
+	if details == nil {
+		return
+	}
+	if u.CompletionTokenDetails.TextTokens == 0 {
+		u.CompletionTokenDetails.TextTokens = details.TextTokens
+	}
+	if u.CompletionTokenDetails.AudioTokens == 0 {
+		u.CompletionTokenDetails.AudioTokens = details.AudioTokens
+	}
+	if u.CompletionTokenDetails.ImageTokens == 0 {
+		u.CompletionTokenDetails.ImageTokens = details.ImageTokens
+	}
+	if u.CompletionTokenDetails.ReasoningTokens == 0 {
+		u.CompletionTokenDetails.ReasoningTokens = details.ReasoningTokens
+	}
+}
+
 type OutputTokenDetails struct {
 	TextTokens               int `json:"text_tokens"`
 	AudioTokens              int `json:"audio_tokens"`
@@ -454,26 +487,30 @@ type IncompleteDetails struct {
 }
 
 type ResponsesOutput struct {
-	Namespace string                   `json:"namespace,omitempty"`
-	Action    json.RawMessage          `json:"action,omitempty"`
-	Input     *string                  `json:"input,omitempty"`
-	Type      string                   `json:"type"`
-	ID        string                   `json:"id"`
-	Status    string                   `json:"status"`
-	Role      string                   `json:"role"`
-	Content   []ResponsesOutputContent `json:"content"`
-	Quality   string                   `json:"quality"`
-	Size      string                   `json:"size"`
-	Result    string                   `json:"result,omitempty"`
-	CallId    string                   `json:"call_id,omitempty"`
-	Name      string                   `json:"name,omitempty"`
-	Arguments json.RawMessage          `json:"arguments,omitempty"`
+	Namespace string                          `json:"namespace,omitempty"`
+	Action    json.RawMessage                 `json:"action,omitempty"`
+	Input     *string                         `json:"input,omitempty"`
+	Type      string                          `json:"type"`
+	ID        string                          `json:"id"`
+	Status    string                          `json:"status"`
+	Role      string                          `json:"role"`
+	Content   []ResponsesOutputContent        `json:"content"`
+	Quality   string                          `json:"quality"`
+	Size      string                          `json:"size"`
+	Result    string                          `json:"result,omitempty"`
+	CallId    string                          `json:"call_id,omitempty"`
+	Name      string                          `json:"name,omitempty"`
+	Arguments json.RawMessage                 `json:"arguments,omitempty"`
+	Summary   []ResponsesReasoningSummaryPart `json:"summary,omitempty"`
 }
 
 // ArgumentsString returns function call arguments in the string form expected by Chat Completions.
 func (r *ResponsesOutput) ArgumentsString() string {
 	if r == nil {
 		return ""
+	}
+	if r.Type == "custom_tool_call" && r.Input != nil {
+		return *r.Input
 	}
 	return ResponsesArgumentsString(r.Arguments)
 }
@@ -484,15 +521,39 @@ func ResponsesArgumentsString(arguments json.RawMessage) string {
 }
 
 type ResponsesOutputContent struct {
+	Refusal     string        `json:"refusal,omitempty"`
 	Type        string        `json:"type"`
 	Text        string        `json:"text"`
 	Annotations []interface{} `json:"annotations"`
 }
 
-type ResponsesReasoningSummaryPart struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+// A newly opened refusal still needs an empty refusal field. Only output
+// text carries annotations, including an empty array on content_part.added.
+func (p ResponsesOutputContent) MarshalJSON() ([]byte, error) {
+	if p.Type == "refusal" {
+		return kitutil.Marshal(struct {
+			Type    string `json:"type"`
+			Refusal string `json:"refusal"`
+		}{p.Type, p.Refusal})
+	}
+	type wire ResponsesOutputContent
+	return kitutil.Marshal(wire(p))
 }
+
+// Stream events share "part" between reasoning summaries and message content.
+type ResponsesStreamPart ResponsesOutputContent
+
+func (p ResponsesStreamPart) MarshalJSON() ([]byte, error) {
+	if p.Type == "summary_text" {
+		return kitutil.Marshal(struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{p.Type, p.Text})
+	}
+	return ResponsesOutputContent(p).MarshalJSON()
+}
+
+type ResponsesReasoningSummaryPart = ResponsesStreamPart
 
 const (
 	BuildInToolWebSearchPreview = "web_search_preview"
@@ -516,23 +577,28 @@ const (
 
 // ResponsesStreamResponse 用于处理 /v1/responses 流式响应
 type ResponsesStreamResponse struct {
+	SequenceNumber  *int64                   `json:"sequence_number,omitempty"`
+	Arguments       json.RawMessage          `json:"arguments,omitempty"`
+	Refusal         string                   `json:"refusal,omitempty"`
 	Input           *string                  `json:"input,omitempty"`
 	Annotation      any                      `json:"annotation,omitempty"`
 	AnnotationIndex *int                     `json:"annotation_index,omitempty"`
 	Type            string                   `json:"type"`
+	Status          json.RawMessage          `json:"status,omitempty"`
 	Response        *OpenAIResponsesResponse `json:"response,omitempty"`
 	Code            string                   `json:"code,omitempty"`
 	Message         string                   `json:"message,omitempty"`
 	Param           string                   `json:"param,omitempty"`
 	Delta           string                   `json:"delta,omitempty"`
+	Text            string                   `json:"text,omitempty"`
 	Item            *ResponsesOutput         `json:"item,omitempty"`
 	// - response.function_call_arguments.delta
 	// - response.function_call_arguments.done
-	OutputIndex  *int                           `json:"output_index,omitempty"`
-	ContentIndex *int                           `json:"content_index,omitempty"`
-	SummaryIndex *int                           `json:"summary_index,omitempty"`
-	ItemID       string                         `json:"item_id,omitempty"`
-	Part         *ResponsesReasoningSummaryPart `json:"part,omitempty"`
+	OutputIndex  *int                 `json:"output_index,omitempty"`
+	ContentIndex *int                 `json:"content_index,omitempty"`
+	SummaryIndex *int                 `json:"summary_index,omitempty"`
+	ItemID       string               `json:"item_id,omitempty"`
+	Part         *ResponsesStreamPart `json:"part,omitempty"`
 }
 
 // Object-valued shell deltas travel in the original SSE frame. Text converters
@@ -541,6 +607,7 @@ func (r *ResponsesStreamResponse) UnmarshalJSON(data []byte) error {
 	type event ResponsesStreamResponse
 	var wire struct {
 		*event
+		RawCode  json.RawMessage `json:"code"`
 		RawDelta json.RawMessage `json:"delta"`
 	}
 	*r = ResponsesStreamResponse{}
@@ -548,17 +615,29 @@ func (r *ResponsesStreamResponse) UnmarshalJSON(data []byte) error {
 	if err := kitutil.Unmarshal(data, &wire); err != nil {
 		return err
 	}
+	// Some gateways use an HTTP status number in place of a string code.
+	r.Code = kitutil.JsonRawMessageToString(wire.RawCode)
 	if len(wire.RawDelta) > 0 && wire.RawDelta[0] == '"' {
 		return kitutil.Unmarshal(wire.RawDelta, &r.Delta)
 	}
 	return nil
 }
 
+func IsResponsesStreamFailure(eventType, status string) bool {
+	switch eventType {
+	case "error", "response.error", "response.failed", "response.cancelled", "response.canceled":
+		return true
+	}
+	return status == "failed" || status == "cancelled" || status == "canceled"
+}
+
 // StreamError reads standard top-level error events and nested Responses failures.
 func (r *ResponsesStreamResponse) StreamError() *types.OpenAIError {
-	switch r.Type {
-	case "error", "response.error", "response.failed":
-	default:
+	status := kitutil.JsonRawMessageToString(r.Status)
+	if r.Response != nil && !IsResponsesStreamFailure("", status) {
+		status = kitutil.JsonRawMessageToString(r.Response.Status)
+	}
+	if !IsResponsesStreamFailure(r.Type, status) {
 		return nil
 	}
 	failure := &types.OpenAIError{Message: r.Message, Param: r.Param}
@@ -574,7 +653,11 @@ func (r *ResponsesStreamResponse) StreamError() *types.OpenAIError {
 		failure.Type = "upstream_error"
 	}
 	if failure.Message == "" {
-		failure.Message = "responses stream error: " + r.Type
+		reason := r.Type
+		if IsResponsesStreamFailure("", status) {
+			reason = status
+		}
+		failure.Message = "responses stream error: " + reason
 	}
 	return failure
 }

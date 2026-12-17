@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -981,6 +982,81 @@ func TestBuildTieredTokenParams_ClaudeUnsplitCacheWrites(t *testing.T) {
 			assert.Equal(t, float64(100+10000), params.Len, "len counts every cache write")
 		})
 	}
+}
+
+func TestGeminiChatBillingImageOnlyInput(t *testing.T) {
+	metadata := &dto.GeminiUsageMetadata{
+		PromptTokenCount:    1120,
+		PromptTokensDetails: []dto.GeminiPromptTokensDetails{{Modality: "IMAGE", TokenCount: 1120}},
+	}
+	converted := relayconvert.UsageFromGeminiMetadata(metadata, 0)
+	require.Zero(t, converted.PromptTokensDetails.TextTokens)
+	billed := effectiveBillingUsage(converted)
+	require.Zero(t, billed.PromptTokensDetails.TextTokens)
+	require.Equal(t, 1120, billed.PromptTokensDetails.ImageTokens)
+}
+
+func TestGeminiChatBillingPartialOutputDetails(t *testing.T) {
+	for _, tc := range []struct {
+		name                                     string
+		prompt, tool, thoughts, candidate, total int
+		wantOutput                               int
+	}{
+		{"partial image details", 100, 0, 0, 0, 1240, 1140},
+		{"tools and thoughts", 100, 10, 12, 0, 1262, 1152},
+		{"explicit candidates", 100, 0, 0, 1130, 1240, 1130},
+		{"only details", 100, 0, 0, 0, 0, 1120},
+		{"missing prompt", 0, 0, 0, 0, 1240, 1120},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metadata := &dto.GeminiUsageMetadata{
+				PromptTokenCount: tc.prompt, ToolUsePromptTokenCount: tc.tool, ThoughtsTokenCount: tc.thoughts,
+				CandidatesTokenCount: tc.candidate, TotalTokenCount: tc.total,
+				CandidatesTokensDetails: []dto.GeminiPromptTokensDetails{{Modality: "IMAGE", TokenCount: 1120}},
+			}
+			converted := relayconvert.UsageFromGeminiMetadata(metadata, 0)
+			require.Equal(t, tc.wantOutput, converted.CompletionTokens)
+			require.Equal(t, tc.candidate, metadata.CandidatesTokenCount)
+			for _, usage := range []*dto.Usage{converted, {BillingUsage: dto.NewGeminiChatBillingUsage(metadata)}} {
+				billed := effectiveBillingUsage(usage)
+				require.Equal(t, tc.wantOutput, billed.CompletionTokens)
+				params := BuildTieredTokenParams(billed, false, billingexpr.UsedVars("p + c + img_o * 10"))
+				require.Equal(t, 1120.0, params.ImgO)
+				require.Equal(t, float64(tc.wantOutput-1120), params.C)
+			}
+		})
+	}
+}
+
+func TestGeminiChatBillingBoundsImageDetails(t *testing.T) {
+	metadata := &dto.GeminiUsageMetadata{
+		PromptTokenCount: 100, TotalTokenCount: 130, ThoughtsTokenCount: 10,
+		PromptTokensDetails:     []dto.GeminiPromptTokensDetails{{Modality: "TEXT", TokenCount: 2}, {Modality: "IMAGE", TokenCount: 1120}},
+		CandidatesTokensDetails: []dto.GeminiPromptTokensDetails{{Modality: "IMAGE", TokenCount: 1120}},
+	}
+	for _, usage := range []*dto.Usage{relayconvert.UsageFromGeminiMetadata(metadata, 0), {BillingUsage: dto.NewGeminiChatBillingUsage(metadata)}} {
+		billed := effectiveBillingUsage(usage)
+		params := BuildTieredTokenParams(billed, false, billingexpr.UsedVars("p + c + img + img_o"))
+		require.Equal(t, 98.0, params.Img)
+		require.Equal(t, 2.0, params.P)
+		require.Equal(t, 20.0, params.ImgO)
+		require.Equal(t, 10.0, params.C)
+	}
+	require.Equal(t, 1120, metadata.CandidatesTokensDetails[0].TokenCount)
+	require.Equal(t, 1120, metadata.PromptTokensDetails[1].TokenCount)
+}
+
+func TestResponsesBillingPreservesOutputTokenDetails(t *testing.T) {
+	usage := relayconvert.UsageFromResponsesUsage(&dto.Usage{
+		InputTokens:         10,
+		OutputTokens:        2,
+		OutputTokensDetails: &dto.OutputTokenDetails{ImageTokens: 2},
+	})
+	billed := effectiveBillingUsage(usage)
+	params := BuildTieredTokenParams(billed, false, billingexpr.UsedVars("p + c + img_o * 10"))
+	require.Equal(t, 2.0, params.ImgO)
+	require.Zero(t, params.C)
+	require.Equal(t, 2.0, BuildTieredTokenParams(billed, false, nil).C)
 }
 
 func TestTryTieredSettleClaudeUnsplitCacheWritesSelectLongContext(t *testing.T) {

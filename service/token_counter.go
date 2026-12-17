@@ -281,18 +281,21 @@ func EstimateRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *rela
 		}
 	}
 
+	imageTokens := 0
+	var imageDetails []string
 	for i, file := range meta.Files {
 		switch file.FileType {
 		case types.FileTypeImage:
+			token := 520
 			if common.IsOpenAITextModel(model) || strings.HasPrefix(strings.ToLower(model), "gemini-") {
-				token, err := getImageToken(c, file, model, info.IsStream)
+				var err error
+				token, err = getImageToken(c, file, model, info.IsStream)
 				if err != nil {
 					return 0, fmt.Errorf("error counting image token, media index[%d], identifier[%s], err: %v", i, file.GetIdentifier(), err)
 				}
-				tkm += token
-			} else {
-				tkm += 520
 			}
+			imageTokens += token
+			imageDetails = append(imageDetails, file.Detail)
 		case types.FileTypeAudio:
 			tkm += 256
 		case types.FileTypeVideo:
@@ -304,6 +307,9 @@ func EstimateRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *rela
 		}
 	}
 
+	info.EstimatedPromptImageTokens = imageTokens
+	info.PromptImageDetails = imageDetails
+	tkm += imageTokens
 	common.SetContextKey(c, constant.ContextKeyPromptTokens, tkm)
 	return tkm, nil
 }

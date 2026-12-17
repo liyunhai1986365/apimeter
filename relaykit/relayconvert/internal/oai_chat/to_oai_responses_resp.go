@@ -19,6 +19,7 @@ const (
 	responsesEventCompleted                = "response.completed"
 	responsesEventIncomplete               = "response.incomplete"
 	responsesEventOutputTextDelta          = "response.output_text.delta"
+	responsesEventRefusalDelta             = "response.refusal.delta"
 	responsesEventOutputItemAdded          = "response.output_item.added"
 	responsesEventOutputItemDone           = "response.output_item.done"
 	responsesEventFunctionArgsDelta        = "response.function_call_arguments.delta"
@@ -61,19 +62,24 @@ func ChatCompletionsResponseToResponsesResponseWithTools(resp *dto.OpenAITextRes
 		out.IncompleteDetails = details
 	}
 
-	if text := choice.Message.StringContent(); text != "" {
+	var parts []dto.ResponsesOutputContent
+	if text := choice.Message.StringContent() + chatAudioTranscript(choice.Message.Audio); text != "" {
+		parts = append(parts, dto.ResponsesOutputContent{
+			Type:        "output_text",
+			Text:        text,
+			Annotations: chatAnnotationsToResponses(choice.Message.Annotations),
+		})
+	}
+	if refusal := choice.Message.Refusal; refusal != nil && *refusal != "" {
+		parts = append(parts, dto.ResponsesOutputContent{Type: "refusal", Refusal: *refusal})
+	}
+	if len(parts) > 0 {
 		out.Output = append(out.Output, dto.ResponsesOutput{
-			Type:   responsesOutputTypeMessage,
-			ID:     fmt.Sprintf("%s_msg_0", id),
-			Status: responseOutputStatus(out),
-			Role:   "assistant",
-			Content: []dto.ResponsesOutputContent{
-				{
-					Type:        "output_text",
-					Text:        text,
-					Annotations: chatAnnotationsToResponses(choice.Message.Annotations),
-				},
-			},
+			Type:    responsesOutputTypeMessage,
+			ID:      fmt.Sprintf("%s_msg_0", id),
+			Status:  responseOutputStatus(out),
+			Role:    "assistant",
+			Content: parts,
 		})
 	}
 	if reasoning := choice.Message.GetReasoningContent(); reasoning != "" {
@@ -90,7 +96,17 @@ func ChatCompletionsResponseToResponsesResponseWithTools(resp *dto.OpenAITextRes
 		})
 	}
 
-	for i, toolCall := range choice.Message.ParseToolCalls() {
+	calls := choice.Message.ParseToolCalls()
+	if fn := chatLegacyFunction(choice.Message.FunctionCall); fn != nil && !mergeLegacyChatCall(calls, fn) {
+		calls = append([]dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: fn.Name, Arguments: fn.Arguments}}}, calls...)
+	}
+	for i, toolCall := range calls {
+		if toolCall.Type == "" || toolCall.Type == "function" {
+			toolCall.Function.Name = strings.TrimSpace(toolCall.Function.Name)
+			if toolCall.Function.Name == "" {
+				continue
+			}
+		}
 		toolOutput, err := chatToolCallToResponsesOutput(toolCall, id, i, responseOutputStatus(out))
 		if err != nil {
 			return nil, nil, err
@@ -107,6 +123,89 @@ func ChatCompletionsResponseToResponsesResponseWithTools(resp *dto.OpenAITextRes
 	}
 
 	return out, usage, nil
+}
+
+func chatAudioTranscript(raw []byte) string {
+	var audio struct {
+		Transcript string `json:"transcript"`
+	}
+	if len(raw) == 0 || kitutil.Unmarshal(raw, &audio) != nil {
+		return ""
+	}
+	return audio.Transcript
+}
+
+func chatLegacyFunction(raw []byte) *dto.FunctionResponse {
+	var fn dto.FunctionResponse
+	if len(raw) == 0 || kitutil.Unmarshal(raw, &fn) != nil || (strings.TrimSpace(fn.Name) == "" && fn.Arguments == "") {
+		return nil
+	}
+	fn.Name = strings.TrimSpace(fn.Name)
+	return &fn
+}
+
+func mergeLegacyChatCall(calls []dto.ToolCallRequest, legacy *dto.FunctionResponse) bool {
+	for i := range calls {
+		call := &calls[i].Function
+		if call.Arguments != legacy.Arguments {
+			continue
+		}
+		if strings.TrimSpace(call.Name) == "" && strings.TrimSpace(call.Arguments) != "" {
+			// Keep the modern call ID when only the legacy mirror names it.
+			call.Name = legacy.Name
+		}
+		if strings.TrimSpace(call.Name) == legacy.Name {
+			return true
+		}
+	}
+	return false
+}
+
+// Only a legacy/modern mirror can supply another call's missing name.
+// Equal arguments alone cannot identify two parallel modern calls.
+type chatToolNameCheck struct {
+	legacyName, legacyArgs       string
+	mirrored, needsName, missing bool
+}
+
+func (c *chatToolNameCheck) observeModern(name, args string) {
+	name = strings.TrimSpace(name)
+	if name == "" && strings.TrimSpace(args) != "" {
+		if c.legacyName == "" || c.legacyArgs != args || c.needsName {
+			c.missing = true
+		}
+		c.needsName = true
+	} else if name != "" && c.legacyArgs == args && (c.legacyName == "" || c.legacyName == name) {
+		c.mirrored = true
+	}
+}
+
+func (c chatToolNameCheck) unresolved() bool {
+	return c.missing || c.needsName && c.mirrored ||
+		c.legacyName == "" && !c.mirrored && strings.TrimSpace(c.legacyArgs) != ""
+}
+
+func HasUnresolvedChatTools(resp *dto.OpenAITextResponse) bool {
+	if resp == nil || len(resp.Choices) == 0 {
+		return false
+	}
+	message := resp.Choices[0].Message
+	var check chatToolNameCheck
+	if fn := chatLegacyFunction(message.FunctionCall); fn != nil {
+		check.legacyName, check.legacyArgs = fn.Name, fn.Arguments
+	}
+	for _, call := range message.ParseToolCalls() {
+		check.observeModern(call.Function.Name, call.Function.Arguments)
+	}
+	return check.unresolved()
+}
+
+// Targets without a separate refusal field still need the visible response.
+func visibleChatText(text string, refusal *string) string {
+	if refusal != nil {
+		return text + *refusal
+	}
+	return text
 }
 
 func ResponsesStatusFromChatFinishReason(finishReason string) (string, *dto.IncompleteDetails) {

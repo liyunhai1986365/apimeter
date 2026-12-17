@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,14 +22,17 @@ import (
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const maxSplitImageN = 10
 
 type splitImageAttemptResult struct {
+	count   int
 	capture *imageResponseCapture
 	payload map[string]any
-	data    any
+	data    []any
 	usage   *dto.Usage
 	apiErr  *types.NewAPIError
 }
@@ -78,10 +82,12 @@ func submitSplitImageRequests(
 	requestedCount := int(*request.N)
 	combined := make(map[string]any)
 	combinedData := make([]any, 0, requestedCount)
+	var pricingData []any
+	billable := 0
 	combinedUsageJSON := make(map[string]any)
-	totalUsage := &dto.Usage{}
 	var combinedCapture *imageResponseCapture
 	var lastError *types.NewAPIError
+	var deliveryError *types.NewAPIError
 
 	results := make([]splitImageAttemptResult, requestedCount)
 	var waitGroup sync.WaitGroup
@@ -99,9 +105,12 @@ func submitSplitImageRequests(
 		if result.apiErr != nil {
 			lastError = result.apiErr
 			logSplitImageFailure(c, index, requestedCount, lastError)
-			continue
+			if result.usage == nil {
+				continue
+			}
+			deliveryError = result.apiErr
 		}
-		if combinedCapture == nil {
+		if combinedCapture == nil && result.capture != nil {
 			combinedCapture = newImageResponseCapture(writer)
 			for key, values := range result.capture.Header() {
 				combinedCapture.Header()[key] = append([]string(nil), values...)
@@ -112,20 +121,25 @@ func submitSplitImageRequests(
 				}
 			}
 		}
-		combinedData = append(combinedData, result.data)
-		mergeImageUsage(totalUsage, result.usage)
+		combinedData = append(combinedData, result.data...)
+		if info.TieredBillingSnapshot != nil {
+			pricingData = append(pricingData, imageResponseItems(result.payload["data"])...)
+		}
+		billable += result.count
+		if result.usage.UsageSource == "estimated" {
+			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+		}
 		if rawUsage, ok := result.payload["usage"].(map[string]any); ok {
 			mergeNumericJSONMap(combinedUsageJSON, rawUsage)
 		}
 	}
-	if combinedCapture == nil {
+	if billable == 0 && deliveryError == nil {
 		if lastError == nil {
 			lastError = newImageSubmitUncertainError(fmt.Errorf("all split image submissions failed"), types.ErrorCodeBadResponse, http.StatusBadGateway)
 		}
 		return nil, nil, lastError
 	}
 
-	applySplitImageSuccessCount(c, info, request, len(combinedData))
 	combined["data"] = combinedData
 	if len(combinedUsageJSON) > 0 {
 		combined["usage"] = combinedUsageJSON
@@ -134,8 +148,39 @@ func submitSplitImageRequests(
 	if err != nil {
 		return nil, nil, newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
+	if deliveryError != nil && len(pricingData) > 0 {
+		pricingBody, err := sjson.SetBytes(body, "data", pricingData)
+		if err != nil {
+			return nil, nil, newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		}
+		info.SetImageBillingResponse(pricingBody)
+	}
+	// A fully failed delivery has no public data[] to validate. Keep its
+	// confirmed quantity and merged usage on the failure path.
+	if combinedCapture == nil {
+		var report dto.SimpleResponse
+		if err := common.Unmarshal(body, &report); err != nil {
+			return nil, nil, newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		}
+		if err := relaycommon.NormalizeImageUsage(&report.Usage, body); err != nil {
+			return nil, nil, newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		}
+		if billable == 0 {
+			info.BillingImageCount = common.GetPointer(0)
+		} else {
+			applySplitImageSuccessCount(info, request, billable)
+		}
+		attachImageBillingResponseBody(info, body)
+		return nil, &report.Usage, deliveryError
+	}
+	// Settle from the same aggregate that local async workers will read.
+	totalUsage, apiErr := openai.OpenaiImageResponseUsage(info, body, http.StatusOK)
+	if apiErr != nil {
+		return nil, nil, markImageSubmitUncertainError(apiErr)
+	}
+	applySplitImageSuccessCount(info, request, billable)
 	combinedCapture.ReplaceBody(http.StatusOK, body)
-	logger.LogInfo(c, fmt.Sprintf("assembled %d successful images from %d single-image submissions", len(combinedData), requestedCount))
+	logger.LogInfo(c, fmt.Sprintf("assembled %d billable images from %d single-image submissions", billable, requestedCount))
 	return combinedCapture, totalUsage, nil
 }
 
@@ -187,23 +232,17 @@ func submitSingleSplitImageRequest(
 		service.ResetStatusCode(apiErr, statusCodeMapping)
 		return splitImageAttemptResult{apiErr: apiErr}
 	}
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		service.CloseResponseBodyGracefully(resp)
-		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(fmt.Errorf("streaming image response cannot be aggregated"), types.ErrorCodeBadResponse, http.StatusBadGateway)}
-	}
-
 	capture := newImageResponseCapture(writer)
 	attemptContext.Writer = capture
-	usageValue, responseErr := attemptAdaptor.DoResponse(attemptContext, resp, attemptInfo)
+	usageValue, responseErr := handleImageResponse(attemptContext, resp, attemptInfo, attemptAdaptor)
+	usage, ok := usageValue.(*dto.Usage)
 	if responseErr != nil {
 		service.ResetStatusCode(responseErr, statusCodeMapping)
-		return splitImageAttemptResult{apiErr: markImageSubmitUncertainError(responseErr)}
+		return failedSplitImage(attemptInfo, usage, markImageSubmitUncertainError(responseErr))
 	}
-	usage, ok := usageValue.(*dto.Usage)
 	if !ok || usage == nil {
 		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(fmt.Errorf("invalid image split usage type: %T", usageValue), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)}
 	}
-	responseNormalized := false
 	if capture.HasBody() {
 		syncBody, syncErr := waitImageAsyncSubmitResponse(attemptContext, attemptInfo, capture.BodyBytes())
 		if syncErr != nil {
@@ -215,16 +254,19 @@ func submitSingleSplitImageRequest(
 				return splitImageAttemptResult{apiErr: markImageSubmitUncertainError(responseErr)}
 			}
 			capture.ReplaceBody(http.StatusOK, syncBody)
-			responseNormalized = true
 		}
 	}
 	if !capture.HasBody() {
 		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(fmt.Errorf("image split response body is empty"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)}
 	}
-	if !responseNormalized && !relaycommon.SyncImageClientCanceled(attemptContext) {
+	if !attemptInfo.ImageResponseNormalized {
 		body, changed, err := normalizeOpenAIImageResponseByFormat(attemptContext, attemptInfo, capture.BodyBytes())
 		if err != nil {
-			return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)}
+			failure := newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+			if errors.Is(err, errInvalidGeneratedImage) {
+				return splitImageAttemptResult{apiErr: failure}
+			}
+			return failedSplitImage(attemptInfo, usage, failure)
 		}
 		if changed {
 			capture.ReplaceBody(capture.Status(), body)
@@ -235,11 +277,72 @@ func submitSingleSplitImageRequest(
 	if err := common.Unmarshal(capture.BodyBytes(), &payload); err != nil {
 		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(fmt.Errorf("parse image split response: %w", err), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)}
 	}
-	data, ok := payload["data"].([]any)
-	if !ok || len(data) == 0 {
-		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(fmt.Errorf("image split response has no data"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)}
+	// A single generated image can include multiple files (SVG and PNG preview).
+	var data []any
+	for _, item := range imageResponseItems(payload["data"]) {
+		image, _ := item.(map[string]any)
+		if stringFromImageMap(image, "url", "b64_json", "base64", "image_base64", "imageBase64") != "" {
+			data = append(data, image)
+		}
 	}
-	return splitImageAttemptResult{capture: capture, payload: payload, data: data[0], usage: usage}
+	if len(data) == 0 {
+		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(fmt.Errorf("image split response has no completed image"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)}
+	}
+	// Keep every result. A provider can report fewer billable images than
+	// files (e.g. a layered SVG with a PNG preview).
+	count := len(data)
+	if attemptInfo.BillingImageCount != nil {
+		count = *attemptInfo.BillingImageCount
+	}
+	attemptInfo.UpdateImageCount(int64(count))
+	// A sibling's reported usage must never suppress this call's estimate.
+	ensureEstimatedImageUsageIfMissing(attemptInfo, attemptRequest, usage)
+	if common.GetContextKeyBool(attemptContext, constant.ContextKeyLocalCountTokens) {
+		usage.UsageSource = "estimated"
+	}
+	return splitImageAttemptResult{count: count, capture: capture, payload: payload, data: data, usage: usage}.withUsage()
+}
+
+func failedSplitImage(info *relaycommon.RelayInfo, usage *dto.Usage, failure *types.NewAPIError) splitImageAttemptResult {
+	if !billableImageFailure(info, usage, failure) {
+		return splitImageAttemptResult{apiErr: failure}
+	}
+	if usage == nil {
+		usage = &dto.Usage{}
+	}
+	if !info.PriceData.UsePrice {
+		relaycommon.EstimateUnclassifiedUsage(usage)
+	}
+	payload := make(map[string]any)
+	if info.TieredBillingSnapshot != nil && info.BillingRequestInput != nil {
+		if raw := gjson.GetBytes(info.BillingRequestInput.ResponseBody, "data"); raw.Exists() {
+			payload["data"] = raw.Value()
+		}
+	}
+	count := 1
+	if info.BillingImageCount != nil {
+		count = *info.BillingImageCount
+	}
+	return splitImageAttemptResult{count: count, payload: payload, usage: usage, apiErr: failure}.withUsage()
+}
+
+func (result splitImageAttemptResult) withUsage() splitImageAttemptResult {
+	if imageUsageHasAnyTokens(result.usage) {
+		var raw json.RawMessage
+		if result.capture != nil {
+			raw = json.RawMessage(gjson.GetBytes(result.capture.BodyBytes(), "usage").Raw)
+		}
+		encoded, err := openai.ImageUsageJSON(result.usage, raw)
+		if err != nil {
+			return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)}
+		}
+		var normalized map[string]any
+		if err := common.Unmarshal(encoded, &normalized); err != nil {
+			return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)}
+		}
+		result.payload["usage"] = normalized
+	}
+	return result
 }
 
 func cloneSplitImageContext(c *gin.Context) *gin.Context {
@@ -253,7 +356,10 @@ func cloneSplitImageContext(c *gin.Context) *gin.Context {
 func cloneSplitImageRelayInfo(info *relaycommon.RelayInfo) *relaycommon.RelayInfo {
 	cloned := *info
 	cloned.IsStream = false
+	cloned.StreamStatus = nil
 	cloned.IsAsyncImageRequest = false
+	cloned.BillingImageCount = nil
+	cloned.OutboundImageCount = nil
 	cloned.UpstreamRequestBodySize = 0
 	cloned.PriceData.OtherRatios = cloneFloatRatios(info.PriceData.OtherRatios)
 	cloned.RequestHeaders = cloneStringMap(info.RequestHeaders)
@@ -300,32 +406,17 @@ func logSplitImageFailure(c *gin.Context, index, requestedCount int, apiErr *typ
 	logger.LogWarn(c, fmt.Sprintf("skipping failed split image submission %d/%d: %s", index+1, requestedCount, message))
 }
 
-func applySplitImageSuccessCount(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ImageRequest, successCount int) {
+func applySplitImageSuccessCount(info *relaycommon.RelayInfo, request *dto.ImageRequest, successCount int) {
 	if info == nil || request == nil || successCount < 1 {
 		return
 	}
 	request.N = common.GetPointer(uint(successCount))
+	info.UpdateImageCount(int64(successCount))
 	// Token-based usage is already summed per successful call; only per-call pricing needs an n multiplier.
-	if info.PriceData.UsePrice {
-		info.PriceData.AddOtherRatio("n", float64(successCount))
-	} else {
+	if !info.PriceData.UsePrice {
 		delete(info.PriceData.OtherRatios, "n")
 	}
-	if info.BillingRequestInput == nil || len(info.BillingRequestInput.Body) == 0 {
-		return
-	}
-	var billingRequest map[string]any
-	if err := common.Unmarshal(info.BillingRequestInput.Body, &billingRequest); err != nil {
-		logger.LogWarn(c, fmt.Sprintf("failed to update split image billing request count: %s", err.Error()))
-		return
-	}
-	billingRequest["n"] = successCount
-	body, err := common.Marshal(billingRequest)
-	if err != nil {
-		logger.LogWarn(c, fmt.Sprintf("failed to marshal split image billing request count: %s", err.Error()))
-		return
-	}
-	info.BillingRequestInput.Body = body
+	info.SetImageSettlementCount(successCount)
 }
 
 func buildSplitImageRequestBody(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, request *dto.ImageRequest) (io.Reader, io.Closer, *types.NewAPIError) {
@@ -356,7 +447,6 @@ func buildSplitImageRequestBody(c *gin.Context, info *relaycommon.RelayInfo, ada
 				payload[key] = raw
 			}
 		}
-		payload["n"] = json.RawMessage("1")
 		jsonData, err = common.Marshal(payload)
 		if err != nil {
 			return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
@@ -368,6 +458,10 @@ func buildSplitImageRequestBody(c *gin.Context, info *relaycommon.RelayInfo, ada
 			return nil, nil, newAPIErrorFromParamOverride(err)
 		}
 	}
+	jsonData, err = singleImageRequestBody(jsonData, info.ApiType)
+	if err != nil {
+		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
 	logger.LogDebug(c, "split image request body: %s", jsonData)
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
@@ -375,6 +469,30 @@ func buildSplitImageRequestBody(c *gin.Context, info *relaycommon.RelayInfo, ada
 	}
 	info.UpstreamRequestBodySize = body.Size()
 	return body, closer, nil
+}
+
+// Provider parameters and channel overrides can supersede request.N. Pin the
+// actual wire count last, without re-encoding unrelated JSON numbers.
+func singleImageRequestBody(body []byte, apiType int) ([]byte, error) {
+	path := "n"
+	switch apiType {
+	case constant.APITypeAli:
+		path = "parameters.n"
+	case constant.APITypeGemini, constant.APITypeVertexAi:
+		path = "generationConfig.candidateCount"
+		if gjson.GetBytes(body, "instances").Exists() {
+			path = "parameters.sampleCount"
+		}
+	case constant.APITypeReplicate:
+		path = "input.num_outputs"
+	case constant.APITypeSiliconFlow:
+		path = "batch_size"
+	default:
+		if !gjson.GetBytes(body, path).Exists() {
+			return body, nil
+		}
+	}
+	return sjson.SetBytes(body, path, 1)
 }
 
 func cloneFloatRatios(source map[string]float64) map[string]float64 {
@@ -386,58 +504,6 @@ func cloneFloatRatios(source map[string]float64) map[string]float64 {
 		cloned[key] = value
 	}
 	return cloned
-}
-
-func mergeImageUsage(total *dto.Usage, usage *dto.Usage) {
-	if total == nil || usage == nil {
-		return
-	}
-	total.PromptTokens += usage.PromptTokens
-	total.CompletionTokens += usage.CompletionTokens
-	total.TotalTokens += usage.TotalTokens
-	total.PromptCacheHitTokens += usage.PromptCacheHitTokens
-	total.InputTokens += usage.InputTokens
-	total.OutputTokens += usage.OutputTokens
-	total.ClaudeCacheCreation5mTokens += usage.ClaudeCacheCreation5mTokens
-	total.ClaudeCacheCreation1hTokens += usage.ClaudeCacheCreation1hTokens
-	mergeInputTokenDetails(&total.PromptTokensDetails, usage.PromptTokensDetails)
-	mergeOutputTokenDetails(&total.CompletionTokenDetails, usage.CompletionTokenDetails)
-	if usage.InputTokensDetails != nil {
-		if total.InputTokensDetails == nil {
-			total.InputTokensDetails = &dto.InputTokenDetails{}
-		}
-		mergeInputTokenDetails(total.InputTokensDetails, *usage.InputTokensDetails)
-	}
-	if usage.OutputTokensDetails != nil {
-		if total.OutputTokensDetails == nil {
-			total.OutputTokensDetails = &dto.OutputTokenDetails{}
-		}
-		mergeOutputTokenDetails(total.OutputTokensDetails, *usage.OutputTokensDetails)
-	}
-	if total.UsageSemantic == "" {
-		total.UsageSemantic = usage.UsageSemantic
-	}
-	if total.UsageSource == "" {
-		total.UsageSource = usage.UsageSource
-	}
-}
-
-func mergeInputTokenDetails(total *dto.InputTokenDetails, details dto.InputTokenDetails) {
-	total.CachedTokens += details.CachedTokens
-	total.CachedCreationTokens += details.CachedCreationTokens
-	total.CacheWriteTokens += details.CacheWriteTokens
-	total.TextTokens += details.TextTokens
-	total.AudioTokens += details.AudioTokens
-	total.ImageTokens += details.ImageTokens
-}
-
-func mergeOutputTokenDetails(total *dto.OutputTokenDetails, details dto.OutputTokenDetails) {
-	total.TextTokens += details.TextTokens
-	total.AudioTokens += details.AudioTokens
-	total.ImageTokens += details.ImageTokens
-	total.ReasoningTokens += details.ReasoningTokens
-	total.AcceptedPredictionTokens += details.AcceptedPredictionTokens
-	total.RejectedPredictionTokens += details.RejectedPredictionTokens
 }
 
 func mergeNumericJSONMap(total map[string]any, values map[string]any) {

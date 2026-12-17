@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/samber/lo"
 )
 
@@ -412,6 +413,19 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 	}
 	if req.MaxTokens != nil || req.MaxCompletionTokens != nil {
 		out.MaxOutputTokens = lo.ToPtr(maxOutputTokens)
+	}
+
+	_, model := reasoning.ParseOpenAIReasoningEffortFromModelSuffix(req.Model)
+	if dto.GPT6SupportsMaxEffort(model) {
+		// Match direct Chat requests, including an explicit zero completion limit.
+		if req.MaxCompletionTokens != nil {
+			out.MaxOutputTokens = lo.ToPtr(*req.MaxCompletionTokens)
+		}
+		if len(req.ServiceTier) > 0 {
+			if err := kitutil.Unmarshal(req.ServiceTier, &out.ServiceTier); err != nil {
+				return nil, fmt.Errorf("invalid service_tier: %w", err)
+			}
+		}
 	}
 
 	if req.ReasoningEffort != "" {

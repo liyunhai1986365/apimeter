@@ -2,6 +2,7 @@ package openai
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,9 +60,33 @@ func OpenaiImageResponseUsage(info *relaycommon.RelayInfo, responseBody []byte, 
 	}
 	info.UpdateImageCount(imageCount)
 
-	normalizeOpenAIUsage(&usageResp.Usage)
-	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)
+	if err := relaycommon.NormalizeImageUsage(&usageResp.Usage, responseBody); err != nil {
+		return nil, imageStreamError(err)
+	}
+	applyImageUsagePostProcessing(info, &usageResp.Usage, responseBody)
 	return &usageResp.Usage, nil
+}
+
+func applyImageUsagePostProcessing(info *relaycommon.RelayInfo, usage *dto.Usage, body []byte) {
+	// Provider cache hints are a fallback. Respect a reported zero and the
+	// normalized input count even when the hint is outside the usage object.
+	if usage.PromptTokens <= 0 || usage.PromptTokensDetails.CachedTokens > 0 {
+		return
+	}
+	applyUsagePostProcessing(info, usage, body)
+	if usage.PromptTokensDetails.CachedTokens == 0 {
+		return
+	}
+	report := gjson.GetBytes(body, "usage")
+	if report.Get("input_tokens_details.cached_tokens").Type == gjson.Number ||
+		report.Get("prompt_tokens_details.cached_tokens").Type == gjson.Number {
+		usage.PromptTokensDetails.CachedTokens = 0
+		return
+	}
+	usage.PromptTokensDetails.CachedTokens = min(max(0, usage.PromptTokensDetails.CachedTokens), usage.PromptTokens)
+	if usage.InputTokensDetails != nil {
+		usage.InputTokensDetails.CachedTokens = usage.PromptTokensDetails.CachedTokens
+	}
 }
 
 // openaiImageDataHasField reports whether an image data entry carries a
@@ -84,55 +109,71 @@ func openaiImageBase64(item gjson.Result) string {
 	return ""
 }
 
-// normalizeOpenAIUsage maps the OpenAI Images usage shape (input_tokens /
-// output_tokens / input_tokens_details / output_tokens_details) onto the
-// canonical prompt/completion fields. It is used only on the OpenAI image
-// relay paths (generations/edits, streaming and non-streaming): the image
-// API never returns prompt_tokens / completion_tokens, so the overwrite (=)
-// semantics here are equivalent to the previous additive (+=) behavior while
-// avoiding any future double-counting if both field sets are ever populated.
-// Do not reuse this on chat/embedding paths without revisiting the overwrite
-// semantics.
-func normalizeOpenAIUsage(usage *dto.Usage) {
-	if usage == nil {
-		return
+// ImageUsageJSON projects an adapter's normalized counts onto the Images
+// wire format while preserving provider-specific fields in the original report.
+func ImageUsageJSON(usage *dto.Usage, raw json.RawMessage) ([]byte, error) {
+	input, output := usage.PromptTokens, usage.CompletionTokens
+	if input == 0 {
+		input = usage.InputTokens
 	}
-	if usage.InputTokens != 0 {
-		usage.PromptTokens = usage.InputTokens
+	if output == 0 {
+		output = usage.OutputTokens
 	}
-	if usage.OutputTokens != 0 {
-		usage.CompletionTokens = usage.OutputTokens
+	total := usage.TotalTokens
+	if total == 0 {
+		total = input + output
 	}
-	if usage.InputTokensDetails != nil {
-		usage.PromptTokensDetails = *usage.InputTokensDetails
+	inDetails, outDetails := usage.PromptTokensDetails, usage.CompletionTokenDetails
+	if inDetails == (dto.InputTokenDetails{}) && usage.InputTokensDetails != nil {
+		inDetails = *usage.InputTokensDetails
 	}
-	if usage.OutputTokensDetails != nil {
-		usage.CompletionTokenDetails = *usage.OutputTokensDetails
+	if outDetails == (dto.OutputTokenDetails{}) && usage.OutputTokensDetails != nil {
+		outDetails = *usage.OutputTokensDetails
 	}
-	if usage.TotalTokens == 0 {
-		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	encoded, err := common.Marshal(map[string]any{
+		"input_tokens": input, "output_tokens": output, "total_tokens": total,
+		"input_tokens_details": inDetails, "output_tokens_details": outDetails,
+	})
+	if err != nil || len(raw) == 0 || string(raw) == "null" {
+		return encoded, err
 	}
+	reported, err := relaycommon.CanonicalResponsesUsage(gjson.ParseBytes(raw))
+	if err != nil {
+		return nil, err
+	}
+	return relaycommon.MergeUsageDetails(json.RawMessage(reported.Raw), encoded)
 }
 
 // OpenaiImageStreamHandler follows the upstream new-api image stream handler
 // (4013729f6a2a14b9b5988d3c1a529ea97d2b2d8d), retaining the local safeguard
 // against charging failed streams that never produced a completed image.
 func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	return handleOpenaiImageStream(c, info, resp, false)
+}
+
+// BufferImageStream handles an upstream that returned SSE for a JSON request.
+func BufferImageStream(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	return handleOpenaiImageStream(c, info, resp, true)
+}
+
+func handleOpenaiImageStream(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, buffered bool) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		return nil, imageStreamError(fmt.Errorf("invalid image response"))
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return OpenaiImageHandler(c, info, resp)
 	}
-	info.IsStream = true
 	if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		info.IsStream = true
 		return openaiImageJSONAsStreamHandler(c, info, resp)
 	}
 
-	usage := &dto.Usage{}
-	var lastUsageData []byte
+	info.IsStream = !buffered
+	var reports responsesUsageSnapshot
 	var completedImages int64
-	var billingImages []json.RawMessage
+	var completed []json.RawMessage
+	var failedCompletion json.RawMessage
+	var conversionFailures int64
 	var apiErr *types.NewAPIError
 	errorForwarded, writeFailed := false, false
 
@@ -166,17 +207,20 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 				upstreamError.Message = "image generation failed"
 			}
 			apiErr = types.WithOpenAIError(*upstreamError, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			if buffered {
+				sr.Stop(apiErr)
+				return
+			}
 			sr.Error(apiErr)
 		}
 
-		normalizeOpenAIUsage(&chunk.Usage)
-		if service.ValidUsage(&chunk.Usage) || chunk.Usage.TotalTokens > 0 {
-			usage = &chunk.Usage
-			lastUsageData = raw
-		}
-		if !isError && (chunk.Type == "image_generation.completed" || chunk.Type == "image_edit.completed") {
+		usageData := raw
+		if conversionFailures == 0 && !isError && (eventType == "image_generation.completed" || eventType == "image_edit.completed") {
 			image := gjson.ParseBytes(raw)
 			if !openaiImageDataHasField(image, "url") && openaiImageBase64(image) == "" {
+				if buffered {
+					return
+				}
 				apiErr = imageStreamError(fmt.Errorf("image stream completed without an image"))
 				sr.Stop(apiErr)
 				return
@@ -185,17 +229,35 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 			normalizeContext.Request = c.Request.Clone(sr.Context())
 			normalized, err := normalizeOpenaiStreamImage(normalizeContext, info, raw)
 			if err != nil {
+				// A final usage frame may follow a completed image even if
+				// storing it locally failed. Never forward the unconverted data.
 				apiErr = imageStreamError(fmt.Errorf("normalize completed image: %w", err))
+				if info.TieredBillingSnapshot != nil {
+					failedCompletion = raw
+				}
+				conversionFailures++
+				sr.StopReading(apiErr)
+			} else if len(normalized) == 0 {
+				return
+			} else {
+				raw = normalized
+				completedImages++
+				if buffered || info.TieredBillingSnapshot != nil {
+					completed = append(completed, raw)
+				}
+			}
+		}
+		// A usage-only frame can precede the first result. Keep the snapshot
+		// pending until an image completes, without counting preview usage.
+		if report := gjson.GetBytes(usageData, "usage"); report.IsObject() && !isError && !strings.Contains(eventType, "partial") {
+			if err := reports.observeUsage(report, &chunk.Usage); err != nil {
+				apiErr = imageStreamError(err)
 				sr.Stop(apiErr)
 				return
 			}
-			raw = normalized
-			completedImages++
-			// Only expression billing needs the completed response payloads.
-			// Previews and errors must not become billable data[] entries.
-			if info.TieredBillingSnapshot != nil {
-				billingImages = append(billingImages, append(json.RawMessage(nil), raw...))
-			}
+		}
+		if buffered || conversionFailures > 0 {
+			return
 		}
 		if err := writeOpenaiImageStreamChunk(c, raw); err != nil {
 			writeFailed = true
@@ -203,7 +265,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 		} else if isError {
 			errorForwarded = true
 		}
-	})
+	}, helper.StreamScannerOptions{BufferResponse: buffered, DrainBufferedOnCancel: buffered})
 
 	if completedImages == 0 && apiErr == nil {
 		apiErr = imageStreamError(fmt.Errorf("image stream ended before a completed image: %s", info.StreamStatus.Summary()))
@@ -214,37 +276,68 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 			apiErr = imageStreamError(fmt.Errorf("image stream interrupted: %s", info.StreamStatus.Summary()))
 		}
 	}
-	if apiErr != nil && !errorForwarded && !writeFailed && c.Request.Context().Err() == nil {
+	if !buffered && apiErr != nil && !errorForwarded && !writeFailed && c.Request.Context().Err() == nil {
 		body, err := common.Marshal(map[string]any{"type": "error", "error": apiErr.ToOpenAIError()})
 		if err == nil {
 			_ = writeOpenaiImageStreamChunk(c, body)
 		}
 	}
-	if completedImages == 0 {
+	if completedImages == 0 && conversionFailures == 0 {
 		// Preview/error/usage-only chunks are not a successful image result.
 		return nil, apiErr
 	}
 
-	// Keep the last valid usage, including usage-only chunks after completion.
-	// A partial success still consumed upstream resources and must settle.
-	applyUsagePostProcessing(info, usage, lastUsageData)
+	usage, usageBody, err := reports.imageUsage()
+	if err != nil {
+		return nil, imageStreamError(err)
+	}
+	applyImageUsagePostProcessing(info, usage, usageBody)
+	if conversionFailures > 0 && (dto.HasOpenAIUsageTokens(usage) || errors.Is(apiErr, relaycommon.ErrImageStorage)) {
+		completedImages += conversionFailures
+		// Preserve pricing metadata such as size even when the image could
+		// not be delivered. Only the successful events reach the client.
+		if failedCompletion != nil {
+			billingBody, err := completedImageJSON(append(completed, failedCompletion), usageBody)
+			if err != nil {
+				return usage, imageStreamError(err)
+			}
+			info.SetImageBillingResponse(billingBody)
+		}
+		if completedImages == conversionFailures {
+			info.UpdateImageCount(completedImages)
+			if failedCompletion == nil {
+				info.SetImageBillingResponse(usageBody)
+			}
+			return usage, apiErr
+		}
+	}
+	if completedImages == 0 {
+		return nil, apiErr
+	}
+	if buffered {
+		body, err := completedImageJSON(completed, usageBody)
+		if err != nil {
+			return nil, imageStreamError(err)
+		}
+		info.UpdateImageCount(completedImages)
+		info.ImageResponseNormalized = true
+		resp.Header.Set("Content-Type", "application/json")
+		service.IOCopyBytesGracefully(c, resp, body)
+		return usage, nil
+	}
 	// A failed client write may race with the scanner reaching EOF/[DONE].
 	// Reserve the requested quantity only for client interruptions. Upstream
 	// failures and timeouts must settle only the images actually completed.
 	clientInterrupted := writeFailed || c.Request.Context().Err() != nil ||
 		info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone ||
 		info.StreamStatus.EndReason == relaycommon.StreamEndReasonPingFail
-	if clientInterrupted {
-		info.UpdateImageCount(max(completedImages, int64(info.RequestedImageCount())))
-	} else {
-		info.UpdateImageCount(completedImages)
-	}
-	if len(billingImages) > 0 {
+	info.ConfirmImageCount(c, completedImages, clientInterrupted)
+	if len(completed) > 0 && failedCompletion == nil {
 		// Expose data[] just like a non-streaming image response, and retain
 		// the final completion's top-level metadata for native SSE pricing.
 		var payload map[string]json.RawMessage
-		_ = common.Unmarshal(billingImages[len(billingImages)-1], &payload)
-		payload["data"], _ = common.Marshal(billingImages)
+		_ = common.Unmarshal(completed[len(completed)-1], &payload)
+		payload["data"], _ = common.Marshal(completed)
 		payload["usage"], _ = common.Marshal(usage)
 		body, _ := common.Marshal(payload)
 		info.SetImageBillingResponse(body)
@@ -253,6 +346,65 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 		_ = writeOpenaiImageStreamDone(c)
 	}
 	return usage, nil
+}
+
+// Write back inferred counters before the buffered response is read by a
+// split request or async worker. Omitted details and provider extensions survive.
+func (s *responsesUsageSnapshot) imageUsage() (*dto.Usage, []byte, error) {
+	if s.reported == nil {
+		return &dto.Usage{}, nil, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := common.Unmarshal(s.rawUsage, &fields); err != nil {
+		return nil, nil, err
+	}
+	for key, count := range map[string]*int{
+		"input_tokens": s.counts.prompt, "output_tokens": s.counts.completion, "total_tokens": s.counts.total,
+	} {
+		if count == nil {
+			delete(fields, key)
+			continue
+		}
+		fields[key], _ = common.Marshal(*count)
+	}
+	body, err := common.Marshal(map[string]any{"usage": fields})
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.reported, body, relaycommon.NormalizeImageUsage(s.reported, body)
+}
+
+// Restore the Images response shape without exposing event or task IDs.
+// Retain the original usage fields so absent counters stay distinguishable from zero.
+func completedImageJSON(events []json.RawMessage, lastUsageData []byte) ([]byte, error) {
+	images := make([]map[string]json.RawMessage, 0, len(events))
+	body := make(map[string]any)
+	for _, event := range events {
+		var item map[string]json.RawMessage
+		if err := common.Unmarshal(event, &item); err != nil {
+			return nil, err
+		}
+		if created := item["created_at"]; len(created) > 0 {
+			body["created"] = created
+		}
+		for _, field := range []string{"size", "quality", "output_format", "background", "model"} {
+			if value, ok := item[field]; ok {
+				body[field] = value
+			}
+		}
+		for _, field := range []string{"id", "type", "created_at", "usage", "sequence_number"} {
+			delete(item, field)
+		}
+		images = append(images, item)
+	}
+	if body["created"] == nil {
+		body["created"] = time.Now().Unix()
+	}
+	body["data"] = images
+	if usage := gjson.GetBytes(lastUsageData, "usage"); usage.IsObject() {
+		body["usage"] = json.RawMessage(usage.Raw)
+	}
+	return common.Marshal(body)
 }
 
 // writeOpenaiImageStreamChunk rebuilds the SSE frame for an image stream chunk:
@@ -270,6 +422,9 @@ func writeOpenaiImageStreamChunk(c *gin.Context, data []byte) error {
 }
 
 func imageStreamError(err error) *types.NewAPIError {
+	if errors.Is(err, relaycommon.ErrImageStorage) {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 	return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 }
 
@@ -325,7 +480,6 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		return nil, apiErr
 	}
 	imageCount := relaycommon.ImageResponseCount(responseBody)
-	taskResolved := false
 	if imageCount == 0 && !info.IsAsyncImageRequest && info.ImageTaskWaiter != nil {
 		// A successful submission can contain a task ID instead of images.
 		// Resolve it before emitting SSE so polling errors remain refundable.
@@ -335,7 +489,6 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		}
 		if len(resolved) > 0 {
 			responseBody = resolved
-			taskResolved = true
 			usageResp = dto.SimpleResponse{}
 			if err := common.Unmarshal(responseBody, &usageResp); err != nil {
 				return nil, imageStreamError(err)
@@ -349,28 +502,54 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	if imageCount == 0 {
 		return nil, imageStreamError(fmt.Errorf("image response contains no completed images"))
 	}
-	normalizeOpenAIUsage(&usageResp.Usage)
-	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)
-	info.UpdateImageCount(imageCount)
-	info.SetImageBillingResponse(responseBody)
-
+	if err := relaycommon.NormalizeImageUsage(&usageResp.Usage, responseBody); err != nil {
+		return nil, imageStreamError(err)
+	}
+	applyImageUsagePostProcessing(info, &usageResp.Usage, responseBody)
+	responseBody, err = relaycommon.CorrectImageUsageDetails(responseBody, &usageResp.Usage)
+	if err != nil {
+		return nil, imageStreamError(err)
+	}
 	// Finish format/storage conversion before writing any events. A storage
 	// failure must not leave the client with a partly emitted JSON fallback.
 	var images [][]byte
-	for _, item := range gjson.GetBytes(responseBody, "data").Array() {
+	var confirmed []json.RawMessage
+	var conversionErr error
+	data := gjson.GetBytes(responseBody, "data")
+	items := data.Array()
+	for _, item := range items {
 		if !openaiImageDataHasField(item, "url") && openaiImageBase64(item) == "" {
 			continue
 		}
 		raw := responseBody[item.Index : item.Index+len(item.Raw)]
-		if !taskResolved {
-			// Task results are already normalized by ImageTaskWaiter. Applying
-			// force-store again would upload twice or fetch our own stored URL.
-			raw, err = normalizeOpenaiStreamImage(c, info, raw)
-			if err != nil {
-				return nil, imageStreamError(fmt.Errorf("normalize completed image: %w", err))
+		normalized, err := normalizeOpenaiStreamImage(c, info, raw)
+		if err != nil {
+			// Keep the original metadata for delivery errors, but never
+			// count entries the normalizer rejected as invalid images.
+			if conversionErr == nil || errors.Is(err, relaycommon.ErrImageStorage) {
+				conversionErr = err
 			}
+		} else if len(normalized) == 0 {
+			continue
+		} else {
+			images = append(images, normalized)
 		}
-		images = append(images, raw)
+		confirmed = append(confirmed, raw)
+	}
+	imageCount = int64(len(confirmed))
+	if imageCount == 0 {
+		return nil, imageStreamError(fmt.Errorf("image response contains no completed images"))
+	}
+	if len(confirmed) != len(items) || !data.IsArray() {
+		responseBody, err = sjson.SetBytes(responseBody, "data", confirmed)
+		if err != nil {
+			return nil, imageStreamError(err)
+		}
+	}
+	info.ConfirmImageCount(c, imageCount, false)
+	info.SetImageBillingResponse(responseBody)
+	if conversionErr != nil {
+		return &usageResp.Usage, imageStreamError(fmt.Errorf("normalize completed image: %w", conversionErr))
 	}
 	if info.StreamStatus == nil {
 		info.StreamStatus = relaycommon.NewStreamStatus()
@@ -400,10 +579,6 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		}
 	}
 
-	// gjson.Result.Array returns the element list for an array and a single
-	// element for an object-shaped data, keeping document-relative indexes so
-	// the zero-copy field forwarding below stays valid for both shapes.
-	// Entries without url or b64_json carry no image and are not forwarded.
 	response := gjson.ParseBytes(responseBody)
 	for _, imageBody := range images {
 		image := gjson.ParseBytes(imageBody)
@@ -451,6 +626,7 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 			}
 		}
 		if writeErr := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: eventType}, string(payload)); writeErr != nil {
+			info.ConfirmImageCount(c, imageCount, true)
 			if info != nil && info.StreamStatus != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, writeErr)
 			}
@@ -459,6 +635,7 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		info.ReceivedResponseCount++
 	}
 	if err := writeOpenaiImageStreamDone(c); err != nil {
+		info.ConfirmImageCount(c, imageCount, true)
 		if info != nil && info.StreamStatus != nil {
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, err)
 		}
@@ -470,6 +647,7 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		}
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 	}
+	info.ConfirmImageCount(c, imageCount, false)
 	return &usageResp.Usage, nil
 }
 
@@ -484,6 +662,9 @@ func normalizeOpenaiStreamImage(c *gin.Context, info *relaycommon.RelayInfo, raw
 		normalized, err = info.ImageDataNormalizer(c, info, normalized)
 		if err != nil {
 			return nil, err
+		}
+		if normalized.Url == "" && normalized.B64Json == "" {
+			return nil, nil
 		}
 	}
 	// Remove alias payloads before adding canonical fields, so URL responses

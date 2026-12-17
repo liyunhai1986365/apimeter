@@ -107,6 +107,7 @@ export type ManageableChannelStatus = 1 | 2
 
 export interface ChannelSettings {
   force_format?: boolean
+  no_charge_empty_failure?: boolean
   thinking_to_content?: boolean
   proxy?: string
   pass_through_body_enabled?: boolean

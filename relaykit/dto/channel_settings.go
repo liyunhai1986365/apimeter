@@ -11,6 +11,9 @@ import (
 )
 
 type ChannelSettings struct {
+	// A stream without a data event fails before local usage is estimated.
+	// Explicit false preserves the legacy prompt charge for such channels.
+	NoChargeEmptyFailure                      *bool                    `json:"no_charge_empty_failure,omitempty"`
 	UserOwned                                 bool                     `json:"-"` // runtime only, derived from the channel record
 	ForceFormat                               bool                     `json:"force_format,omitempty"`
 	ThinkingToContent                         bool                     `json:"thinking_to_content,omitempty"`

@@ -83,7 +83,9 @@ type GeneralOpenAIRequest struct {
 	Metadata             json.RawMessage `json:"metadata,omitempty"`
 	Prediction           json.RawMessage `json:"prediction,omitempty"`
 	// gemini
-	ExtraBody json.RawMessage `json:"extra_body,omitempty"`
+	ExtraBody        json.RawMessage `json:"extra_body,omitempty"`
+	ImageConfig      json.RawMessage `json:"imageConfig,omitempty"`
+	ImageConfigSnake json.RawMessage `json:"image_config,omitempty"`
 	//xai
 	SearchParameters json.RawMessage `json:"search_parameters,omitempty"`
 	// claude
@@ -234,15 +236,20 @@ func IsOpenAIGPT5Model(modelName string) bool {
 	return strings.HasPrefix(modelName, "gpt-5")
 }
 
-// IsOpenAIGPT62Model follows the upstream capability rule for named GPT-6.2
-// models and dated snapshots. Other variants and future families keep their
-// existing compatibility behavior.
 func IsOpenAIGPT62Model(modelName string) bool {
 	return matchesOpenAISnapshot(modelName, "gpt-6.2-astra", "gpt-6.2-sol")
 }
 
+func IsOpenAIGPT63Model(modelName string) bool {
+	return matchesOpenAISnapshot(modelName, "gpt-6.3-astra")
+}
+
+func GPT6SupportsMaxEffort(modelName string) bool {
+	return IsOpenAIGPT62Model(modelName) || IsOpenAIGPT63Model(modelName)
+}
+
 func IsOpenAIGPT6Model(modelName string) bool {
-	return IsOpenAIGPT62Model(modelName) || matchesOpenAISnapshot(modelName, "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra")
+	return GPT6SupportsMaxEffort(modelName) || matchesOpenAISnapshot(modelName, "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra")
 }
 
 func GPT6AllowsSampling(model, effort string) bool {
@@ -367,6 +374,9 @@ func (r *GeneralOpenAIRequest) ParseInput() []string {
 }
 
 type Message struct {
+	FunctionCall     json.RawMessage `json:"function_call,omitempty"`
+	Audio            json.RawMessage `json:"audio,omitempty"`
+	Refusal          *string         `json:"refusal,omitempty"`
 	Annotations      json.RawMessage `json:"annotations,omitempty"`
 	Role             string          `json:"role"`
 	Content          any             `json:"content"`

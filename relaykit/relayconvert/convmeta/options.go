@@ -42,6 +42,8 @@ type ClaudeOptions struct {
 }
 
 type GeminiOptions struct {
+	// VertexAI uses imageOutputOptions instead of responseFormat.image.
+	VertexAI bool
 	// SupportsJSONSchema distinguishes Gemini v1 from v1beta and Vertex.
 	SupportsJSONSchema func(modelName string) bool
 	// ThinkingAdapterEnabled maps -thinking/-nothinking/effort suffixes to

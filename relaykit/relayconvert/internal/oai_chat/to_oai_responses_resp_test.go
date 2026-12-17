@@ -4,10 +4,34 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestChatToResponsesPreservesRefusalParts(t *testing.T) {
+	for _, tc := range []struct{ text, refusal, want string }{
+		{"", "no", `[{"type":"refusal","refusal":"no"}]`},
+		{"preface", "no", `[{"type":"output_text","text":"preface","annotations":[]},{"type":"refusal","refusal":"no"}]`},
+		{"answer", "", `[{"type":"output_text","text":"answer","annotations":[]}]`},
+	} {
+		response, usage, err := ChatCompletionsResponseToResponsesResponse(&dto.OpenAITextResponse{
+			Choices: []dto.OpenAITextResponseChoice{{
+				Message:      dto.Message{Role: "assistant", Content: tc.text, Refusal: &tc.refusal},
+				FinishReason: "content_filter",
+			}},
+			Usage: dto.Usage{PromptTokens: 2, CompletionTokens: 3, TotalTokens: 5},
+		}, "resp")
+		require.NoError(t, err)
+		require.Equal(t, 5, usage.TotalTokens)
+		require.Len(t, response.Output, 1)
+		require.Equal(t, "incomplete", response.Output[0].Status)
+		data, err := kitutil.Marshal(response.Output[0].Content)
+		require.NoError(t, err)
+		require.JSONEq(t, tc.want, string(data))
+	}
+}
 
 func TestChatCompletionsResponseToResponsesPreservesTextToolCallsAndUsage(t *testing.T) {
 	chat := &dto.OpenAITextResponse{
@@ -118,18 +142,21 @@ func TestChatCompletionsStreamToResponsesEventsAggregatesUsageAndToolArgs(t *tes
 	})...)
 	events = append(events, FinalizeChatCompletionsStreamToResponses(state)...)
 
-	require.Len(t, events, 10)
+	require.Len(t, events, 12)
 	assert.Equal(t, responsesEventCreated, events[0].Type)
-	assert.Equal(t, responsesEventOutputTextDelta, events[2].Type)
-	assert.Equal(t, "hello", events[2].Payload.Delta)
-	assert.Equal(t, responsesEventFunctionArgsDelta, events[4].Type)
-	assert.Equal(t, `{"q":"x"}`, events[4].Payload.Delta)
-	assert.Equal(t, responsesEventCompleted, events[9].Type)
-	require.NotNil(t, events[9].Payload.Response)
-	assert.Equal(t, 6, events[9].Payload.Response.Usage.TotalTokens)
-	require.Len(t, events[9].Payload.Response.Output, 2)
-	assert.Equal(t, "hello", events[9].Payload.Response.Output[0].Content[0].Text)
-	assert.Equal(t, `"{\"q\":\"x\"}"`, string(events[9].Payload.Response.Output[1].Arguments))
+	assert.Equal(t, "response.content_part.added", events[2].Type)
+	assert.Equal(t, responsesEventOutputTextDelta, events[3].Type)
+	assert.Equal(t, "hello", events[3].Payload.Delta)
+	assert.Equal(t, responsesEventFunctionArgsDelta, events[5].Type)
+	assert.Equal(t, `{"q":"x"}`, events[5].Payload.Delta)
+	assert.Equal(t, "response.content_part.done", events[7].Type)
+	assert.Equal(t, responsesEventCompleted, events[11].Type)
+	final := events[11].Payload.Response
+	require.NotNil(t, final)
+	assert.Equal(t, 6, final.Usage.TotalTokens)
+	require.Len(t, final.Output, 2)
+	assert.Equal(t, "hello", final.Output[0].Content[0].Text)
+	assert.Equal(t, `"{\"q\":\"x\"}"`, string(final.Output[1].Arguments))
 }
 
 func mustResponsesEventsFromChatChunk(t *testing.T, state *ChatToResponsesStreamState, chunk *dto.ChatCompletionsStreamResponse) []ChatToResponsesStreamEvent {

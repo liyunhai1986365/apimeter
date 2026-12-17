@@ -3,6 +3,7 @@ package reasoning
 import (
 	"strings"
 
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/samber/lo"
 )
 
@@ -28,6 +29,10 @@ func TrimEffortSuffixWithSuffixes(modelName string, suffixes []string) (string, 
 }
 
 func ParseOpenAIReasoningEffortFromModelSuffix(modelName string) (string, string) {
+	// "-max" is also part of literal model IDs such as qwen-max.
+	if model, ok := strings.CutSuffix(modelName, "-max"); ok && dto.GPT6SupportsMaxEffort(model) {
+		return "max", model
+	}
 	baseModel, effort, ok := TrimEffortSuffixWithSuffixes(modelName, OpenAIEffortSuffixes)
 	if !ok {
 		return "", modelName

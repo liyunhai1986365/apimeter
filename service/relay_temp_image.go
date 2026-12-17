@@ -893,6 +893,8 @@ func tempImageContentTypeForFilename(filename string) string {
 		return "image/png"
 	case ".webp":
 		return "image/webp"
+	case ".svg":
+		return "image/svg+xml"
 	default:
 		return "application/octet-stream"
 	}
@@ -904,6 +906,8 @@ func tempImageFilenameForMime(mimeType string) string {
 		return "image.jpg"
 	case "image/webp":
 		return "image.webp"
+	case "image/svg+xml":
+		return "image.svg"
 	default:
 		return "image.png"
 	}
@@ -912,7 +916,7 @@ func tempImageFilenameForMime(mimeType string) string {
 func relayTempImageExt(filename string) string {
 	ext := strings.ToLower(filepath.Ext(filename))
 	switch ext {
-	case ".jpg", ".jpeg", ".png", ".webp":
+	case ".jpg", ".jpeg", ".png", ".webp", ".svg":
 		return ext
 	default:
 		return ".png"
@@ -926,6 +930,11 @@ func ServeRelayTempImage(c *gin.Context) {
 		return
 	}
 	defer file.Close()
+	if filepath.Ext(stat.Name()) == ".svg" {
+		c.Header("Content-Type", "image/svg+xml")
+		c.Header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+		c.Header("X-Content-Type-Options", "nosniff")
+	}
 	http.ServeContent(c.Writer, c.Request, stat.Name(), stat.ModTime(), file)
 }
 

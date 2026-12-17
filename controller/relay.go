@@ -337,13 +337,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				return
 			}
 
+			// A client can disconnect after a billable result was received.
+			service.SettleInterruptedStream(c, relayInfo, newAPIError)
 			// Keep client cancellations out of upstream health and retry decisions.
 			if canceled := relayInfo.SyncImageCancellation(c); canceled != nil {
 				newAPIError = canceled
 				relayInfo.LastError = canceled
 				return
 			}
-			service.SettleInterruptedStream(c, relayInfo, newAPIError)
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
 			relayInfo.LastError = newAPIError
 			service.MarkSmartRetryChannelFailure(c, channel, retryParam.ModelName, false)

@@ -29,7 +29,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 }
 
 func ApplyGeminiThinkingConfig(geminiRequest *dto.GeminiChatRequest, info convmeta.Meta, oaiRequest ...dto.GeneralOpenAIRequest) error {
-	return sharedgemini.ApplyThinkingConfig(context.Background(), geminiRequest, info, oaiRequest...)
+	return sharedgemini.ApplyGenerationConfig(context.Background(), geminiRequest, info, oaiRequest...)
 }
 
 func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {

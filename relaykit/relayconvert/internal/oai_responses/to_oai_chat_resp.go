@@ -67,17 +67,20 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 
 	var toolCalls []dto.ToolCallResponse
 	if len(resp.Output) > 0 {
-		for _, out := range resp.Output {
+		for i, out := range resp.Output {
 			if !isResponsesToolOutputType(out.Type) {
 				continue
 			}
 			name := strings.TrimSpace(out.Name)
 			if name == "" {
-				continue
+				return nil, nil, errors.New("upstream Responses output is missing a tool name")
 			}
 			callId := strings.TrimSpace(out.CallId)
 			if callId == "" {
 				callId = strings.TrimSpace(out.ID)
+			}
+			if callId == "" {
+				callId = fmt.Sprintf("call_output_%d", i)
 			}
 			toolCalls = append(toolCalls, dto.ToolCallResponse{
 				ID:   callId,
@@ -100,6 +103,19 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 	msg := dto.Message{
 		Role:    "assistant",
 		Content: text,
+	}
+	var refusal strings.Builder
+	for _, item := range resp.Output {
+		if item.Type == responsesOutputTypeMessage {
+			for _, part := range item.Content {
+				if part.Type == "refusal" {
+					refusal.WriteString(part.Refusal)
+				}
+			}
+		}
+	}
+	if refusal.Len() > 0 {
+		msg.Refusal = kitutil.GetPointer(refusal.String())
 	}
 	if reasoning != "" {
 		msg.ReasoningContent = &reasoning
@@ -178,7 +194,6 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 
 	var sb strings.Builder
 
-	// Prefer assistant message outputs.
 	for _, out := range resp.Output {
 		if out.Type != "message" {
 			continue
@@ -187,17 +202,7 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 			continue
 		}
 		for _, c := range out.Content {
-			if c.Type == "output_text" && c.Text != "" {
-				sb.WriteString(c.Text)
-			}
-		}
-	}
-	if sb.Len() > 0 {
-		return sb.String()
-	}
-	for _, out := range resp.Output {
-		for _, c := range out.Content {
-			if c.Text != "" {
+			if c.Type == "output_text" || c.Type == "text" {
 				sb.WriteString(c.Text)
 			}
 		}
@@ -215,9 +220,15 @@ func ExtractReasoningTextFromResponses(resp *dto.OpenAIResponsesResponse) string
 		if out.Type != responsesOutputTypeReasoning {
 			continue
 		}
+		before := sb.Len()
 		for _, c := range out.Content {
 			if c.Text != "" {
 				sb.WriteString(c.Text)
+			}
+		}
+		if sb.Len() == before {
+			for _, part := range out.Summary {
+				sb.WriteString(part.Text)
 			}
 		}
 	}
@@ -257,30 +268,4 @@ func responseStreamEventItemID(event *dto.ResponsesStreamResponse) string {
 		}
 	}
 	return strings.TrimSpace(event.ItemID)
-}
-
-func fallbackToolKey(itemID string, callID string, outputIndex *int) string {
-	if outputIndex != nil {
-		return fmt.Sprintf("output:%d", *outputIndex)
-	}
-	if strings.TrimSpace(itemID) != "" {
-		return "item:" + strings.TrimSpace(itemID)
-	}
-	if strings.TrimSpace(callID) != "" {
-		return "call:" + strings.TrimSpace(callID)
-	}
-	return ""
-}
-
-func fallbackCallID(event *dto.ResponsesStreamResponse) string {
-	if event == nil {
-		return ""
-	}
-	if strings.TrimSpace(event.ItemID) != "" {
-		return strings.TrimSpace(event.ItemID)
-	}
-	if event.OutputIndex != nil {
-		return fmt.Sprintf("call_output_%d", *event.OutputIndex)
-	}
-	return ""
 }

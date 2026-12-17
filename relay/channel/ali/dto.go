@@ -75,7 +75,7 @@ type AliUsage struct {
 	InputTokens        int                    `json:"input_tokens"`
 	OutputTokens       int                    `json:"output_tokens"`
 	TotalTokens        int                    `json:"total_tokens"`
-	ImageCount         int                    `json:"image_count,omitempty"`
+	ImageCount         *int                   `json:"image_count,omitempty"`
 }
 
 type TaskResult struct {
@@ -104,32 +104,46 @@ type AliOutput struct {
 }
 
 func (o *AliOutput) ChoicesToOpenAIImageDate(ctx context.Context, responseFormat string) []dto.ImageData {
+	return o.choicesToOpenAIImages(ctx, responseFormat, false)
+}
+
+func (o *AliOutput) choicesToOpenAIImages(ctx context.Context, responseFormat string, allImages bool) []dto.ImageData {
 	var imageData []dto.ImageData
-	if len(o.Choices) > 0 {
-		for _, choice := range o.Choices {
-			var data dto.ImageData
-			for _, content := range choice.Message.Content {
-				if content.Image != "" {
-					if strings.HasPrefix(content.Image, "http") {
-						var b64Json string
-						if responseFormat == "b64_json" && ctx.Err() != context.Canceled {
-							_, b64, err := service.GetImageFromUrlContext(ctx, content.Image)
-							if err != nil && ctx.Err() != context.Canceled {
-								logger.LogError(ctx, "get_image_data_failed: "+err.Error())
-								continue
-							}
-							b64Json = b64
-						}
-						data.Url = content.Image
-						data.B64Json = b64Json
-					} else {
-						data.B64Json = content.Image
-					}
-				} else if content.Text != "" {
-					data.RevisedPrompt = content.Text
+	for _, choice := range o.Choices {
+		start := len(imageData)
+		var prompt string
+		for _, content := range choice.Message.Content {
+			image := strings.TrimSpace(content.Image)
+			if image == "" {
+				if content.Text != "" {
+					prompt = content.Text
 				}
+				continue
+			}
+			var data dto.ImageData
+			if strings.HasPrefix(image, "http") {
+				data.Url = image
+				if responseFormat == "b64_json" && ctx.Err() == nil {
+					_, b64, err := service.GetImageFromUrlContext(ctx, image)
+					if err != nil && ctx.Err() == nil {
+						logger.LogError(ctx, "get_image_data_failed: "+err.Error())
+						continue
+					}
+					data.B64Json = b64
+				}
+			} else {
+				data.B64Json = image
+			}
+			if !allImages {
+				imageData = imageData[:start]
 			}
 			imageData = append(imageData, data)
+		}
+		if !allImages && len(imageData) == start {
+			imageData = append(imageData, dto.ImageData{})
+		}
+		for i := start; i < len(imageData); i++ {
+			imageData[i].RevisedPrompt = prompt
 		}
 	}
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
@@ -197,6 +198,22 @@ func ApplyParamOverrideWithRelayInfo(jsonData []byte, info *RelayInfo) ([]byte, 
 		return nil, err
 	}
 	syncReasoningEffortAfterParamOverride(info, jsonData, result)
+	if info.GetUpstreamModelName() == "gemini-nano-banana-3" && gjson.GetBytes(result, "contents").IsArray() {
+		// Use the same wire aliases as the adaptor. Both the task and the
+		// reference images can change after conversion.
+		var request dto.GeminiChatRequest
+		if err := common.Unmarshal(result, &request); err != nil {
+			return nil, fmt.Errorf("invalid Gemini parameter override: %w", err)
+		}
+		info.RecordGeminiImageTask(&request)
+		details := make([]string, 0)
+		for _, file := range request.GetTokenCountMeta().Files {
+			if file.FileType == types.FileTypeImage {
+				details = append(details, file.Detail)
+			}
+		}
+		info.GeminiOverrideImages = details
+	}
 	syncRuntimeHeaderOverrideFromContext(info, overrideCtx)
 	if info != nil {
 		if recorder != nil {

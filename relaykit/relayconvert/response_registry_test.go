@@ -335,7 +335,10 @@ func TestConvertResponseProviderToOAIChatUsage(t *testing.T) {
 	assert.Equal(t, 3, toChat.Usage.CompletionTokenDetails.ReasoningTokens)
 	assert.Equal(t, 4, toChat.Usage.PromptTokensDetails.CachedTokens)
 	assert.Equal(t, 5, toChat.Usage.PromptTokensDetails.TextTokens)
-	assert.Equal(t, 3, toChat.Usage.PromptTokensDetails.AudioTokens)
+	// Tool audio is bounded by the two reported tool tokens. Keep the
+	// original provider response intact for native forwarding.
+	assert.Equal(t, 2, toChat.Usage.PromptTokensDetails.AudioTokens)
+	assert.Equal(t, 3, gemini.UsageMetadata.ToolUsePromptTokensDetails[0].TokenCount)
 	assert.Equal(t, 1, toChat.Usage.PromptTokensDetails.ImageTokens)
 	assert.Equal(t, 4, toChat.Usage.CompletionTokenDetails.TextTokens)
 	assert.Equal(t, 1, toChat.Usage.CompletionTokenDetails.ImageTokens)

@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,16 +13,54 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
+// ErrImageStorage marks a delivery failure after validating the upstream image.
+var ErrImageStorage = errors.New("failed to store generated image")
+
+// SVG layering can return only the free PNG preview when assembly fails.
+func (info *RelayInfo) RecordGeminiImageTask(request *dto.GeminiChatRequest) {
+	info.GeminiSVGInputs = nil
+	info.GeminiSVGLayering = info.GetUpstreamModelName() == "gemini-nano-banana-3" &&
+		strings.EqualFold(gjson.GetBytes(request.GenerationConfig.ImageConfig, "task").String(), "SVG_LAYERING")
+	if !info.GeminiSVGLayering {
+		return
+	}
+	inputs := make(map[[32]byte]bool)
+	for _, content := range request.Contents {
+		for _, part := range content.Parts {
+			if part.FileData != nil {
+				return // Cannot compare remote source bytes with the returned layers.
+			}
+			if part.InlineData != nil {
+				inputs[SVGImageFingerprint(part.InlineData.Data)] = true
+			}
+		}
+	}
+	info.GeminiSVGInputs = inputs
+}
+
+func SVGImageFingerprint(data string) [32]byte {
+	return sha256.Sum256([]byte(strings.TrimRight(strings.Join(strings.Fields(data), ""), "=")))
+}
+
 func (info *RelayInfo) IsSyncImageRequest() bool {
-	if info == nil || info.IsStream || info.IsAsyncImageRequest ||
-		(info.RelayMode != relayconstant.RelayModeImagesGenerations && info.RelayMode != relayconstant.RelayModeImagesEdits) {
+	return info.IsNonStreamingImageRequest() && !info.IsAsyncImageRequest
+}
+
+// Local tasks and synchronous callers both consume completed image JSON.
+// Only synchronous callers also tie the upstream lifetime to the client.
+func (info *RelayInfo) IsNonStreamingImageRequest() bool {
+	if info == nil || (info.RelayMode != relayconstant.RelayModeImagesGenerations && info.RelayMode != relayconstant.RelayModeImagesEdits) {
 		return false
 	}
-	// A JSON upstream response can clear IsStream on a streaming request.
-	req, _ := info.Request.(*dto.ImageRequest)
-	return req == nil || !req.IsStream(nil)
+	// IsStream follows the upstream content type after submission. The client's
+	// request still determines cancellation, validation and settlement policy.
+	if req, ok := info.Request.(*dto.ImageRequest); ok && req != nil {
+		return !req.IsStream(nil)
+	}
+	return !info.IsStream
 }
 
 // Propagate client cancellation to synchronous image work in adapters that
@@ -37,17 +76,23 @@ const syncImageClientKey = "sync_image_client_context"
 
 // Only synchronous image requests opt in to the admin-only cancellation marker.
 func (info *RelayInfo) TrackSyncImageClient(c *gin.Context) {
-	if ctx := info.SyncImageContext(c); ctx.Done() != nil {
-		c.Set(syncImageClientKey, ctx)
+	if c != nil && c.Request != nil && info.IsSyncImageRequest() {
+		c.Set(syncImageClientKey, c.Request.Context())
 	}
 }
 
-func SyncImageClientCanceled(c *gin.Context) bool {
+// The upstream may switch to SSE after the client's mode has been recorded.
+func SyncImageClientContext(c *gin.Context) context.Context {
 	if c == nil {
-		return false
+		return nil
 	}
 	value, _ := c.Get(syncImageClientKey)
 	client, _ := value.(context.Context)
+	return client
+}
+
+func SyncImageClientCanceled(c *gin.Context) bool {
+	client := SyncImageClientContext(c)
 	return client != nil && client.Err() == context.Canceled
 }
 
@@ -89,6 +134,21 @@ func (info *RelayInfo) SetImageBillingResponse(body []byte) {
 	info.BillingRequestInput.ResponseBody = append(info.BillingRequestInput.ResponseBody[:0], body...)
 }
 
+// Use the confirmed quantity for param("n") on the settlement copy. Editing
+// just this path preserves unrelated fields and large integer identifiers.
+func (info *RelayInfo) SetImageSettlementCount(count int) {
+	input := info.BillingRequestInput
+	if count < 0 || input == nil || !gjson.GetBytes(input.Body, "n").Exists() {
+		return
+	}
+	if count == 0 && (info.BillingImageCount == nil || *info.BillingImageCount != 0) {
+		return
+	}
+	if body, err := sjson.SetBytes(input.Body, "n", count); err == nil {
+		input.Body = body
+	}
+}
+
 func (info *RelayInfo) RequestedImageCount() int {
 	if info.OutboundImageCount != nil && *info.OutboundImageCount > 0 {
 		return int(*info.OutboundImageCount)
@@ -102,15 +162,31 @@ func (info *RelayInfo) RequestedImageCount() int {
 	return 1
 }
 
-// UpdateImageCount adapts upstream image quantities to local fixed-price
-// billing. Token usage is already aggregated, so it must not be multiplied.
+// Use the requested quantity only when a streaming client interrupted delivery.
+func (info *RelayInfo) ConfirmImageCount(c *gin.Context, count int64, interrupted bool) {
+	if info == nil || count <= 0 {
+		return
+	}
+	// A stream writer can report a disconnect before the request is canceled.
+	// JSON adapters have no stream writer and use the original client mode.
+	if !interrupted && c != nil && c.Request != nil && !info.IsNonStreamingImageRequest() {
+		interrupted = c.Request.Context().Err() == context.Canceled
+	}
+	if interrupted && !info.IsAsyncImageRequest {
+		count = max(count, int64(info.RequestedImageCount()))
+	}
+	info.UpdateImageCount(count)
+}
+
+// Some adapters explicitly price a single image via an n multiplier. Keep it
+// in sync after validation, without adding a multiplier to aggregate usage.
 func (info *RelayInfo) UpdateImageCount(count int64) {
 	if info == nil || count <= 0 {
 		return
 	}
 	quantity := int(count)
 	info.BillingImageCount = &quantity
-	if info.PriceData.UsePrice {
+	if info.PriceData.UsePrice || (info.IsSyncImageRequest() && info.PriceData.HasOtherRatio("n")) {
 		info.PriceData.AddOtherRatio("n", float64(count))
 	}
 }

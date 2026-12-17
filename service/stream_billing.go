@@ -12,7 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// SettleInterruptedStream preserves incurred usage on a failed stream. Normal
+// SettleInterruptedStream preserves incurred usage on a failed response. Normal
 // upstream errors have no marker and remain refundable. The billing session
 // makes the controller's subsequent Refund a no-op after successful settlement.
 func SettleInterruptedStream(c *gin.Context, info *relaycommon.RelayInfo, err error) {
@@ -29,10 +29,14 @@ func SettleInterruptedStream(c *gin.Context, info *relaycommon.RelayInfo, err er
 			hasAudio := usage.PromptTokensDetails.AudioTokens > 0 || usage.CompletionTokenDetails.AudioTokens > 0
 			audio = hasAudio && (ratio_setting.ContainsAudioRatio(info.OriginModelName) || ratio_setting.ContainsAudioCompletionRatio(info.OriginModelName))
 		}
+		message := "请求失败，按已产生的用量结算"
+		if info.IsStream {
+			message = "流式响应中断，按已产生的用量结算"
+		}
 		if audio {
-			postAudioConsumeQuota(c, info, usage, "流式响应中断，按已产生的用量结算", false)
+			postAudioConsumeQuota(c, info, usage, message, false)
 		} else {
-			postTextConsumeQuota(c, info, usage, []string{"流式响应中断，按已产生的用量结算"}, false)
+			postTextConsumeQuota(c, info, usage, []string{message}, false)
 		}
 	})
 }

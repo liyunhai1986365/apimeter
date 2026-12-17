@@ -43,17 +43,17 @@ func attachEstimatedGeminiBillingUsage(usage *dto.Usage) *dto.Usage {
 // content was actually received. Typical case: the client aborts a stream before the
 // final chunk that carries candidatesTokenCount, leaving prompt-only metadata; without
 // this patch the output side would settle at zero quota.
-func patchGeminiZeroCompletionUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, responseText string, imageCount int) {
+func patchGeminiZeroCompletionUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, responseText string, imageTokens int) {
 	if usage == nil || usage.CompletionTokens > 0 {
 		return
 	}
-	if responseText == "" && imageCount == 0 {
+	if responseText == "" && imageTokens == 0 {
 		return
 	}
 	estimated := service.ResponseText2Usage(c, responseText, info.UpstreamModelName, usage.PromptTokens)
 	usage.CompletionTokens = estimated.CompletionTokens
-	if imageCount != 0 && usage.CompletionTokens == 0 {
-		usage.CompletionTokens = imageCount * 1400
+	if usage.CompletionTokens == 0 {
+		usage.CompletionTokens = imageTokens
 	}
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	// Overwrite the metadata-derived billing usage: effectiveBillingUsage prefers
@@ -69,7 +69,7 @@ func geminiResponseUsageText(response *dto.GeminiChatResponse) string {
 	var text strings.Builder
 	for _, candidate := range response.Candidates {
 		for _, part := range candidate.Content.Parts {
-			if part.Text != "" {
+			if part.Text != "" && (!part.Thought || response.UsageMetadata.ThoughtsTokenCount == 0) {
 				text.WriteString(part.Text)
 			}
 		}
@@ -120,9 +120,15 @@ func (g *geminiGroundingCounter) commit(info *relaycommon.RelayInfo) {
 
 func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) dto.Usage {
 	metadata := response.GetUsageMetadata()
+	if info.UpstreamModelName == "gemini-nano-banana-3" {
+		images, markup := geminiOutputEstimate(info, response)
+		return nanoBananaUsage(c, info, metadata, geminiResponseUsageText(response), images, markup)
+	}
 	if dto.HasGeminiUsageMetadataTokens(metadata) {
 		usage := buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
-		patchGeminiZeroCompletionUsage(c, info, &usage, geminiResponseUsageText(response), geminiResponseInlineImageCount(response))
+		if usage.CompletionTokens == 0 {
+			patchGeminiZeroCompletionUsage(c, info, &usage, geminiResponseUsageText(response), geminiImageTokenEstimate(info, response))
+		}
 		return usage
 	}
 	usage := service.ResponseText2Usage(c, geminiResponseUsageText(response), info.UpstreamModelName, info.GetEstimatePromptTokens())
@@ -130,19 +136,64 @@ func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, r
 	return *usage
 }
 
-func geminiResponseInlineImageCount(response *dto.GeminiChatResponse) int {
-	if response == nil {
-		return 0
+type geminiImageEstimate struct {
+	markupTokens int
+	inputs       map[[32]byte]bool
+	tokens       int
+	pngTokens    int
+	svg          bool
+}
+
+func (estimate *geminiImageEstimate) observe(model string, part dto.GeminiPart) {
+	if part.InlineData == nil || part.InlineData.MimeType == "" {
+		return
 	}
-	count := 0
-	for _, candidate := range response.Candidates {
-		for _, part := range candidate.Content.Parts {
-			if part.InlineData != nil && part.InlineData.MimeType != "" {
-				count++
-			}
+	if model != "gemini-nano-banana-3" {
+		estimate.tokens += 1400
+		return
+	}
+	if part.Thought || part.InlineData.Data == "" {
+		return
+	}
+	switch strings.ToLower(part.InlineData.MimeType) {
+	case "image/svg+xml":
+		// The free PNG preview can arrive in a different frame from its SVG.
+		estimate.svg = true
+		estimate.tokens -= estimate.pngTokens
+		estimate.pngTokens = 0
+		markup, layers := nanoBananaSVGEstimate(part.InlineData.Data, estimate.inputs)
+		estimate.markupTokens += markup
+		estimate.tokens += layers
+	case "image/png":
+		if !estimate.svg {
+			tokens := nanoBananaImageTokens(part.InlineData.Data)
+			estimate.pngTokens += tokens
+			estimate.tokens += tokens
 		}
+	case "image/jpeg":
+		estimate.tokens += nanoBananaImageTokens(part.InlineData.Data)
 	}
-	return count
+}
+
+func geminiImageTokenEstimate(info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) int {
+	images, _ := geminiOutputEstimate(info, response)
+	return images
+}
+
+func geminiOutputEstimate(info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) (int, int) {
+	if response == nil {
+		return 0, 0
+	}
+	total, markup := 0, 0
+	for _, candidate := range response.Candidates {
+		estimate := geminiImageEstimate{svg: info.GeminiSVGLayering, inputs: info.GeminiSVGInputs}
+		for _, part := range candidate.Content.Parts {
+			estimate.observe(info.UpstreamModelName, part)
+		}
+		total += estimate.tokens
+		markup += estimate.markupTokens
+	}
+	return total, markup
 }
 
 func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse) *dto.OpenAITextResponse {
@@ -176,12 +227,12 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool, observers ...func(*dto.GeminiChatResponse)) (*dto.Usage, *types.NewAPIError) {
 	var usage = &dto.Usage{}
-	var imageCount int
+	images := make(map[int64]geminiImageEstimate)
 	var hasBillableUsageMetadata bool
 	var metadataSnapshot *dto.GeminiUsageMetadata
 	var grounding geminiGroundingCounter
 	defer grounding.commit(info)
-	responseText := strings.Builder{}
+	var responseText, thoughtText strings.Builder
 	callbackStopped := false
 	hasOutput := false
 	sawNonErrorFrame := false
@@ -217,29 +268,35 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			}
 		}
 
-		// 统计图片数量
-		for _, candidate := range geminiResponse.Candidates {
+		for index, candidate := range geminiResponse.Candidates {
+			id := candidate.Index
+			if id == 0 && index > 0 {
+				id = int64(index)
+			}
+			estimate := images[id]
+			estimate.inputs = info.GeminiSVGInputs
+			estimate.svg = estimate.svg || info.GeminiSVGLayering
 			for _, part := range candidate.Content.Parts {
+				estimate.observe(info.UpstreamModelName, part)
 				if part.Text != "" || (part.InlineData != nil && part.InlineData.Data != "") ||
 					(part.FileData != nil && part.FileData.FileUri != "") || part.FunctionCall != nil ||
 					part.FunctionResponse != nil || part.ExecutableCode != nil || part.CodeExecutionResult != nil {
 					hasOutput = true
 				}
-				if part.InlineData != nil && part.InlineData.MimeType != "" {
-					imageCount++
-				}
-				if part.Text != "" {
+				if part.Thought && info.UpstreamModelName == "gemini-nano-banana-3" {
+					thoughtText.WriteString(part.Text)
+				} else if part.Text != "" {
 					responseText.WriteString(part.Text)
 				}
 			}
+			images[id] = estimate
 		}
 
-		// 更新使用量统计
-		if metadata := geminiResponse.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
+		// A zero-only detail frame can rule out a local modality estimate
+		// without making an otherwise rejected request billable.
+		if metadata := geminiResponse.GetUsageMetadata(); metadata != nil {
 			metadataSnapshot = dto.MergeGeminiUsageMetadataNonZero(metadataSnapshot, metadata)
-			mappedUsage := buildUsageFromGeminiMetadata(metadataSnapshot, info.GetEstimatePromptTokens())
-			*usage = mappedUsage
-			hasBillableUsageMetadata = true
+			hasBillableUsageMetadata = hasBillableUsageMetadata || dto.HasGeminiUsageMetadataTokens(metadata)
 		}
 
 		if failure := geminiResponse.Error; failure != nil {
@@ -279,20 +336,31 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if upstreamErr != nil && !hasOutput && !hasBillableUsageMetadata && len(grounding.queries) == 0 {
 		return nil, upstreamErr // Pure upstream rejection, with no work to settle.
 	}
-	if !hasBillableUsageMetadata {
+	imageTokens, markup := 0, 0
+	for _, estimate := range images {
+		imageTokens += estimate.tokens
+		markup += estimate.markupTokens
+	}
+	if info.UpstreamModelName == "gemini-nano-banana-3" && (hasBillableUsageMetadata || sawNonErrorFrame || hasOutput || len(grounding.queries) > 0) {
+		if metadataSnapshot == nil || metadataSnapshot.ThoughtsTokenCount == 0 {
+			responseText.WriteString(thoughtText.String())
+		}
+		*usage = nanoBananaUsage(c, info, metadataSnapshot, responseText.String(), imageTokens, markup)
+	} else if !hasBillableUsageMetadata {
 		if sawNonErrorFrame || hasOutput || len(grounding.queries) > 0 {
 			usage = service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		} else {
 			usage = &dto.Usage{}
 		}
-		if imageCount != 0 && usage.CompletionTokens == 0 {
-			usage.CompletionTokens = imageCount * 1400
+		if imageTokens != 0 && usage.CompletionTokens == 0 {
+			usage.CompletionTokens += imageTokens
 			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		}
 		attachEstimatedGeminiBillingUsage(usage)
 	} else {
-		patchGeminiZeroCompletionUsage(c, info, usage, responseText.String(), imageCount)
+		*usage = buildUsageFromGeminiMetadata(metadataSnapshot, info.GetEstimatePromptTokens())
+		patchGeminiZeroCompletionUsage(c, info, usage, responseText.String(), imageTokens)
 	}
 
 	if upstreamErr != nil {
@@ -534,39 +602,52 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		Data:    make([]dto.ImageData, 0, len(geminiResponse.Predictions)),
 	}
 
+	var lastErr error
+	generatedImages := 0
 	for _, prediction := range geminiResponse.Predictions {
 		if prediction.RaiFilteredReason != "" || strings.TrimSpace(prediction.BytesBase64Encoded) == "" {
 			continue // only completed, unfiltered images count toward settlement
 		}
-		openAIResponse.Data = append(openAIResponse.Data, dto.ImageData{
-			B64Json: prediction.BytesBase64Encoded,
-		})
+		image, err := geminiImageResult(c, info, prediction.BytesBase64Encoded)
+		if err != nil {
+			if errors.Is(err, relaycommon.ErrImageStorage) {
+				generatedImages++
+			}
+			lastErr = err
+			continue
+		}
+		if image.Url != "" || image.B64Json != "" {
+			generatedImages++
+			openAIResponse.Data = append(openAIResponse.Data, image)
+		}
 	}
-	if len(openAIResponse.Data) == 0 {
+	if generatedImages == 0 {
+		if lastErr != nil {
+			return nil, types.NewError(lastErr, types.ErrorCodeBadResponseBody)
+		}
 		return nil, types.NewOpenAIError(errors.New("no images generated"), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
+	info.ConfirmImageCount(c, int64(generatedImages), false)
+	if len(openAIResponse.Data) == 0 {
+		return nil, types.NewError(lastErr, types.ErrorCodeBadResponseBody)
+	}
+	// https://github.com/google-gemini/cookbook/blob/719a27d752aac33f39de18a8d3cb42a70874917e/quickstarts/Counting_Tokens.ipynb
+	// each image has fixed 258 tokens
+	const imageTokens = 258
+	usage := &dto.Usage{
+		PromptTokens: imageTokens * len(openAIResponse.Data),
+		TotalTokens:  imageTokens * len(openAIResponse.Data),
+		UsageSource:  "estimated",
+	}
 	jsonResponse, jsonErr := common.Marshal(openAIResponse)
 	if jsonErr != nil {
 		return nil, types.NewError(jsonErr, types.ErrorCodeBadResponseBody)
 	}
-	info.UpdateImageCount(int64(len(openAIResponse.Data)))
-
+	common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 	c.Writer.Header().Set("Content-Type", "application/json")
 	c.Writer.WriteHeader(resp.StatusCode)
 	_, _ = c.Writer.Write(jsonResponse)
-
-	// https://github.com/google-gemini/cookbook/blob/719a27d752aac33f39de18a8d3cb42a70874917e/quickstarts/Counting_Tokens.ipynb
-	// each image has fixed 258 tokens
-	const imageTokens = 258
-	generatedImages := len(openAIResponse.Data)
-
-	usage := &dto.Usage{
-		PromptTokens:     imageTokens * generatedImages, // each generated image has fixed 258 tokens
-		CompletionTokens: 0,                             // image generation does not calculate completion tokens
-		TotalTokens:      imageTokens * generatedImages,
-	}
-
 	return usage, nil
 }
 

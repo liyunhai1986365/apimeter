@@ -124,6 +124,9 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 
 func (a *Adaptor) getRequestUrl(info *relaycommon.RelayInfo, modelName, suffix string) (string, error) {
 	region := GetModelRegion(info.ApiVersion, info.OriginModelName)
+	if dto.IsGeminiNanoBananaModel(modelName) {
+		region = "global"
+	}
 	googleAPIVersion := DefaultAPIVersion
 	if info.ChannelOtherSettings.VertexAPIVersion != "" {
 		googleAPIVersion = info.ChannelOtherSettings.VertexAPIVersion
@@ -305,6 +308,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		if model_setting.GetGeminiSettings().RemoveFunctionResponseIdEnabled {
 			removeFunctionCallIDs(geminiRequest)
 		}
+		info.RecordGeminiImageTask(geminiRequest)
 		c.Set("request_model", request.Model)
 		return geminiRequest, nil
 	} else if a.RequestMode == RequestModeOpenSource {

@@ -57,6 +57,39 @@ func TestGeminiUsageSnapshotsKeepOmittedFieldsAndReplaceModalities(t *testing.T)
 	require.Equal(t, merged, repeated)
 }
 
+func TestGeminiUsageTotalsIncludeSplitToolDetails(t *testing.T) {
+	counts := GeminiUsageMetadata{PromptTokenCount: 5, CandidatesTokenCount: 1120}
+	tool := GeminiUsageMetadata{ToolUsePromptTokensDetails: []GeminiPromptTokensDetails{{Modality: "TEXT", TokenCount: 3}}}
+	for _, merged := range []*GeminiUsageMetadata{
+		MergeGeminiUsageMetadataNonZero(&counts, &tool),
+		MergeGeminiUsageMetadataNonZero(&tool, &counts),
+		MergeGeminiUsageMetadataNonZero(MergeGeminiUsageMetadataNonZero(&counts, &counts), &tool),
+	} {
+		require.Equal(t, 1128, merged.TotalTokenCount)
+		require.Equal(t, 3, merged.WithCandidateTokens().ToolUsePromptTokenCount)
+	}
+	counts.ToolUsePromptTokenCount = 7
+	require.Equal(t, 1132, MergeGeminiUsageMetadataNonZero(&counts, &tool).TotalTokenCount)
+}
+
+func TestGeminiUsageLimitsConflictingDetails(t *testing.T) {
+	details := []GeminiPromptTokensDetails{{Modality: "IMAGE", TokenCount: 1120}, {Modality: "TEXT", TokenCount: 9}}
+	usage := GeminiUsageMetadata{PromptTokenCount: 5, TotalTokenCount: 5, CandidatesTokensDetails: details}
+	normalized := usage.WithCandidateTokens()
+	require.Zero(t, normalized.CandidatesTokenCount)
+	require.Zero(t, geminiDetailTotal(normalized.CandidatesTokensDetails))
+	usage.TotalTokenCount = 12
+	normalized = usage.WithCandidateTokens()
+	require.Equal(t, 7, normalized.CandidatesTokenCount)
+	require.Equal(t, []GeminiPromptTokensDetails{{Modality: "IMAGE"}, {Modality: "TEXT", TokenCount: 7}}, normalized.CandidatesTokensDetails)
+	usage = GeminiUsageMetadata{CandidatesTokenCount: 5, TotalTokenCount: 5, PromptTokensDetails: details}
+	normalized = usage.WithCandidateTokens()
+	require.Zero(t, normalized.PromptTokenCount)
+	require.Zero(t, geminiDetailTotal(normalized.PromptTokensDetails))
+	require.Equal(t, 1120, details[0].TokenCount)
+	require.Equal(t, 9, details[1].TokenCount)
+}
+
 func TestFunctionSchemaOrderSurvivesCopyAndHonorsEdits(t *testing.T) {
 	var function FunctionRequest
 	require.NoError(t, kitutil.UnmarshalJsonStr(`{"name":"f","parameters":{"type":"object","properties":{"z":{"const":1},"a":{"const":2}}}}`, &function))

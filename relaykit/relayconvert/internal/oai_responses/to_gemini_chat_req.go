@@ -57,20 +57,9 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 	if modelName := convmeta.UpstreamModelName(info); modelName != "" {
 		upstreamModelName = modelName
 	}
-	if opts.Gemini.SupportsImagineModel(upstreamModelName) {
-		geminiRequest.GenerationConfig.ResponseModalities = []string{"TEXT", "IMAGE"}
-	}
 	if err := applyResponsesTextToGemini(c, req.Text, geminiRequest, opts.Gemini.SupportsJSONSchemaModel(upstreamModelName)); err != nil {
 		return nil, err
 	}
-	if err := sharedgemini.ApplyThinkingConfig(c, geminiRequest, info, dto.GeneralOpenAIRequest{
-		Model:               req.Model,
-		MaxCompletionTokens: req.MaxOutputTokens,
-		ReasoningEffort:     ReasoningEffort(req),
-	}); err != nil {
-		return nil, err
-	}
-
 	var safetySettings []dto.GeminiChatSafetySettings
 	for _, category := range sharedgemini.SafetySettingCategories {
 		threshold := opts.Gemini.SafetySettingFor(category)
@@ -108,6 +97,13 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 		tools = functions
 	}
 	geminiRequest.SetTools(tools)
+	if err := sharedgemini.ApplyGenerationConfig(c, geminiRequest, info, dto.GeneralOpenAIRequest{
+		Model:               req.Model,
+		MaxCompletionTokens: req.MaxOutputTokens,
+		ReasoningEffort:     ReasoningEffort(req),
+	}); err != nil {
+		return nil, err
+	}
 	var parallel *bool
 	if RawJSONPresent(req.ParallelToolCalls) {
 		if err := kitutil.Unmarshal(req.ParallelToolCalls, &parallel); err != nil {

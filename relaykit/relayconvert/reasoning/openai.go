@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
@@ -52,6 +53,8 @@ func openAIEffortRange(model string) (lowest, highest string) {
 		return "none", "high"
 	case matches("gpt-5.2"):
 		return "none", "xhigh"
+	case dto.GPT6SupportsMaxEffort(model):
+		return "low", "max"
 	}
 	return "", ""
 }
@@ -91,7 +94,11 @@ func EffortForOpenAITarget(ctx context.Context, model, effort, path string, expl
 		if lowest != "minimal" {
 			adjusted = "low"
 		}
-	case EffortXHigh, EffortMax:
+	case EffortXHigh:
+		if highest == "high" {
+			adjusted = highest
+		}
+	case EffortMax:
 		adjusted = highest
 	}
 	if explicit && adjusted != string(parsed) {

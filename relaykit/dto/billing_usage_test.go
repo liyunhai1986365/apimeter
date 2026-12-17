@@ -63,6 +63,27 @@ func TestNewEstimatedGeminiChatBillingUsage(t *testing.T) {
 	assert.Equal(t, 18, billingUsage.GeminiUsageMetadata.TotalTokenCount)
 }
 
+func TestGeminiToolInputPreservedWhenEstimatingOutput(t *testing.T) {
+	original := &GeminiUsageMetadata{
+		PromptTokenCount: 5, CachedContentTokenCount: 2, ToolUsePromptTokenCount: 3,
+		ToolUsePromptTokensDetails: []GeminiPromptTokensDetails{
+			{Modality: "IMAGE", TokenCount: 1120}, {Modality: "AUDIO", TokenCount: 1},
+		},
+	}
+	usage := &Usage{PromptTokens: 8, CompletionTokens: 3, BillingUsage: NewGeminiChatBillingUsage(original)}
+	estimated := NewEstimatedGeminiChatBillingUsage(usage)
+	require.True(t, estimated.Estimated)
+	resolved := estimated.GeminiUsageMetadata.WithCandidateTokens()
+	require.Equal(t, 5, resolved.PromptTokenCount)
+	require.Equal(t, 3, resolved.ToolUsePromptTokenCount)
+	require.Equal(t, 2, resolved.CachedContentTokenCount)
+	require.Equal(t, 11, resolved.TotalTokenCount)
+	require.Equal(t, []GeminiPromptTokensDetails{
+		{Modality: "IMAGE", TokenCount: 2}, {Modality: "AUDIO", TokenCount: 1},
+	}, resolved.ToolUsePromptTokensDetails)
+	require.Equal(t, 1120, usage.BillingUsage.GeminiUsageMetadata.ToolUsePromptTokensDetails[0].TokenCount)
+}
+
 func TestBillingUsageJSONUsesProtocolNamedFields(t *testing.T) {
 	billingUsage := &BillingUsage{
 		OpenAIUsage:         &Usage{PromptTokens: 1, BillingUsage: NewClaudeMessagesBillingUsage(&ClaudeUsage{InputTokens: 9})},

@@ -866,6 +866,10 @@ const EditChannelModal = (props) => {
             data.protocol_json = JSON.stringify(parsedSettings.protocol, null, 2);
           }
           data.force_format = parsedSettings.force_format || false;
+          data.no_charge_empty_failure =
+            typeof parsedSettings.no_charge_empty_failure === 'boolean'
+              ? parsedSettings.no_charge_empty_failure
+              : undefined;
           data.thinking_to_content =
             parsedSettings.thinking_to_content || false;
           data.proxy = parsedSettings.proxy || '';
@@ -993,6 +997,7 @@ const EditChannelModal = (props) => {
       setBasicModels(getChannelModels(data.type));
       // 同步更新channelSettings状态显示
       setChannelSettings({
+        no_charge_empty_failure: data.no_charge_empty_failure,
         force_format: data.force_format,
         thinking_to_content: data.thinking_to_content,
         proxy: data.proxy,
@@ -1752,6 +1757,7 @@ const EditChannelModal = (props) => {
 
     // 生成渠道额外设置JSON
     let channelExtraSettings = {
+      no_charge_empty_failure: channelSettings.no_charge_empty_failure,
       force_format: localInputs.force_format || false,
       thinking_to_content: localInputs.thinking_to_content || false,
       proxy: localInputs.proxy || '',
@@ -1851,6 +1857,7 @@ const EditChannelModal = (props) => {
 
     // 清理不需要发送到后端的字段
     delete localInputs.force_format;
+    delete localInputs.no_charge_empty_failure;
     delete localInputs.thinking_to_content;
     delete localInputs.proxy;
     delete localInputs.pass_through_body_enabled;

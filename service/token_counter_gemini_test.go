@@ -19,6 +19,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestNanoBananaReferenceTokens(t *testing.T) {
+	for level, expected := range map[string]int{"LOW": 70, "MEDIUM": 280, "HIGH": 1120, "ULTRA_HIGH": 2240} {
+		file := &types.FileMeta{Detail: "MEDIA_RESOLUTION_" + level}
+		got, err := getGeminiImageToken(nil, file, "gemini-nano-banana-3", false)
+		require.NoError(t, err)
+		require.Equal(t, expected, got, level)
+	}
+}
+
 func TestEstimateRequestTokenGeminiRemoteImages(t *testing.T) {
 	previousCount, previousMedia, previousNotStream := constant.CountToken, constant.GetMediaToken, constant.GetMediaTokenNotStream
 	previousClient, previousProtectedClient := httpClient, ssrfProtectedHTTPClient

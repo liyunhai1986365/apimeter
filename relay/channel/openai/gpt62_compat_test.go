@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -24,7 +25,16 @@ func TestGPT62MappedChatCompatibility(t *testing.T) {
 		adapt, preserveSuffix                               bool
 	}{
 		{name: "Astra default", target: "gpt-6.2-astra", adapt: true},
-		{name: "Sol none still filters sampling", target: "gpt-6.2-sol", effort: "none", wantEffort: "none", adapt: true},
+		{name: "Sol none uses lowest effort and filters sampling", target: "gpt-6.2-sol", effort: "none", wantEffort: "low", adapt: true},
+		{name: "6.3 Astra", target: "gpt-6.3-astra", adapt: true},
+		{name: "6.3 snapshot max", target: "gpt-6.3-astra-2026-12-10-max", wantModel: "gpt-6.3-astra-2026-12-10", wantEffort: "max", adapt: true},
+		{name: "6.3 minimal", target: "gpt-6.3-astra-minimal", wantModel: "gpt-6.3-astra", wantEffort: "low", adapt: true},
+		{name: "6.2 Sol max", target: "gpt-6.2-sol-max", wantModel: "gpt-6.2-sol", wantEffort: "max", adapt: true},
+		{name: "6.3 mapped max wins", origin: "gpt-6.2-astra-max", target: "gpt-6.3-astra-low", wantModel: "gpt-6.3-astra", wantEffort: "max", adapt: true},
+		{name: "literal max model mapped to GPT", origin: "qwen-max", target: "gpt-6.3-astra", effort: "medium", wantEffort: "medium", adapt: true},
+		{name: "6.3 preserved suffix", target: "gpt-6.3-astra-max", preserveSuffix: true},
+		{name: "6.3 invalid snapshot", target: "gpt-6.3-astra-2026-02-30-max"},
+		{name: "non GPT max", target: "qwen-max"},
 		{name: "Azure", target: "gpt-6.2-sol", channelType: constant.ChannelTypeAzure, adapt: true},
 		{name: "dated snapshot", target: "gpt-6.2-astra-2026-11-18", adapt: true},
 		{name: "effort suffix", target: "gpt-6.2-sol-high", wantModel: "gpt-6.2-sol", wantEffort: "high", adapt: true},
@@ -35,7 +45,7 @@ func TestGPT62MappedChatCompatibility(t *testing.T) {
 		{name: "preserved suffix", target: "gpt-6.2-sol-high", preserveSuffix: true},
 		{name: "unknown variant", target: "gpt-6.2-sol-custom"},
 		{name: "invalid snapshot", target: "gpt-6.2-astra-2026-99-01"},
-		{name: "future family", target: "gpt-6.3-sol"},
+		{name: "unknown 6.3 variant", target: "gpt-6.3-sol"},
 		{name: "private deployment", target: "my-gpt-6.2-astra"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -127,6 +137,139 @@ func TestGPT6ChatSamplingByModel(t *testing.T) {
 	}
 }
 
+func TestGPT6ResponsesCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin, target, model, effort, tier, mode string
+	}{
+		{"6.2 keeps pro and tier", "alias", "gpt-6.2-sol-max", "gpt-6.2-sol", "max", "ultrafast", "pro"},
+		{"6.2 minimum", "alias", "gpt-6.2-astra", "gpt-6.2-astra", "low", "ultrafast", "pro"},
+		{"6.3 snapshot", "alias", "gpt-6.3-astra-2026-12-10-xhigh", "gpt-6.3-astra-2026-12-10", "xhigh", "", ""},
+		{"6.3 mapped max", "gpt-6.2-sol-max", "gpt-6.3-astra-low", "gpt-6.3-astra", "max", "", ""},
+		{"6.3 mapped origin", "alias-high", "gpt-6.3-astra", "gpt-6.3-astra", "high", "", ""},
+		{"6.3 none", "alias", "gpt-6.3-astra-none", "gpt-6.3-astra", "low", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var request dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr(`{
+				"input":"hello","max_output_tokens":0,"stream":false,"temperature":0,"top_p":0,"top_logprobs":0,
+				"include":["message.output_text.logprobs","reasoning.encrypted_content","message.output_text.logprobs"],
+				"reasoning":{"mode":"pro","effort":"minimal","summary":"auto","context":false},"service_tier":"ultrafast"
+			}`, &request))
+			request.Model = tc.target
+			info := &relaycommon.RelayInfo{OriginModelName: tc.origin, ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: tc.target,
+			}}
+			converted, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(nil, info, request)
+			require.NoError(t, err)
+			body, err := common.Marshal(converted)
+			require.NoError(t, err)
+			body, err = relaycommon.RemoveDisabledFields(body, dto.ChannelOtherSettings{AllowServiceTier: true}, false)
+			require.NoError(t, err)
+			var fields map[string]any
+			require.NoError(t, common.Unmarshal(body, &fields))
+			require.Equal(t, tc.model, fields["model"])
+			require.Equal(t, tc.model, info.UpstreamModelName)
+			require.Equal(t, tc.effort, info.ReasoningEffort)
+			require.Equal(t, float64(0), fields["max_output_tokens"])
+			require.Equal(t, false, fields["stream"])
+			require.Equal(t, []any{"reasoning.encrypted_content"}, fields["include"])
+			for _, key := range []string{"temperature", "top_p", "top_logprobs"} {
+				require.NotContains(t, fields, key)
+			}
+			wantReasoning := map[string]any{"effort": tc.effort, "summary": "auto", "context": false}
+			if tc.mode != "" {
+				wantReasoning["mode"] = tc.mode
+			}
+			require.Equal(t, wantReasoning, fields["reasoning"])
+			if tc.tier == "" {
+				require.NotContains(t, fields, "service_tier")
+			} else {
+				require.Equal(t, tc.tier, fields["service_tier"])
+			}
+			require.Equal(t, "minimal", request.Reasoning.Effort)
+			require.JSONEq(t, `"pro"`, string(request.Reasoning.Mode))
+		})
+	}
+}
+
+func TestGPT63RemovesOnlyIncompatibleOptions(t *testing.T) {
+	var request dto.OpenAIResponsesRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"model":"gpt-6.3-astra","input":"hi","service_tier":"fast","reasoning":{"mode":"pro"},"include":["message.output_text.logprobs"]}`, &request))
+	converted, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(nil, nil, request)
+	require.NoError(t, err)
+	body, err := common.Marshal(converted)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","input":"hi","service_tier":"fast"}`, string(body))
+
+	var chat dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"model":"gpt-6.3-astra","service_tier":"ultrafast","reasoning":{"mode":"pro"},"max_tokens":128,"max_completion_tokens":0}`, &chat))
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: chat.Model}}
+	converted, err = (&Adaptor{}).ConvertOpenAIRequest(nil, info, &chat)
+	require.NoError(t, err)
+	body, err = common.Marshal(converted)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","max_completion_tokens":0}`, string(body))
+}
+
+func TestGPT6ResponsesRespectsLiteralModels(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	previous := settings.ThinkingModelBlacklist
+	settings.ThinkingModelBlacklist = []string{"gpt-6.3-astra-max"}
+	t.Cleanup(func() { settings.ThinkingModelBlacklist = previous })
+	for _, model := range []string{"qwen-max", "gpt-6.3-sol-max", "gpt-6.3-astra-2026-02-30-max", "gpt-6.3-astra-max", "my-gpt-6.3-astra", "gpt-5.2-max"} {
+		request := dto.OpenAIResponsesRequest{Model: model, Temperature: common.GetPointer(0.0), ServiceTier: "ultrafast"}
+		converted, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(nil, nil, request)
+		require.NoError(t, err)
+		require.Equal(t, request, converted)
+	}
+}
+
+func TestGPT63CompactOmitsReasoning(t *testing.T) {
+	info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeResponsesCompact, ChannelMeta: &relaycommon.ChannelMeta{}}
+	request := dto.OpenAIResponsesRequest{Model: "gpt-6.3-astra-max", ServiceTier: "ultrafast"}
+	converted, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(nil, info, request)
+	require.NoError(t, err)
+	require.Equal(t, dto.OpenAIResponsesRequest{Model: "gpt-6.3-astra"}, converted)
+	require.Empty(t, info.ReasoningEffort)
+}
+
+func TestGPT6ChatViaResponses(t *testing.T) {
+	for _, tc := range []struct {
+		model, wantModel, wantTier string
+		allowTier                  bool
+	}{
+		{"gpt-6.2-astra-max", "gpt-6.2-astra", "ultrafast", true},
+		{"gpt-6.2-sol-max", "gpt-6.2-sol", "", false},
+		{"gpt-6.3-astra-max", "gpt-6.3-astra", "", true},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{OriginModelName: tc.model, ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: tc.model,
+			}}
+			body := []byte(`{"messages":[{"role":"user","content":"hi"}],"max_tokens":128,"max_completion_tokens":0,"temperature":0,"top_p":0.3,"service_tier":"ultrafast","reasoning_effort":"low"}`)
+			body, err := relaycommon.RemoveDisabledFields(body, dto.ChannelOtherSettings{AllowServiceTier: tc.allowTier}, false)
+			require.NoError(t, err)
+			var chat dto.GeneralOpenAIRequest
+			require.NoError(t, common.Unmarshal(body, &chat))
+			chat.Model = tc.model
+			result, err := service.ConvertRequestVia(c, info, &chat, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses)
+			require.NoError(t, err)
+			converted, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(c, info, *result.Value.(*dto.OpenAIResponsesRequest))
+			require.NoError(t, err)
+			out := converted.(dto.OpenAIResponsesRequest)
+			require.Equal(t, tc.wantModel, out.Model)
+			require.Equal(t, tc.wantTier, out.ServiceTier)
+			require.Equal(t, common.GetPointer(uint(0)), out.MaxOutputTokens)
+			require.Nil(t, out.Temperature)
+			require.Nil(t, out.TopP)
+			require.Equal(t, "max", out.Reasoning.Effort)
+			require.Equal(t, "max", info.ReasoningEffort)
+		})
+	}
+}
+
 func TestGPT62CompletionLimitPreservesExplicitZero(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -198,6 +341,8 @@ func TestGPT62OpenRouterNestedReasoningSuffix(t *testing.T) {
 		preserveSuffix                                                             bool
 	}{
 		{name: "origin overrides nested effort", origin: "client-alias-high", target: "gpt-6.2-sol", nested: `{"enabled":true,"effort":"low","exclude":true,"summary":"auto"}`, wantModel: "gpt-6.2-sol", wantEffort: "high", wantReasoning: `{"enabled":true,"effort":"high","exclude":true,"summary":"auto"}`},
+		{name: "6.3 max removes pro and preserves metadata", target: "gpt-6.3-astra-max", nested: `{"mode":"pro","effort":"medium","exclude":false,"extra":9007199254740993}`, wantModel: "gpt-6.3-astra", wantEffort: "max", wantReasoning: `{"enabled":true,"effort":"max","exclude":false,"extra":9007199254740993}`},
+		{name: "6.3 none disables OpenRouter reasoning", target: "gpt-6.3-astra-none", nested: `{"enabled":true,"effort":"high"}`, wantModel: "gpt-6.3-astra", wantEffort: "none", wantReasoning: `{"enabled":false}`},
 		{name: "mapped suffix overrides exact budget", target: "gpt-6.2-sol-low", nested: `{"enabled":true,"max_tokens":8192,"exclude":false}`, wantModel: "gpt-6.2-sol", wantEffort: "low", wantReasoning: `{"enabled":true,"effort":"low","exclude":false}`},
 		{name: "origin overrides mapped and explicit effort", origin: "client-alias-high", target: "gpt-6.2-sol-low", effort: "medium", nested: `{"effort":"minimal"}`, wantModel: "gpt-6.2-sol", wantEffort: "high", wantReasoning: `{"enabled":true,"effort":"high"}`},
 		{name: "none disables existing budget", target: "gpt-6.2-sol-none", nested: `{"enabled":true,"effort":"low","max_tokens":8192,"exclude":false}`, wantModel: "gpt-6.2-sol", wantEffort: "none", wantReasoning: `{"enabled":false,"exclude":false}`},

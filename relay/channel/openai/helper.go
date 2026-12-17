@@ -3,6 +3,7 @@ package openai
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -18,31 +19,46 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Some compatible upstreams return HTTP 200 and put the rejection in an SSE
-// data frame. Only inspect its top-level error field, never generated text.
-func streamEnvelopeError(data string) *types.NewAPIError {
+// Compatible Chat upstreams may send either Chat or Responses error envelopes.
+// Inspect protocol fields only, never the generated text.
+func streamEnvelopeError(data string, event *dto.ResponsesStreamResponse) *types.NewAPIError {
 	raw := gjson.Get(data, "error")
+	if !raw.Exists() || raw.Type == gjson.Null {
+		raw = gjson.Get(data, "response.error")
+	}
 	var failure types.OpenAIError
 	switch {
 	case raw.IsObject():
 		if err := common.UnmarshalJsonStr(raw.Raw, &failure); err != nil {
 			return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
-		if failure.Message == "" && failure.Type == "" && failure.Code == nil {
-			return nil
-		}
 	case raw.Type == gjson.String && strings.TrimSpace(raw.Str) != "":
 		failure.Message = raw.Str
-	default:
-		return nil
 	}
-	return newStreamFailure(failure)
+	if failure.Message != "" || failure.Type != "" || failure.Code != nil {
+		return newStreamFailure(failure)
+	}
+	if event == nil {
+		// Avoid decoding ordinary Chat chunks a second time.
+		if !dto.IsResponsesStreamFailure(gjson.Get(data, "type").Str, gjson.Get(data, "response.status").Str) &&
+			!dto.IsResponsesStreamFailure("", gjson.Get(data, "status").Str) {
+			return nil
+		}
+		event = &dto.ResponsesStreamResponse{}
+		if err := common.UnmarshalJsonStr(data, event); err != nil {
+			return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+	}
+	if failure := event.StreamError(); failure != nil {
+		return newStreamFailure(*failure)
+	}
+	return nil
 }
 
 func newStreamFailure(failure types.OpenAIError) *types.NewAPIError {
 	status := http.StatusBadGateway
-	if code, ok := failure.Code.(float64); ok && code >= 400 && code <= 599 && code == float64(int(code)) {
-		status = int(code)
+	if code, err := strconv.Atoi(fmt.Sprint(failure.Code)); err == nil && code >= 400 && code <= 599 {
+		status = code
 	} else if failure.Type == "invalid_request_error" || failure.Code == "invalid_request_error" {
 		status = http.StatusBadRequest
 	}
@@ -137,20 +153,22 @@ func ProcessStreamResponse(streamResponse dto.ChatCompletionsStreamResponse, res
 	return nil
 }
 
-func processTokenData(relayMode int, data string, responseTextBuilder *strings.Builder, toolCount *int) error {
+func processTokenData(relayMode int, data string, output *chatStreamOutput) error {
 	switch relayMode {
-	case relayconstant.RelayModeChatCompletions:
-		var streamResponse dto.ChatCompletionsStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-			return err
+	case relayconstant.RelayModeChatCompletions, relayconstant.RelayModeUnknown:
+		if !gjson.Valid(data) {
+			return fmt.Errorf("invalid chat stream frame")
 		}
-		return ProcessStreamResponse(streamResponse, responseTextBuilder, toolCount)
+		gjson.Get(data, "choices").ForEach(func(_, choice gjson.Result) bool {
+			chatChoicePayload(choice, output)
+			return true
+		})
 	case relayconstant.RelayModeCompletions:
 		var streamResponse dto.CompletionsStreamResponse
 		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 			return err
 		}
-		processCompletionsStreamResponse(streamResponse, responseTextBuilder)
+		processCompletionsStreamResponse(streamResponse, &output.text)
 	}
 	return nil
 }

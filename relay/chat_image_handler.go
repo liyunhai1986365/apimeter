@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -69,14 +70,28 @@ func wrapOpenAIChatImageResponse(c *gin.Context, info *relaycommon.RelayInfo, bo
 	return true, nil
 }
 
+// Resolve URLs before settlement when the client requires inline Gemini parts.
+func needsInlineGeminiImages(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	return c != nil && shouldPreserveImageResponseMode(c, info) &&
+		imageResponseSourceMode(c, info) == string(conversion.RequestModeGeminiGenerateContent)
+}
+
 func wrapGeminiImageResponse(c *gin.Context, info *relaycommon.RelayInfo, body []byte, usage *dto.Usage) (bool, *types.NewAPIError) {
 	imageResponse := dto.ImageResponse{}
 	if err := common.Unmarshal(body, &imageResponse); err != nil {
 		return false, types.NewOpenAIError(fmt.Errorf("failed to parse image response for Gemini compatibility: %w", err), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
+	ctx := info.SyncImageContext(c)
 	parts := make([]dto.GeminiPart, 0, len(imageResponse.Data))
 	for _, image := range imageResponse.Data {
-		part, err := geminiImagePartFromImageData(image)
+		if ctx.Err() != nil {
+			return true, nil
+		}
+		part, err := geminiImagePartFromImageData(ctx, image)
+		// The upstream images have already been settled before client conversion.
+		if ctx.Err() != nil {
+			return true, nil
+		}
 		if err != nil {
 			return false, types.NewOpenAIError(fmt.Errorf("failed to build image response for Gemini compatibility: %w", err), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
@@ -106,14 +121,14 @@ func wrapGeminiImageResponse(c *gin.Context, info *relaycommon.RelayInfo, body [
 	return true, nil
 }
 
-func geminiImagePartFromImageData(image dto.ImageData) (dto.GeminiPart, error) {
+func geminiImagePartFromImageData(ctx context.Context, image dto.ImageData) (dto.GeminiPart, error) {
 	if b64Json := strings.TrimSpace(image.B64Json); b64Json != "" {
 		return geminiInlineDataPartFromBase64(b64Json)
 	}
 	if imageURL := strings.TrimSpace(image.Url); imageURL != "" {
 		lowerURL := strings.ToLower(imageURL)
 		if strings.HasPrefix(lowerURL, "http://") || strings.HasPrefix(lowerURL, "https://") {
-			mimeType, data, err := service.GetImageFromUrl(imageURL)
+			mimeType, data, err := service.GetImageFromUrlContext(ctx, imageURL)
 			if err != nil {
 				return dto.GeminiPart{}, err
 			}

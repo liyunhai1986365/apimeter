@@ -222,6 +222,7 @@ export const channelFormSchema = z
     key_mode: z.enum(['append', 'replace']).optional(), // For editing multi-key channels
     // Channel extra settings (stored in setting JSON, not sent directly)
     force_format: z.boolean().optional(),
+    no_charge_empty_failure: z.boolean().optional(),
     thinking_to_content: z.boolean().optional(),
     proxy: z.string().optional(),
     pass_through_body_enabled: z.boolean().optional(),
@@ -419,6 +420,7 @@ export function transformChannelToFormDefaults(
 ): ChannelFormValues {
   // Parse channel extra settings from setting field
   let extraSettings = {
+    no_charge_empty_failure: undefined as boolean | undefined,
     force_format: false,
     thinking_to_content: false,
     proxy: '',
@@ -452,6 +454,10 @@ export function transformChannelToFormDefaults(
     try {
       const parsed = JSON.parse(channel.setting)
       extraSettings = {
+        no_charge_empty_failure:
+          typeof parsed.no_charge_empty_failure === 'boolean'
+            ? parsed.no_charge_empty_failure
+            : undefined,
         force_format: parsed.force_format || false,
         thinking_to_content: parsed.thinking_to_content || false,
         proxy: parsed.proxy || '',
@@ -697,6 +703,7 @@ function buildSettingJSON(formData: ChannelFormValues): string {
   }
 
   const settingObj = {
+    no_charge_empty_failure: formData.no_charge_empty_failure,
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
     proxy: formData.proxy || '',

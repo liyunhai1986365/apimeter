@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -53,6 +54,29 @@ func TestSiteImageLocalRoundTrip(t *testing.T) {
 	data, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.Equal(t, "async image", string(data))
+}
+
+func TestSiteImageSVGRoundTrip(t *testing.T) {
+	t.Setenv("API_TEMP_IMAGE_DIR", t.TempDir())
+	t.Setenv("API_TEMP_IMAGE_STORAGE", "local")
+	t.Setenv("API_TEMP_IMAGE_PUBLIC_BASE_URL", "")
+	const svg = `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>`
+	raw, err := SaveTemporaryImageBase64(nil, base64.StdEncoding.EncodeToString([]byte(svg)))
+	require.NoError(t, err)
+	require.True(t, strings.HasSuffix(raw, ".svg"))
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, raw, nil)
+	c.Params = gin.Params{{Key: "id", Value: filepath.Base(raw)}}
+	ServeRelayTempImage(c)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "image/svg+xml", recorder.Header().Get("Content-Type"))
+	require.Contains(t, recorder.Header().Get("Content-Security-Policy"), "sandbox")
+	require.Equal(t, svg, recorder.Body.String())
+	for _, invalid := range []string{"<svg>", "<html/>", "<svg/><html/>", "<svg></path>"} {
+		_, _, err := DecodeBase64FileData(base64.StdEncoding.EncodeToString([]byte(invalid)))
+		require.Error(t, err)
+	}
 }
 
 func TestSiteImageCannotEscapeLocalDirectory(t *testing.T) {

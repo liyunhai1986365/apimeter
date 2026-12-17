@@ -15,6 +15,32 @@ import {
 } from './channel-form'
 
 describe('channel form payload transforms', () => {
+  test('preserves all three empty stream billing states across edits', () => {
+    for (const value of [undefined, false, true]) {
+      const channel = transformFormDataToCreatePayload({
+        ...CHANNEL_FORM_DEFAULT_VALUES,
+        name: 'stream-test',
+        key: 'test-key',
+        models: 'gpt-4o',
+        no_charge_empty_failure: value,
+      }).channel
+      const defaults = transformChannelToFormDefaults({
+        ...channel,
+        id: 42,
+        channel_info: { is_multi_key: false },
+      } as Channel)
+      const edited = transformFormDataToUpdatePayload(
+        { ...defaults, name: 'renamed' },
+        42
+      )
+      for (const payload of [channel, edited]) {
+        const setting = JSON.parse(payload.setting || '{}')
+        assert.equal(setting.no_charge_empty_failure, value)
+        assert.equal('no_charge_empty_failure' in setting, value !== undefined)
+      }
+    }
+  })
+
   test('keeps the Sand account, native-only mode and custom read paths across edits', () => {
     const values = {
       ...CHANNEL_FORM_DEFAULT_VALUES,

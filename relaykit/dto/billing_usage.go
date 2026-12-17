@@ -86,21 +86,15 @@ func HasOpenAIUsageTokens(usage *Usage) bool {
 		usage.ClaudeCacheCreation1hTokens != 0 {
 		return true
 	}
-	if usage.PromptTokensDetails.CachedTokens != 0 ||
-		usage.PromptTokensDetails.CachedCreationTokens != 0 ||
-		usage.PromptTokensDetails.CacheCreationTokensTotal() != 0 ||
-		usage.PromptTokensDetails.TextTokens != 0 ||
-		usage.PromptTokensDetails.ImageTokens != 0 ||
-		usage.PromptTokensDetails.AudioTokens != 0 {
-		return true
+	// Gateways may serialize detail objects even for rejected requests.
+	for _, detail := range []*InputTokenDetails{&usage.PromptTokensDetails, usage.InputTokensDetails} {
+		if detail != nil && (detail.CachedTokens != 0 || detail.CacheCreationTokensTotal() != 0 ||
+			detail.TextTokens != 0 || detail.ImageTokens != 0 || detail.AudioTokens != 0) {
+			return true
+		}
 	}
-	if usage.CompletionTokenDetails.ReasoningTokens != 0 ||
-		usage.CompletionTokenDetails.TextTokens != 0 ||
-		usage.CompletionTokenDetails.ImageTokens != 0 ||
-		usage.CompletionTokenDetails.AudioTokens != 0 {
-		return true
-	}
-	return usage.InputTokensDetails != nil
+	return usage.CompletionTokenDetails != (OutputTokenDetails{}) ||
+		usage.OutputTokensDetails != nil && *usage.OutputTokensDetails != (OutputTokenDetails{})
 }
 
 func NewGeminiChatBillingUsage(metadata *GeminiUsageMetadata) *BillingUsage {
@@ -115,11 +109,33 @@ func NewEstimatedGeminiChatBillingUsage(usage *Usage) *BillingUsage {
 	if totalTokens == 0 {
 		totalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
-	return newGeminiChatBillingUsage(&GeminiUsageMetadata{
+	metadata := &GeminiUsageMetadata{
 		PromptTokenCount:     usage.PromptTokens,
 		CandidatesTokenCount: usage.CompletionTokens,
 		TotalTokenCount:      totalTokens,
-	}, true)
+	}
+	if usage.BillingUsage != nil && usage.BillingUsage.GeminiUsageMetadata != nil {
+		original := usage.BillingUsage.GeminiUsageMetadata
+		// Usage.PromptTokens already includes tool input. Gemini keeps the
+		// two counts separate and adds them when settling the snapshot.
+		metadata.ToolUsePromptTokenCount = max(0, min(original.toolPromptTokens(), usage.PromptTokens))
+		metadata.PromptTokenCount -= metadata.ToolUsePromptTokenCount
+		metadata.CachedContentTokenCount = original.CachedContentTokenCount
+		metadata.PromptTokensDetails = original.PromptTokensDetails
+		metadata.ToolUsePromptTokensDetails = limitGeminiTokenDetails(original.ToolUsePromptTokensDetails, metadata.ToolUsePromptTokenCount)
+	} else if images := usage.PromptTokensDetails.ImageTokens; images > 0 {
+		metadata.PromptTokensDetails = []GeminiPromptTokensDetails{{Modality: "IMAGE", TokenCount: images}}
+		if text := usage.PromptTokensDetails.TextTokens; text > 0 {
+			metadata.PromptTokensDetails = append(metadata.PromptTokensDetails, GeminiPromptTokensDetails{Modality: "TEXT", TokenCount: text})
+		}
+	}
+	if images := usage.CompletionTokenDetails.ImageTokens; images > 0 {
+		metadata.CandidatesTokensDetails = []GeminiPromptTokensDetails{{Modality: "IMAGE", TokenCount: images}}
+		if text := usage.CompletionTokens - images; text > 0 {
+			metadata.CandidatesTokensDetails = append(metadata.CandidatesTokensDetails, GeminiPromptTokensDetails{Modality: "TEXT", TokenCount: text})
+		}
+	}
+	return newGeminiChatBillingUsage(metadata, true)
 }
 
 func newGeminiChatBillingUsage(metadata *GeminiUsageMetadata, estimated bool) *BillingUsage {

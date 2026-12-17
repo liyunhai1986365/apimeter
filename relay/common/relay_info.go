@@ -58,29 +58,32 @@ type ResponsesUsageInfo struct {
 }
 
 type ChannelMeta struct {
-	ChannelType          int
-	ChannelId            int
-	ChannelIsMultiKey    bool
-	ChannelMultiKeyIndex int
-	ChannelBaseUrl       string
-	ChannelRatio         float64
-	ApiType              int
-	ApiVersion           string
-	ApiKey               string
-	Organization         string
-	ChannelCreateTime    int64
-	ParamOverride        map[string]interface{}
-	HeadersOverride      map[string]interface{}
-	ChannelSetting       dto.ChannelSettings
-	ChannelOtherSettings dto.ChannelOtherSettings
-	UpstreamModelName    string
-	IsModelMapped        bool
-	SupportStreamOptions bool // 是否支持流式选项
+	ChannelType               int
+	ChannelId                 int
+	ChannelIsMultiKey         bool
+	ChannelMultiKeyIndex      int
+	ChannelBaseUrl            string
+	ChannelRatio              float64
+	ApiType                   int
+	ApiVersion                string
+	ApiKey                    string
+	Organization              string
+	ChannelCreateTime         int64
+	ParamOverride             map[string]interface{}
+	HeadersOverride           map[string]interface{}
+	ChannelSetting            dto.ChannelSettings
+	ChannelOtherSettings      dto.ChannelOtherSettings
+	UpstreamModelName         string
+	IsModelMapped             bool
+	SupportStreamOptions      bool // 是否支持流式选项
+	EstimatedImageInputTokens int  // Images endpoint references added during conversion, outside the original estimate.
+	ImageResponseNormalized   bool // The adapter already applied validation and storage before estimating usage.
 }
 
 type TokenCountMeta struct {
-	//promptTokens int
-	estimatePromptTokens int
+	estimatePromptTokens       int
+	EstimatedPromptImageTokens int      // Already included in estimatePromptTokens.
+	PromptImageDetails         []string // Preserve per-image resolution until the channel model is known.
 }
 
 type RelayInfo struct {
@@ -99,6 +102,9 @@ type RelayInfo struct {
 	//SendLastReasoningResponse bool
 	IsStream               bool
 	IsGeminiBatchEmbedding bool
+	GeminiSVGLayering      bool              // PNG parts are free previews even if SVG assembly fails.
+	GeminiSVGInputs        map[[32]byte]bool `json:"-"` // Fingerprints of inline input layers. Nil if the inputs are unknown.
+	GeminiOverrideImages   []string          `json:"-"` // Per-image resolutions from the final channel override, if any.
 	IsPlayground           bool
 	UsePrice               bool
 	RelayMode              int
@@ -178,7 +184,7 @@ type RelayInfo struct {
 	// OutboundImageCount is the quantity sent on the current image attempt.
 	OutboundImageCount *uint
 	// ImageDataNormalizer applies the relay's format/storage policy to completed
-	// stream images. Context and relay state are explicit so cloned attempts do
+	// images. Context and relay state are explicit so cloned attempts do
 	// not retain the original request's context or billing state.
 	ImageDataNormalizer func(*gin.Context, *RelayInfo, dto.ImageData) (dto.ImageData, error) `json:"-"`
 	// ImageTaskWaiter resolves task JSON before a streaming image response.
@@ -958,6 +964,7 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 			DefaultMaxTokens:                      claudeSettings.GetDefaultMaxTokens,
 		},
 		Gemini: convmeta.GeminiOptions{
+			VertexAI: info != nil && info.ChannelMeta != nil && (info.GetChannelType() == constant.ChannelTypeVertexAi || info.ApiType == constant.APITypeVertexAi),
 			SupportsJSONSchema: func(modelName string) bool {
 				origin := ""
 				if info != nil {
@@ -1376,6 +1383,9 @@ func RemoveGeminiDisabledFields(jsonData []byte) ([]byte, error) {
 // BeginAttempt keeps request timing intact for billing/logs while separating the
 // upstream latency and first-token timing used by routing performance metrics.
 func (info *RelayInfo) BeginAttempt() {
+	info.GeminiSVGLayering = false
+	info.GeminiSVGInputs = nil
+	info.GeminiOverrideImages = nil
 	// A rejected stream may be retried before it produced output. Keep the
 	// previous attempt's terminal status out of the next stream's scanner.
 	if info.StreamStatus != nil && info.StreamStatus.EndReason != StreamEndReasonNone {

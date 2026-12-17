@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -33,16 +36,23 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if !ok {
 		return types.NewErrorWithStatusCode(fmt.Errorf("invalid request type, expected dto.ImageRequest, got %T", info.Request), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	// Reset a previous channel's quantity override before retrying another channel.
-	if info.OutboundImageCount != nil && info.PriceData.UsePrice {
-		n := uint(1)
-		if imageReq.N != nil && *imageReq.N > 0 {
-			n = *imageReq.N
+	// Adapters can add per-image and feature multipliers during conversion.
+	// A rejected attempt must leave the original pricing for the next channel.
+	originalRatios := info.PriceData.OtherRatios
+	info.PriceData.OtherRatios = info.PriceData.CloneOtherRatios()
+	defer func() {
+		var incurred *relaycommon.StreamUsageError
+		if newAPIError != nil && !errors.As(newAPIError, &incurred) {
+			info.PriceData.OtherRatios = originalRatios
 		}
-		info.PriceData.AddOtherRatio("n", float64(n))
-	}
+	}()
 	info.OutboundImageCount = nil
 	info.BillingImageCount = nil
+	if info.BillingRequestInput != nil {
+		info.BillingRequestInput.ResponseBody = nil
+	}
+	info.ImageResponseNormalized = false
+	info.EstimatedImageInputTokens = 0
 	// Response handling can change IsStream. Each channel attempt must start
 	// with the original client intent, including after a JSON upstream error.
 	info.IsStream = imageReq.IsStream(c.Request)
@@ -82,7 +92,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	adaptor.Init(info)
-	info.ImageDataNormalizer = normalizeStreamImageData
+	info.ImageDataNormalizer = normalizeCompletedImageData
 	info.ImageTaskWaiter = waitImageAsyncSubmitResponse
 	originalRelayMode := info.RelayMode
 	originalRequestURLPath := info.RequestURLPath
@@ -171,7 +181,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if resp != nil {
 		httpResp = resp.(*http.Response)
 		contentType := strings.ToLower(httpResp.Header.Get("Content-Type"))
-		if info.IsAsyncImageRequest {
+		if info.IsNonStreamingImageRequest() {
+			info.IsStream = false
+		} else if info.IsAsyncImageRequest {
 			// Let the upstream choose between an async task, a completed JSON
 			// response, and SSE, even when the client also requested streaming.
 			// Task JSON must reach task registration instead of JSON-to-SSE.
@@ -199,7 +211,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 				if !responseHandledBySplit {
 					// reset status code 重置状态码
 					service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-					return newAPIError
+					return imageResultFailure(c, info, usage, newAPIError)
 				}
 			}
 		}
@@ -211,21 +223,20 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 			c.Writer = responseCapture
 		}
 
-		usage, newAPIError = adaptor.DoResponse(c, httpResp, info)
+		usage, newAPIError = handleImageResponse(c, httpResp, info, adaptor)
 		if responseCapture != nil {
 			c.Writer = originalWriter
 		}
 		if newAPIError != nil {
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-			return markImageSubmitUncertainError(newAPIError)
+			return imageResultFailure(c, info, usage, markImageSubmitUncertainError(newAPIError))
 		}
 		if info.IsStream {
 			return finishStreamImageBilling(c, info, request, usage)
 		}
 	}
 
-	responseNormalized := responseHandledBySplit
 	if responseCapture.HasBody() {
 		if syncBody, syncErr := waitImageAsyncSubmitResponse(c, info, responseCapture.BodyBytes()); syncErr != nil {
 			return syncErr
@@ -235,7 +246,6 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 				return markImageSubmitUncertainError(newAPIError)
 			}
 			responseCapture.ReplaceBody(http.StatusOK, syncBody)
-			responseNormalized = true
 		} else {
 			if info.IsAsyncImageRequest && isImageAsyncSubmitBody(responseCapture.BodyBytes()) {
 				body, err := imageAsyncSubmitResponseWithoutUsage(responseCapture.BodyBytes())
@@ -270,56 +280,45 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	}
 	// Some adapters only convert the upstream payload. Confirm their images
 	// before estimating usage or falling back to the requested quantity.
-	if info.IsSyncImageRequest() && info.BillingImageCount == nil {
+	if info.IsNonStreamingImageRequest() && info.BillingImageCount == nil {
 		count := relaycommon.ImageResponseCount(responseCapture.BodyBytes())
 		if count == 0 {
 			return newImageSubmitUncertainError(fmt.Errorf("image response contains no completed images"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 		}
 		info.UpdateImageCount(count)
 	}
-	usageData := usage.(*dto.Usage)
-	estimatedUsage := ensureEstimatedImageUsageIfMissing(info, request, usageData)
-	if estimatedUsage || isLocalImageAsyncWorker(c) {
-		if body, injected := imageResponseBodyWithUsage(responseCapture.BodyBytes(), usageData); injected {
-			responseCapture.ReplaceBody(responseCapture.Status(), body)
-		}
-	}
-
-	if !responseNormalized && !relaycommon.SyncImageClientCanceled(c) {
-		// Resolved tasks and split results already passed the storage policy.
+	if !responseHandledBySplit && !info.ImageResponseNormalized {
 		body, normalized, err := normalizeOpenAIImageResponseByFormat(c, info, responseCapture.BodyBytes())
 		if err != nil {
-			return newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+			failure := newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+			if errors.Is(err, errInvalidGeneratedImage) {
+				return failure
+			}
+			attachImageBillingResponseBody(info, responseCapture.BodyBytes())
+			return imageResultFailure(c, info, usage, failure)
 		}
 		if normalized {
 			responseCapture.ReplaceBody(responseCapture.Status(), body)
 		}
 	}
 
-	imageN := uint(1)
-	if request.N != nil {
-		imageN = *request.N
+	usageData := usage.(*dto.Usage)
+	if corrected, err := relaycommon.CorrectImageUsageDetails(responseCapture.BodyBytes(), usageData); err != nil {
+		return newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	} else if !bytes.Equal(corrected, responseCapture.BodyBytes()) {
+		responseCapture.ReplaceBody(responseCapture.Status(), corrected)
 	}
-	if info.BillingImageCount != nil && *info.BillingImageCount > 0 {
-		imageN = uint(*info.BillingImageCount)
+	estimatedUsage := ensureEstimatedImageUsageIfMissing(info, request, usageData)
+	if estimatedUsage {
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 	}
-
-	// n is handled via OtherRatio so it is applied exactly once in quota
-	// calculation (both price-based and ratio-based paths).
-	// Adaptors may have already set a more accurate count from the
-	// upstream response; only set the default when they haven't.
-	if info.PriceData.UsePrice { // only price model use N ratio
-		if _, hasN := info.PriceData.OtherRatios["n"]; !hasN {
-			info.PriceData.AddOtherRatio("n", float64(imageN))
+	if estimatedUsage || isLocalImageAsyncWorker(c) {
+		if body, injected := imageResponseBodyWithUsage(responseCapture.BodyBytes(), usageData); injected {
+			responseCapture.ReplaceBody(responseCapture.Status(), body)
 		}
 	}
 
-	if usageData.TotalTokens == 0 {
-		usageData.TotalTokens = 1
-	}
-	if usageData.PromptTokens == 0 {
-		usageData.PromptTokens = 1
-	}
+	imageN := prepareImageSettlement(info, usageData)
 
 	quality := "standard"
 	if request.Quality == "hd" {
@@ -357,28 +356,80 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	return nil
 }
 
+// A validated image is sufficient for per-image pricing. A token-based
+// delivery failure requires actual upstream usage, never a local estimate.
+func billableImageFailure(info *relaycommon.RelayInfo, reported *dto.Usage, failure error) bool {
+	if info.BillingImageCount == nil {
+		return false
+	}
+	snap := info.TieredBillingSnapshot
+	perImage := info.PriceData.UsePrice || snap != nil && !billingexpr.UsesTokenVariables(billingexpr.UsedVars(snap.ExprString))
+	if *info.BillingImageCount == 0 {
+		return !perImage && imageUsageHasAnyTokens(reported)
+	}
+	if imageUsageHasAnyTokens(reported) {
+		return true
+	}
+	return perImage && errors.Is(failure, relaycommon.ErrImageStorage)
+}
+
+func imageResultFailure(c *gin.Context, info *relaycommon.RelayInfo, usage any, failure *types.NewAPIError) *types.NewAPIError {
+	reported, _ := usage.(*dto.Usage)
+	if !billableImageFailure(info, reported, failure) {
+		return failure
+	}
+	if reported == nil {
+		reported = &dto.Usage{}
+	}
+	if !info.PriceData.UsePrice && relaycommon.EstimateUnclassifiedUsage(reported) {
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+	}
+	prepareImageSettlement(info, reported)
+	return relaycommon.WithStreamUsage(failure, reported)
+}
+
+func handleImageResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, adaptor channel.Adaptor) (any, *types.NewAPIError) {
+	if resp != nil && info.IsNonStreamingImageRequest() && strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		return openai.BufferImageStream(c, info, resp)
+	}
+	return adaptor.DoResponse(c, resp, info)
+}
+
+// Called only after a successful image response. Some streaming adapters
+// return JSON and rely on the original quantity instead of reporting a count.
+func prepareImageSettlement(info *relaycommon.RelayInfo, usage *dto.Usage) int {
+	count := info.RequestedImageCount()
+	if info.BillingImageCount != nil {
+		count = *info.BillingImageCount
+	}
+	if info.PriceData.UsePrice {
+		if info.BillingImageCount == nil {
+			if n := info.PriceData.OtherRatios["n"]; n > 0 {
+				count = int(n)
+			}
+			info.UpdateImageCount(int64(count))
+		}
+	} else if !imageUsageHasAnyTokens(usage) {
+		usage.TotalTokens = 1
+		usage.PromptTokens = 1
+	}
+	if info.BillingImageCount != nil {
+		// Apply the adapter's final count, including the stream cancellation policy.
+		info.SetImageSettlementCount(count)
+	}
+	return count
+}
+
 func finishStreamImageBilling(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ImageRequest, usage any) *types.NewAPIError {
 	usageData, ok := usage.(*dto.Usage)
 	if !ok || usageData == nil {
 		return types.NewErrorWithStatusCode(fmt.Errorf("invalid image stream usage type: %T", usage), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	ensureEstimatedImageUsageIfMissing(info, request, usageData)
+	if ensureEstimatedImageUsageIfMissing(info, request, usageData) {
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+	}
 
-	imageN := uint(1)
-	if request.N != nil {
-		imageN = *request.N
-	}
-	if info.PriceData.UsePrice {
-		if _, hasN := info.PriceData.OtherRatios["n"]; !hasN {
-			info.PriceData.AddOtherRatio("n", float64(imageN))
-		}
-	}
-	if usageData.TotalTokens == 0 {
-		usageData.TotalTokens = 1
-	}
-	if usageData.PromptTokens == 0 {
-		usageData.PromptTokens = 1
-	}
+	prepareImageSettlement(info, usageData)
 
 	logContent := []string{"流式输出"}
 	if request.Size != "" {
@@ -388,16 +439,27 @@ func finishStreamImageBilling(c *gin.Context, info *relaycommon.RelayInfo, reque
 	return nil
 }
 
-func normalizeStreamImageData(c *gin.Context, info *relaycommon.RelayInfo, image dto.ImageData) (dto.ImageData, error) {
-	// Bound the whole completed-image conversion (download plus storage), even
-	// if RELAY_TIMEOUT is disabled or the upstream keeps sending heartbeats.
-	ctx, cancel := context.WithTimeout(c.Request.Context(), imageResultProcessingTimeout())
-	defer cancel()
-	storageContext := c.Copy()
-	storageContext.Request = c.Request.Clone(ctx)
-	return imageTaskImageToOpenAIData(imageStorageContext(storageContext, info), dto.ImageTaskImage{
+func imageStorageFailure(err error) error {
+	common.SysError(fmt.Sprintf("failed to store generated image: %s", common.MaskSensitiveInfo(err.Error())))
+	return relaycommon.ErrImageStorage
+}
+
+func normalizeCompletedImageData(c *gin.Context, info *relaycommon.RelayInfo, image dto.ImageData) (dto.ImageData, error) {
+	if info.IsStream {
+		// Bound download and storage even when the upstream keeps sending heartbeats.
+		ctx, cancel := context.WithTimeout(c.Request.Context(), imageResultProcessingTimeout())
+		defer cancel()
+		c = c.Copy()
+		c.Request = c.Request.Clone(ctx)
+	}
+	policy := buildImageResponsePolicy(c, info)
+	result, err := imageTaskImageToOpenAIData(imageStorageContext(c, info), dto.ImageTaskImage{
 		URL: image.Url, B64Json: image.B64Json,
-	}, buildImageResponsePolicy(info))
+	}, policy)
+	if errors.Is(err, errInvalidGeneratedImage) {
+		return dto.ImageData{}, nil
+	}
+	return result, err
 }
 
 func imageResultProcessingTimeout() time.Duration {
@@ -410,6 +472,10 @@ func imageResultProcessingTimeout() time.Duration {
 }
 
 func attachImageBillingResponseBody(info *relaycommon.RelayInfo, body []byte) {
+	// A partial delivery may have a separate, more complete pricing snapshot.
+	if info.BillingRequestInput != nil && len(info.BillingRequestInput.ResponseBody) > 0 {
+		return
+	}
 	info.SetImageBillingResponse(body)
 }
 

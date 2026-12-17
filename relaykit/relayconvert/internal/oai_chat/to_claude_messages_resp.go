@@ -194,7 +194,7 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		// 判断首个响应是否存在内容（非标准的 OpenAI 响应）
 		if len(openAIResponse.Choices) > 0 {
 			reasoning := openAIResponse.Choices[0].Delta.GetReasoningContent()
-			content := openAIResponse.Choices[0].Delta.GetContentString()
+			content := visibleChatText(openAIResponse.Choices[0].Delta.GetContentString(), openAIResponse.Choices[0].Delta.Refusal)
 
 			if reasoning != "" {
 				if state.LastMessagesType != convmeta.LastMessageTypeThinking {
@@ -365,7 +365,7 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 			state.Index = base + maxOffset
 		} else {
 			reasoning := chosenChoice.Delta.GetReasoningContent()
-			textContent := chosenChoice.Delta.GetContentString()
+			textContent := visibleChatText(chosenChoice.Delta.GetContentString(), chosenChoice.Delta.Refusal)
 			if reasoning != "" || textContent != "" {
 				if reasoning != "" {
 					if state.LastMessagesType != convmeta.LastMessageTypeThinking {
@@ -479,7 +479,7 @@ func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info convmeta
 	}
 	for _, choice := range openAIResponse.Choices {
 		stopReason = stopReasonOpenAI2Claude(choice.FinishReason)
-		textContent := choice.Message.StringContent()
+		textContent := visibleChatText(choice.Message.StringContent(), choice.Message.Refusal)
 		toolCalls := choice.Message.ParseToolCalls()
 		if textContent != "" || len(toolCalls) == 0 {
 			claudeContent := dto.ClaudeMediaMessage{}

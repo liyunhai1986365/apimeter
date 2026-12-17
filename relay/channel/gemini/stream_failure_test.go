@@ -32,7 +32,7 @@ func (interruptedGeminiReader) Read([]byte) (int, error) { return 0, io.ErrUnexp
 func TestGeminiStreamFailureAcrossFormats(t *testing.T) {
 	const failureFrame = "data: " + `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota reached","details":[{"reason":"upstream limit"}]}}` + "\n\n"
 	for _, format := range []types.RelayFormat{types.RelayFormatGemini, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
-		for _, kind := range []string{"reject", "metadata_then_reject", "partial_then_reject", "read_error", "success"} {
+		for _, kind := range []string{"reject", "metadata_then_reject", "zero_details_then_reject", "partial_then_reject", "read_error", "success"} {
 			t.Run(string(format)+"/"+kind, func(t *testing.T) {
 				c, w, info := googleTestContext(t)
 				info.RelayFormat, info.DisablePing, info.IsStream = format, true, true
@@ -42,6 +42,10 @@ func TestGeminiStreamFailureAcrossFormats(t *testing.T) {
 					body = strings.NewReader(failureFrame)
 				case "metadata_then_reject":
 					body = strings.NewReader("data: " + `{"modelVersion":"gemini-test","responseId":"attempt-1"}` + "\n\n" + failureFrame)
+				case "zero_details_then_reject":
+					info.UpstreamModelName = "gemini-nano-banana-3"
+					info.SetEstimatePromptTokens(5)
+					body = strings.NewReader("data: " + `{"usageMetadata":{"candidatesTokensDetails":[{"modality":"TEXT","tokenCount":0}]}}` + "\n\n" + failureFrame)
 				case "partial_then_reject":
 					body = strings.NewReader(partialGeminiTextStream + failureFrame)
 				case "read_error":
@@ -78,7 +82,7 @@ func TestGeminiStreamFailureAcrossFormats(t *testing.T) {
 					}
 				}
 				var marker *relaycommon.StreamUsageError
-				if kind == "reject" || kind == "metadata_then_reject" {
+				if kind == "reject" || kind == "metadata_then_reject" || kind == "zero_details_then_reject" {
 					require.Nil(t, usage)
 					require.False(t, errors.As(apiErr, &marker))
 					return

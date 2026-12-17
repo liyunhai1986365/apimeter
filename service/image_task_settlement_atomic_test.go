@@ -146,8 +146,11 @@ func TestScheduledImageSettlementAfterSubscriptionLimit(t *testing.T) {
 
 func TestImageSettlementAtomicRetry(t *testing.T) {
 	for _, source := range []string{BillingSourceWallet, BillingSourceSubscription} {
-		for _, delivered := range []int{1, 4} {
-			t.Run(fmt.Sprintf("%s/delivered_%d", source, delivered), func(t *testing.T) {
+		for _, tc := range []struct {
+			confirmed      int
+			storageFailure bool
+		}{{1, false}, {4, false}, {2, true}} {
+			t.Run(fmt.Sprintf("%s/confirmed_%d/storage_failure_%t", source, tc.confirmed, tc.storageFailure), func(t *testing.T) {
 				truncate(t)
 				const initial, reserved = 100000, 30000
 				userBalance := initial - reserved
@@ -199,13 +202,22 @@ func TestImageSettlementAtomicRetry(t *testing.T) {
 					}
 				}))
 				t.Cleanup(func() { require.NoError(t, model.DB.Callback().Update().Remove(hook)) })
-				result := dto.ImageTaskResponse{}
-				for i := 0; i < delivered; i++ {
-					result.Data.Images = append(result.Data.Images, dto.ImageTaskImage{URL: fmt.Sprintf("https://image.invalid/%d", i)})
+				result := dto.ImageTaskResponse{State: "succeeded"}
+				var wantStatus model.TaskStatus = model.TaskStatusSuccess
+				var wantURL, wantFailure string
+				if tc.storageFailure {
+					wantStatus, wantFailure = model.TaskStatusFailure, "image storage unavailable"
+					result.State, result.BillingImageCount = "failed", &tc.confirmed
+					result.Error = map[string]any{"message": wantFailure}
+				} else {
+					for i := 0; i < tc.confirmed; i++ {
+						result.Data.Images = append(result.Data.Images, dto.ImageTaskImage{URL: fmt.Sprintf("https://image.invalid/%d", i)})
+					}
+					wantURL = result.Data.Images[0].URL
 				}
 				body, err := common.Marshal(result)
 				require.NoError(t, err)
-				task.Data, task.Status, task.PrivateData.ResultURL = body, model.TaskStatusSuccess, result.Data.Images[0].URL
+				task.Data, task.Status, task.PrivateData.ResultURL, task.FailReason = body, wantStatus, wantURL, wantFailure
 				won, err := CompleteImageTask(context.Background(), task, model.TaskStatusInProgress, result, body)
 				require.Error(t, err)
 				require.False(t, won)
@@ -214,6 +226,7 @@ func TestImageSettlementAtomicRetry(t *testing.T) {
 				require.EqualValues(t, model.TaskStatusInProgress, pending.Status)
 				require.Equal(t, reserved, pending.Quota)
 				require.NotNil(t, pending.PrivateData.PendingImageSettlement)
+				require.Equal(t, wantFailure, pending.PrivateData.PendingImageSettlement.DeliveryFailure)
 				require.Empty(t, pending.Data)
 				require.Empty(t, pending.PrivateData.ResultURL)
 				require.Zero(t, logs())
@@ -250,10 +263,11 @@ func TestImageSettlementAtomicRetry(t *testing.T) {
 				completed := load()
 				require.Nil(t, completed.PrivateData.PendingImageSettlement)
 				require.True(t, completed.ImageQuotaSettled())
-				require.EqualValues(t, model.TaskStatusSuccess, completed.Status)
-				require.Equal(t, 10000*delivered, completed.Quota)
+				require.EqualValues(t, wantStatus, completed.Status)
+				require.Equal(t, wantFailure, completed.FailReason)
+				require.Equal(t, 10000*tc.confirmed, completed.Quota)
 				require.JSONEq(t, string(body), string(completed.Data))
-				require.Equal(t, result.Data.Images[0].URL, completed.PrivateData.ResultURL)
+				require.Equal(t, wantURL, completed.PrivateData.ResultURL)
 				verify(completed.Quota)
 				require.EqualValues(t, 1, logs())
 			})

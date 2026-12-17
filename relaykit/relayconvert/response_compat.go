@@ -15,6 +15,7 @@ type ChatToResponsesStreamEvent = oaichat.ChatToResponsesStreamEvent
 type ChatToResponsesStreamState = oaichat.ChatToResponsesStreamState
 type ResponsesToChatStreamState = oairesponses.ResponsesToChatStreamState
 type ResponsesBufferedAccumulator = oairesponses.ResponsesBufferedAccumulator
+type ResponsesTextParts = oairesponses.ResponsesTextParts
 
 func NormalizeCacheCreationSplit(totalTokens int, tokens5m int, tokens1h int) (int, int) {
 	return oaichat.NormalizeCacheCreationSplit(totalTokens, tokens5m, tokens1h)

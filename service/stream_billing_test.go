@@ -33,7 +33,7 @@ func TestInterruptedStreamSettlesWalletAndTokenExactlyOnce(t *testing.T) {
 				ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 				info := &relaycommon.RelayInfo{
 					UserId: 9161, TokenId: 9162, TokenKey: "stream-billing-test", ForcePreConsume: true,
-					OriginModelName: "gemini-3-flash-preview", RelayFormat: protocol, FinalRequestRelayFormat: types.RelayFormatGemini,
+					OriginModelName: "gemini-3-flash-preview", RelayFormat: protocol, FinalRequestRelayFormat: types.RelayFormatGemini, IsStream: true,
 					StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 9163},
 					PriceData: hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 2, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
 				}
@@ -69,6 +69,50 @@ func TestInterruptedStreamSettlesWalletAndTokenExactlyOnce(t *testing.T) {
 				require.Contains(t, logs[0].Content, "流式响应中断")
 			})
 		}
+	}
+}
+
+func TestTotalOnlyFailureSettlesOriginalUsageOnce(t *testing.T) {
+	for _, tiered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tiered=%v", tiered), func(t *testing.T) {
+			truncate(t)
+			seedUser(t, 9161, 100000)
+			seedToken(t, 9162, 9161, "total-only-test", 100000)
+			seedChannel(t, 9163)
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+			info := &relaycommon.RelayInfo{
+				UserId: 9161, TokenId: 9162, TokenKey: "total-only-test", ForcePreConsume: true,
+				OriginModelName: "gpt-6.1-sol", RelayMode: relayconstant.RelayModeResponses, RelayFormat: types.RelayFormatOpenAIResponses,
+				StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 9163},
+				PriceData: hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 6, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+			}
+			want := 120
+			if tiered {
+				info.TieredBillingSnapshot = makeSnapshot(`p * 4 + c * 10`, 1, 100, 20)
+				want = 240
+			}
+			require.Nil(t, PreConsumeBilling(ctx, 1000, info))
+			usage := &dto.Usage{BillingUsage: dto.NewOpenAIResponsesBillingUsage(&dto.Usage{TotalTokens: 120})}
+			apiErr := relaycommon.WithStreamUsage(types.NewOpenAIError(errors.New("failed"), types.ErrorCodeBadResponse, 502), usage)
+			SettleInterruptedStream(ctx, info, apiErr)
+			SettleInterruptedStream(ctx, info, apiErr)
+			require.False(t, info.Billing.(*BillingSession).NeedsRefund())
+			info.Billing.Refund(ctx)
+			var user model.User
+			var token model.Token
+			require.NoError(t, model.DB.First(&user, 9161).Error)
+			require.NoError(t, model.DB.First(&token, 9162).Error)
+			require.Equal(t, 100000-want, user.Quota)
+			require.Equal(t, user.Quota, token.RemainQuota)
+			require.Equal(t, 1, user.RequestCount)
+			require.Zero(t, usage.BillingUsage.OpenAIUsage.InputTokens)
+			require.False(t, usage.BillingUsage.Estimated)
+			var logs []model.Log
+			require.NoError(t, model.DB.Where("user_id = ? AND type = ?", 9161, model.LogTypeConsume).Find(&logs).Error)
+			require.Len(t, logs, 1)
+			require.Contains(t, logs[0].Other, "billing-usage-openai-estimated")
+		})
 	}
 }
 

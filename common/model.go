@@ -59,7 +59,8 @@ func IsImageGenerationModel(modelName string) bool {
 
 func IsGeminiImageGenerationModel(modelName string) bool {
 	modelName = strings.ToLower(strings.TrimSpace(modelName))
-	return strings.HasPrefix(modelName, "gemini") && strings.Contains(modelName, "image")
+	return strings.HasPrefix(modelName, "gemini-nano-banana-") ||
+		(strings.HasPrefix(modelName, "gemini") && strings.Contains(modelName, "image"))
 }
 
 func IsOpenAITextModel(modelName string) bool {

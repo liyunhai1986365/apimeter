@@ -515,12 +515,23 @@ func detectHEIF(data []byte) string {
 // parseHEIFDimensions parses ISOBMFF box tree to find the ispe box
 // and extract image width/height. Returns (width, height, ok).
 func parseHEIFDimensions(data []byte) (int, int, bool) {
-	size := len(data)
-	if size < 12 {
+	meta := heifBox(data, "meta")
+	if len(meta) < 4 {
 		return 0, 0, false
 	}
+	return findISPE(meta[4:])
+}
 
-	// Walk top-level boxes to find "meta"
+func hasHEIFMediaData(data []byte) bool {
+	if len(heifBox(data, "mdat")) > 0 {
+		return true
+	}
+	meta := heifBox(data, "meta")
+	return len(meta) >= 4 && len(heifBox(meta[4:], "idat")) > 0
+}
+
+func heifBox(data []byte, name string) []byte {
+	size := len(data)
 	offset := 0
 	for offset+8 <= size {
 		boxSize := int(binary.BigEndian.Uint32(data[offset : offset+4]))
@@ -539,21 +550,16 @@ func parseHEIFDimensions(data []byte) (int, int, bool) {
 			boxSize = size - offset
 		}
 
-		if boxSize < headerLen || offset+boxSize > size {
+		if boxSize < headerLen || boxSize > size-offset {
 			break
 		}
 
-		if boxType == "meta" {
-			// meta is a full box: 4 bytes version/flags after header
-			metaData := data[offset+headerLen : offset+boxSize]
-			if len(metaData) < 4 {
-				return 0, 0, false
-			}
-			return findISPE(metaData[4:])
+		if boxType == name {
+			return data[offset+headerLen : offset+boxSize]
 		}
 		offset += boxSize
 	}
-	return 0, 0, false
+	return nil
 }
 
 // findISPE recursively searches for the ispe box within container boxes.

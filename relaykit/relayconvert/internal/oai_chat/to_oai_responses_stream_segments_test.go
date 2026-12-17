@@ -9,6 +9,199 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestChatToResponsesStreamKeepsRefusalOrderAndUsage(t *testing.T) {
+	state := NewChatToResponsesStreamState("resp", "test")
+	var events []ChatToResponsesStreamEvent
+	for _, delta := range []dto.ChatCompletionsStreamResponseChoiceDelta{
+		{Content: kitutil.GetPointer("before "), Refusal: kitutil.GetPointer("can")},
+		{Refusal: kitutil.GetPointer("not")},
+		{Content: kitutil.GetPointer(" after"), Refusal: kitutil.GetPointer("")},
+	} {
+		events = append(events, mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+			Choices: []dto.ChatCompletionsStreamResponseChoice{{Delta: delta}},
+		})...)
+	}
+	require.Equal(t, "before cannot after", state.UsageText())
+	events = append(events, mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+		Usage: &dto.Usage{PromptTokens: 2, CompletionTokens: 3, TotalTokens: 5},
+	})...)
+	events = append(events, FinalizeChatCompletionsStreamToResponses(state)...)
+	require.Equal(t, "before cannot after", state.UsageText())
+	var types []string
+	var indexes []int
+	for _, event := range events {
+		types = append(types, event.Type)
+		if i := event.Payload.ContentIndex; i != nil {
+			require.Equal(t, "resp_msg_0", event.Payload.ItemID)
+			require.Zero(t, *event.Payload.OutputIndex)
+			indexes = append(indexes, *i)
+		}
+	}
+	require.Equal(t, []string{
+		"response.created", "response.output_item.added",
+		"response.content_part.added", "response.output_text.delta", "response.output_text.done", "response.content_part.done",
+		"response.content_part.added", "response.refusal.delta", "response.refusal.delta", "response.refusal.done", "response.content_part.done",
+		"response.content_part.added", "response.output_text.delta", "response.output_text.done", "response.content_part.done",
+		"response.output_item.done", "response.completed",
+	}, types)
+	require.Equal(t, []int{0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2}, indexes)
+	start, err := kitutil.Marshal(events[6].Payload.Part)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"refusal","refusal":""}`, string(start))
+	require.Equal(t, "can", events[7].Payload.Delta)
+	require.Equal(t, "not", events[8].Payload.Delta)
+	require.Equal(t, "cannot", events[9].Payload.Refusal)
+	require.Empty(t, events[9].Payload.Text)
+	require.Equal(t, "cannot", events[10].Payload.Part.Refusal)
+	response := events[len(events)-1].Payload.Response
+	require.Equal(t, 5, response.Usage.TotalTokens)
+	require.Len(t, response.Output, 1)
+	require.Equal(t, []dto.ResponsesOutputContent{
+		{Type: "output_text", Text: "before ", Annotations: []any{}},
+		{Type: "refusal", Refusal: "cannot"},
+		{Type: "output_text", Text: " after", Annotations: []any{}},
+	}, response.Output[0].Content)
+	assertClosedResponsesItemsMatchSnapshot(t, events, response.Output)
+}
+
+func TestChatToResponsesStreamRefusalSurvivesFailure(t *testing.T) {
+	state := NewChatToResponsesStreamState("resp", "test")
+	events := mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{Refusal: kitutil.GetPointer("no")},
+		}},
+	})
+	events = append(events, state.Fail("server_error", "interrupted")...)
+	for _, event := range events {
+		require.NotEqual(t, "response.output_text.delta", event.Type)
+		require.NotEqual(t, "response.output_text.done", event.Type)
+	}
+	require.Equal(t, "response.failed", events[len(events)-1].Type)
+	output := events[len(events)-1].Payload.Response.Output
+	require.Len(t, output, 1)
+	require.Equal(t, "incomplete", output[0].Status)
+	require.Equal(t, []dto.ResponsesOutputContent{{Type: "refusal", Refusal: "no"}}, output[0].Content)
+	require.Equal(t, "no", state.UsageText())
+	assertClosedResponsesItemsMatchSnapshot(t, events, output)
+}
+
+func TestChatToResponsesLegacyFunctionAndAudioMatchStream(t *testing.T) {
+	var chat dto.OpenAITextResponse
+	require.NoError(t, kitutil.UnmarshalJsonStr(`{"choices":[{"message":{"audio":{"transcript":"hello","data":"not-text"},"function_call":{"name":"lookup","arguments":"{}"}}}]}`, &chat))
+	response, _, err := ChatCompletionsResponseToResponsesResponse(&chat, "resp")
+	require.NoError(t, err)
+	require.Len(t, response.Output, 2)
+	require.Equal(t, "hello", response.Output[0].Content[0].Text)
+	require.Equal(t, "lookup", response.Output[1].Name)
+	require.Equal(t, "{}", response.Output[1].ArgumentsString())
+
+	state := NewChatToResponsesStreamState("resp", "test")
+	var events []ChatToResponsesStreamEvent
+	for _, raw := range []string{
+		`{"choices":[{"delta":{"audio":{"transcript":"hel"},"function_call":{"name":"look"}}}]}`,
+		`{"choices":[{"delta":{"audio":{"transcript":"lo"},"function_call":{"name":"up","arguments":"{"}}}]}`,
+		`{"choices":[{"delta":{"function_call":{"arguments":"}"}},"finish_reason":"function_call"}]}`,
+	} {
+		var chunk dto.ChatCompletionsStreamResponse
+		require.NoError(t, kitutil.UnmarshalJsonStr(raw, &chunk))
+		events = append(events, mustResponsesEventsFromChatChunk(t, state, &chunk)...)
+	}
+	events = append(events, FinalizeChatCompletionsStreamToResponses(state)...)
+	require.Equal(t, response.Output, events[len(events)-1].Payload.Response.Output)
+	assertClosedResponsesItemsMatchSnapshot(t, events, response.Output)
+}
+
+func TestChatToResponsesDelayedToolIDAndSplitName(t *testing.T) {
+	state := NewChatToResponsesStreamState("resp", "test")
+	var events []ChatToResponsesStreamEvent
+	for _, raw := range []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}`,
+		`{"choices":[{"delta":{"content":"before","tool_calls":[{"index":1,"id":"other","function":{"name":"search","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"real","function":{"name":"look"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"up","arguments":"}"}}]},"finish_reason":"tool_calls"}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"third","function":{"name":"next","arguments":"[]"}}]}}]}`,
+	} {
+		var chunk dto.ChatCompletionsStreamResponse
+		require.NoError(t, kitutil.UnmarshalJsonStr(raw, &chunk))
+		events = append(events, mustResponsesEventsFromChatChunk(t, state, &chunk)...)
+	}
+	events = append(events, FinalizeChatCompletionsStreamToResponses(state)...)
+	output := events[len(events)-1].Payload.Response.Output
+	require.Len(t, output, 4)
+	require.Equal(t, "before", output[0].Content[0].Text)
+	require.Equal(t, "other", output[1].ID)
+	require.Equal(t, "real", output[2].ID)
+	require.Equal(t, "lookup", output[2].Name)
+	require.Equal(t, "{}", output[2].ArgumentsString())
+	require.Equal(t, "third", output[3].ID)
+	var args string
+	for _, event := range events {
+		if event.Payload.ItemID != "real" {
+			continue
+		}
+		switch event.Type {
+		case responsesEventOutputItemAdded:
+			require.Equal(t, "lookup", event.Payload.Item.Name)
+			require.Equal(t, "real", event.Payload.Item.CallId)
+			require.Empty(t, event.Payload.Item.ArgumentsString())
+		case responsesEventFunctionArgsDelta:
+			args += event.Payload.Delta
+		case responsesEventFunctionArgsDone:
+			require.Equal(t, "{}", dto.ResponsesArgumentsString(event.Payload.Arguments))
+		}
+	}
+	require.Equal(t, "{}", args)
+	assertClosedResponsesItemsMatchSnapshot(t, events, output)
+}
+
+func TestChatToResponsesOmitsNamelessTools(t *testing.T) {
+	state := NewChatToResponsesStreamState("resp", "test")
+	var chunk dto.ChatCompletionsStreamResponse
+	require.NoError(t, kitutil.UnmarshalJsonStr(`{"choices":[{"delta":{"function_call":{"arguments":" "},"tool_calls":[{"index":0,"id":"empty","function":{"name":" ","arguments":"{}"}}]}}]}`, &chunk))
+	events := mustResponsesEventsFromChatChunk(t, state, &chunk)
+	events = append(events, FinalizeChatCompletionsStreamToResponses(state)...)
+	require.Len(t, events, 2)
+	require.Empty(t, events[1].Payload.Response.Output)
+	var chat dto.OpenAITextResponse
+	require.NoError(t, kitutil.UnmarshalJsonStr(`{"choices":[{"message":{"function_call":{"arguments":" "},"tool_calls":[{"id":"empty","function":{"name":" ","arguments":"{}"}}]}}]}`, &chat))
+	response, _, err := ChatCompletionsResponseToResponsesResponse(&chat, "resp")
+	require.NoError(t, err)
+	require.Empty(t, response.Output)
+}
+
+func TestChatToResponsesMissingNameIsScopedToOneCall(t *testing.T) {
+	const missing = `{"index":0,"id":"first","function":{"arguments":"{}"}}`
+	const valid = `{"index":1,"id":"second","function":{"name":"lookup","arguments":"{}"}}`
+	for name, chunks := range map[string][]string{
+		"parallel calls":                {`{"choices":[{"delta":{"tool_calls":[` + missing + `,` + valid + `]}}]}`},
+		"legacy mirror already matched": {`{"choices":[{"delta":{"function_call":{"name":"lookup","arguments":"{}"},"tool_calls":[` + missing + `,` + valid + `]}}]}`},
+		"separate choices":              {`{"choices":[{"index":0,"delta":{"tool_calls":[` + missing + `]}},{"index":1,"delta":{"function_call":{"name":"lookup","arguments":"{}"},"tool_calls":[{"id":"second","function":{"arguments":"{}"}}]}}]}`},
+		"reused index": {
+			`{"choices":[{"delta":{"tool_calls":[` + missing + `]},"finish_reason":"tool_calls"}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"new","function":{"name":"lookup","arguments":"{}"}}]}}]}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := NewChatToResponsesStreamState("resp", "test")
+			state.DeferChoiceFinish = true
+			for _, raw := range chunks {
+				var chunk dto.ChatCompletionsStreamResponse
+				require.NoError(t, kitutil.UnmarshalJsonStr(raw, &chunk))
+				mustResponsesEventsFromChatChunk(t, state, &chunk)
+			}
+			require.True(t, state.HasUnresolvedChatTools())
+			events := state.Fail("server_error", "missing name")
+			output := events[len(events)-1].Payload.Response.Output
+			require.Len(t, output, 1)
+			require.NotEqual(t, "first", output[0].CallId)
+			if name == "separate choices" {
+				require.Equal(t, "second", output[0].CallId)
+			}
+			require.Equal(t, "lookup", output[0].Name)
+		})
+	}
+}
+
 func TestChatToResponsesStreamReopensSegmentsWithoutChangingClosedItems(t *testing.T) {
 	for _, test := range []struct {
 		name, firstFinish, firstStatus, terminal, lastStatus string
@@ -110,7 +303,8 @@ func TestChatToResponsesStreamAnnotationsStartAnOpenMessage(t *testing.T) {
 		// Covers citations before the first text and after a closed message.
 		chunk := &dto.ChatCompletionsStreamResponse{Choices: []dto.ChatCompletionsStreamResponseChoice{{Delta: dto.ChatCompletionsStreamResponseChoiceDelta{Annotations: annotation}}}}
 		annotationEvents := mustResponsesEventsFromChatChunk(t, state, chunk)
-		require.Equal(t, "response.output_item.added", annotationEvents[len(annotationEvents)-2].Type)
+		require.Equal(t, "response.output_item.added", annotationEvents[len(annotationEvents)-3].Type)
+		require.Equal(t, "response.content_part.added", annotationEvents[len(annotationEvents)-2].Type)
 		require.Equal(t, "response.output_text.annotation.added", annotationEvents[len(annotationEvents)-1].Type)
 		require.Zero(t, *annotationEvents[len(annotationEvents)-1].Payload.AnnotationIndex)
 		events = append(events, annotationEvents...)

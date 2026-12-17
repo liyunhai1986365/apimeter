@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
@@ -95,12 +97,12 @@ func AttachFirstTextThoughtSignature(opts *convmeta.Options, parts []dto.GeminiP
 	return false
 }
 
-// ApplyThinkingConfig resolves every reasoning control that can reach a
+// ApplyGenerationConfig applies target model restrictions and resolves every reasoning control that can reach a
 // Gemini request (provider-native thinkingConfig, generic OpenAI fields, and
 // host model-name aliases) into the target model's dialect. Precedence is
 // model name, then provider-native config, then generic fields; each override
 // and each capability coercion is reported through convdiag on ctx.
-func ApplyThinkingConfig(ctx context.Context, geminiRequest *dto.GeminiChatRequest, info convmeta.Meta, oaiRequest ...dto.GeneralOpenAIRequest) error {
+func ApplyGenerationConfig(ctx context.Context, geminiRequest *dto.GeminiChatRequest, info convmeta.Meta, oaiRequest ...dto.GeneralOpenAIRequest) error {
 	opts := convmeta.OptionsOf(info)
 	if geminiRequest == nil {
 		return nil
@@ -129,10 +131,70 @@ func ApplyThinkingConfig(ctx context.Context, geminiRequest *dto.GeminiChatReque
 			return reasoning.AsClientError(err)
 		}
 	}
+	generation := &geminiRequest.GenerationConfig
+	nanoBanana := dto.IsGeminiNanoBananaModel(baseModel)
+	if baseModel == "gemini-nano-banana-3" {
+		var format struct {
+			Text json.RawMessage `json:"text"`
+		}
+		if len(generation.ResponseFormat) > 0 {
+			if err := kitutil.Unmarshal(generation.ResponseFormat, &format); err != nil {
+				return reasoning.AsClientError(fmt.Errorf("invalid responseFormat: %w", err))
+			}
+		}
+		if generation.ResponseSchema != nil || len(generation.ResponseJsonSchema) > 0 ||
+			generation.ResponseMimeType != "" || len(format.Text) > 0 {
+			return reasoning.AsClientError(fmt.Errorf("%s does not support structured output", baseModel))
+		}
+		if err := filterNanoBananaTools(geminiRequest); err != nil {
+			return reasoning.AsClientError(err)
+		}
+	}
+	if nanoBanana {
+		generation.Temperature = nil
+		generation.TopP = nil
+		generation.TopK = nil
+		generation.Seed = nil
+		generation.Logprobs = nil
+		generation.ResponseLogprobs = nil
+	}
+	if nanoBanana || (crossProtocol && (opts.Gemini.SupportsImagineModel(baseModel) || opts.Gemini.SupportsImagineModel(modelName))) {
+		if len(generation.ResponseModalities) == 0 {
+			generation.ResponseModalities = []string{"TEXT", "IMAGE"}
+		}
+		if crossProtocol && len(oaiRequest[0].Modalities) > 0 {
+			var modalities []string
+			if err := kitutil.Unmarshal(oaiRequest[0].Modalities, &modalities); err != nil {
+				return reasoning.AsClientError(fmt.Errorf("invalid modalities: %w", err))
+			}
+			for i, modality := range modalities {
+				modalities[i] = strings.ToUpper(modality)
+			}
+			if len(modalities) > 0 {
+				generation.ResponseModalities = modalities
+			}
+		}
+	}
+	if len(generation.ImageConfig) > 0 {
+		if err := normalizeImageConfig(generation, nanoBanana, opts.Gemini.VertexAI); err != nil {
+			return reasoning.AsClientError(err)
+		}
+		if baseModel == "gemini-nano-banana-3" && len(geminiRequest.Tools) > 0 && len(generation.ImageConfig) > 0 {
+			var image struct {
+				Task string `json:"task"`
+			}
+			if err := kitutil.Unmarshal(generation.ImageConfig, &image); err != nil {
+				return reasoning.AsClientError(err)
+			}
+			if image.Task == "SVG_LAYERING" || image.Task == "UPSCALE" {
+				return reasoning.AsClientError(fmt.Errorf("%s does not support tools for %s", baseModel, image.Task))
+			}
+		}
+	}
 	// Native Gemini requests already use the target protocol. Without a host
 	// modifier, read portable effort metadata without running the capability
 	// renderer or rewriting provider-native controls.
-	if !crossProtocol && suffix.IsEmpty() {
+	if !crossProtocol && suffix.IsEmpty() && !nanoBanana {
 		if info != nil {
 			effort := ""
 			if config := geminiRequest.GenerationConfig.ThinkingConfig; config != nil {
@@ -239,6 +301,107 @@ func ApplyThinkingConfig(ctx context.Context, geminiRequest *dto.GeminiChatReque
 	if info != nil && rendered.EffectiveEffort != "" {
 		info.SetReasoningEffort(string(rendered.EffectiveEffort))
 	}
+	return nil
+}
+
+func filterNanoBananaTools(request *dto.GeminiChatRequest) error {
+	if request.ToolConfig != nil {
+		request.ToolConfig.FunctionCallingConfig = nil
+		if request.ToolConfig.RetrievalConfig == nil && request.ToolConfig.IncludeServerSideToolInvocations == nil {
+			request.ToolConfig = nil
+		}
+	}
+	if len(request.Tools) == 0 {
+		return nil
+	}
+	groups, err := dto.ParseGeminiTools[map[string]json.RawMessage](request.Tools)
+	if err != nil {
+		return err
+	}
+	kept := groups[:0]
+	for _, group := range groups {
+		delete(group, "functionDeclarations")
+		delete(group, "function_declarations")
+		delete(group, "urlContext")
+		delete(group, "url_context")
+		if len(group) > 0 {
+			kept = append(kept, group)
+		}
+	}
+	if len(kept) == 0 {
+		request.Tools = nil
+		return nil
+	}
+	request.Tools, err = kitutil.Marshal(kept)
+	return err
+}
+
+func normalizeImageConfig(generation *dto.GeminiChatGenerationConfig, nanoBanana, vertex bool) error {
+	var config map[string]any
+	if err := kitutil.Unmarshal(generation.ImageConfig, &config); err != nil {
+		return fmt.Errorf("invalid imageConfig: %w", err)
+	}
+	for from, to := range map[string]string{
+		"image_size": "imageSize", "aspect_ratio": "aspectRatio", "image_output_options": "imageOutputOptions",
+	} {
+		if value, ok := config[from]; ok {
+			config[to] = value
+			delete(config, from)
+		}
+	}
+	if nanoBanana {
+		for _, key := range []string{"background", "task"} {
+			if value, ok := config[key].(string); ok {
+				config[key] = strings.ToUpper(strings.TrimSpace(value))
+			}
+		}
+		if size, ok := config["imageSize"].(string); ok {
+			size = strings.ToUpper(strings.TrimSpace(size))
+			if strings.Contains(size, "X") {
+				size = strings.ToLower(size)
+				delete(config, "aspectRatio")
+			}
+			config["imageSize"] = size
+		}
+		if config["task"] == "UPSCALE" || config["task"] == "SVG_LAYERING" {
+			generation.ResponseModalities = []string{"IMAGE"}
+		}
+		if output, ok := config["imageOutputOptions"].(map[string]any); ok {
+			if mime, ok := output["mime_type"]; ok {
+				output["mimeType"] = mime
+				delete(output, "mime_type")
+			}
+			if quality, ok := output["compression_quality"]; ok {
+				output["compressionQuality"] = quality
+				delete(output, "compression_quality")
+			}
+			if config["background"] == "TRANSPARENT" {
+				output["mimeType"] = "image/png"
+				delete(output, "compressionQuality")
+			}
+			if !vertex {
+				mime, _ := output["mimeType"].(string)
+				if len(generation.ResponseFormat) == 0 && mime != "" {
+					enum := "IMAGE_" + strings.ToUpper(strings.TrimPrefix(mime, "image/"))
+					raw, err := kitutil.Marshal(map[string]any{"image": map[string]string{"mimeType": enum}})
+					if err != nil {
+						return err
+					}
+					generation.ResponseFormat = raw
+				}
+				delete(config, "imageOutputOptions")
+			}
+		}
+	}
+	if len(config) == 0 {
+		generation.ImageConfig = nil
+		return nil
+	}
+	encoded, err := kitutil.Marshal(config)
+	if err != nil {
+		return err
+	}
+	generation.ImageConfig = encoded
 	return nil
 }
 

@@ -27,6 +27,7 @@ func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err := relayconvert.ApplyGeminiThinkingConfig(request, info); err != nil {
 		return nil, service.ConversionRequestError(err)
 	}
+	info.RecordGeminiImageTask(request)
 	if len(request.Contents) > 0 {
 		for i, content := range request.Contents {
 			if i == 0 {
@@ -181,6 +182,9 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		return nil, err
 	}
 	logGeminiConversionDiagnostics(result)
+	if converted, ok := result.Value.(*dto.GeminiChatRequest); ok {
+		info.RecordGeminiImageTask(converted)
+	}
 	return result.Value, nil
 }
 
@@ -245,6 +249,7 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 	if !ok {
 		return nil, fmt.Errorf("expected Gemini generateContent request, got %T", result.Value)
 	}
+	info.RecordGeminiImageTask(geminiRequest)
 	return geminiRequest, nil
 }
 

@@ -8,12 +8,59 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestVertexChatLayeringUsesFinalTask(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "image-alias",
+		ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "gemini-nano-banana-3", ChannelType: constant.ChannelTypeVertexAi},
+	}
+	adaptor := &Adaptor{RequestMode: RequestModeGemini}
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"model":"image-alias","messages":[{"role":"user","content":"scene"}],"imageConfig":{"task":"SVG_LAYERING"}}`, &req))
+	converted, err := adaptor.ConvertOpenAIRequest(c, info, &req)
+	require.NoError(t, err)
+	require.True(t, info.GeminiSVGLayering)
+	body, err := common.Marshal(converted)
+	require.NoError(t, err)
+	info.ParamOverride = map[string]any{"generationConfig": map[string]any{"imageConfig": map[string]any{"task": "UPSCALE"}}}
+	_, err = relaycommon.ApplyParamOverrideWithRelayInfo(body, info)
+	require.NoError(t, err)
+	require.False(t, info.GeminiSVGLayering)
+}
+
+func TestVertexNanoBananaMappedModel(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "image-alias",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: "gemini-nano-banana-3", ChannelType: constant.ChannelTypeVertexAi,
+			ApiVersion: "us-central1", ApiKey: "test",
+			ChannelOtherSettings: dto.ChannelOtherSettings{VertexKeyType: dto.VertexKeyTypeAPIKey, VertexProjectID: "project"},
+		},
+	}
+	adaptor := &Adaptor{}
+	adaptor.Init(info)
+	url, err := adaptor.GetRequestURL(info)
+	require.NoError(t, err)
+	require.Contains(t, url, "/locations/global/publishers/google/models/gemini-nano-banana-3:generateContent")
+	var request dto.ImageRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"prompt":"draw","output_format":"jpeg","output_compression":0}`, &request))
+	converted, err := adaptor.ConvertImageRequest(c, info, request)
+	require.NoError(t, err)
+	config := converted.(*dto.GeminiChatRequest).GenerationConfig
+	require.JSONEq(t, `{"imageOutputOptions":{"mimeType":"image/jpeg","compressionQuality":0}}`, string(config.ImageConfig))
+	require.Empty(t, config.ResponseFormat)
+}
 
 func TestDoResponseUsesGeminiGenerateContentImageHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)

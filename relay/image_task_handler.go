@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/types"
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
 )
 
@@ -216,6 +217,9 @@ func isKnownOpenAICompatibleNativeAsyncImageUpstream(baseURL string) bool {
 }
 
 func newImageSubmitUncertainError(err error, errorCode types.ErrorCode, statusCode int) *types.NewAPIError {
+	if errors.Is(err, relaycommon.ErrImageStorage) {
+		return types.NewErrorWithStatusCode(err, errorCode, statusCode, types.ErrOptionWithSkipRetry())
+	}
 	return types.NewOpenAIError(err, errorCode, statusCode, types.ErrOptionWithSkipRetry())
 }
 
@@ -520,6 +524,17 @@ func finishLocalImageAsyncTask(c *gin.Context, info *relaycommon.RelayInfo, task
 			"message": task.FailReason,
 			"code":    string(apiErr.GetErrorCode()),
 		})
+		var incurred *relaycommon.StreamUsageError
+		if errors.As(apiErr, &incurred) {
+			incurred.SettleOnce(func(usage *dto.Usage) {
+				result := dto.ImageTaskResponse{BillingImageCount: info.BillingImageCount, Usage: usage}
+				if info.BillingRequestInput != nil {
+					responseBody = info.BillingRequestInput.ResponseBody
+				}
+				settleLocalImageTask(task, snapshot.Status, result, responseBody)
+			})
+			return
+		}
 		if handled, err := service.RefundLocalImageSubscription(info, task, snapshot.Status); handled {
 			if err != nil {
 				common.SysError(fmt.Sprintf("refund subscription image %s: %v", task.TaskID, err))
@@ -536,7 +551,8 @@ func finishLocalImageAsyncTask(c *gin.Context, info *relaycommon.RelayInfo, task
 		return
 	}
 
-	taskBody, err := localImageTaskResponseFromOpenAIImageBody(task.TaskID, task.Action, now, responseBody)
+	estimated := c != nil && common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens)
+	taskBody, err := localImageTaskResponseFromOpenAIImageBody(task.TaskID, task.Action, now, responseBody, estimated)
 	if err != nil {
 		finishLocalImageAsyncTask(c, info, task, nil, newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError))
 		return
@@ -548,8 +564,18 @@ func finishLocalImageAsyncTask(c *gin.Context, info *relaycommon.RelayInfo, task
 	if common.Unmarshal(taskBody, &taskResponse) == nil {
 		task.PrivateData.ResultURL = firstRelayImageURL(taskResponse.Data.Images)
 	}
+	if info != nil {
+		taskResponse.BillingImageCount = info.BillingImageCount
+		if info.BillingRequestInput != nil && len(info.BillingRequestInput.ResponseBody) > 0 {
+			responseBody = info.BillingRequestInput.ResponseBody
+		}
+	}
+	settleLocalImageTask(task, snapshot.Status, taskResponse, responseBody)
+}
+
+func settleLocalImageTask(task *model.Task, from model.TaskStatus, taskResponse dto.ImageTaskResponse, responseBody []byte) {
 	for attempt := 0; attempt < 3; attempt++ {
-		_, err = service.CompleteImageTask(context.Background(), task, snapshot.Status, taskResponse, responseBody)
+		_, err := service.CompleteImageTask(context.Background(), task, from, taskResponse, responseBody)
 		if err == nil {
 			return
 		}
@@ -624,7 +650,7 @@ func imageTaskStateResponseBytes(task *model.Task, data dto.ImageTaskData, errDa
 	})
 }
 
-func localImageTaskResponseFromOpenAIImageBody(taskID, action string, now time.Time, body []byte) ([]byte, error) {
+func localImageTaskResponseFromOpenAIImageBody(taskID, action string, now time.Time, body []byte, estimated bool) ([]byte, error) {
 	var response dto.ImageResponse
 	if err := common.Unmarshal(body, &response); err != nil {
 		return nil, err
@@ -647,10 +673,18 @@ func localImageTaskResponseFromOpenAIImageBody(taskID, action string, now time.T
 		action = constant.TaskActionGenerate
 	}
 	var usageResponse dto.SimpleResponse
-	_ = common.Unmarshal(body, &usageResponse)
+	if err := common.Unmarshal(body, &usageResponse); err != nil {
+		return nil, err
+	}
+	if err := relaycommon.NormalizeImageUsage(&usageResponse.Usage, body); err != nil {
+		return nil, err
+	}
 	var usage *dto.Usage
 	if imageUsageHasAnyTokens(&usageResponse.Usage) {
 		usageCopy := usageResponse.Usage
+		if estimated {
+			usageCopy.UsageSource = "estimated"
+		}
 		usage = &usageCopy
 	}
 	return common.Marshal(imageAsyncTaskResponse{
@@ -683,7 +717,7 @@ func waitImageAsyncSubmitResponse(c *gin.Context, info *relaycommon.RelayInfo, r
 	if err != nil {
 		return nil, newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
-	output, err := convertImageAsyncResultToOpenAIResponse(c, info, body)
+	output, err := imageTaskCompletionJSON(info, body)
 	if err != nil {
 		return nil, newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -800,8 +834,15 @@ func normalizeImageTaskResponseForRelay(upstreamTaskID string, body []byte, prof
 	return upstream, body, nil
 }
 
-func convertImageAsyncResultToOpenAIResponse(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, error) {
-	var taskResp dto.ImageTaskResponse
+// Map the task envelope only. As with an immediate response, read the final
+// usage before storage and apply the client's delivery policy exactly once.
+func imageTaskCompletionJSON(info *relaycommon.RelayInfo, body []byte) ([]byte, error) {
+	// A typed Usage round trip would manufacture zero-valued native counters
+	// for providers that only sent Chat aliases.
+	var taskResp struct {
+		dto.ImageTaskResponse
+		RawUsage json.RawMessage `json:"usage"`
+	}
 	if err := common.Unmarshal(body, &taskResp); err != nil {
 		return nil, err
 	}
@@ -814,15 +855,8 @@ func convertImageAsyncResultToOpenAIResponse(c *gin.Context, info *relaycommon.R
 		imageResp.Created = info.StartTime.Unix()
 	}
 	for _, image := range taskResp.Data.Images {
-		imageData, err := imageTaskImageToOpenAIData(imageStorageContext(c, info), image, buildImageResponsePolicy(info))
-		if errors.Is(err, context.Canceled) && relaycommon.SyncImageClientCanceled(c) {
-			// The completed task already supplied this image. Only delivery was interrupted.
-			imageData = dto.ImageData{Url: image.URL, B64Json: image.B64Json}
-		} else if err != nil {
-			return nil, err
-		}
-		if imageData.Url != "" || imageData.B64Json != "" {
-			imageResp.Data = append(imageResp.Data, imageData)
+		if strings.TrimSpace(image.URL) != "" || strings.TrimSpace(image.B64Json) != "" {
+			imageResp.Data = append(imageResp.Data, dto.ImageData{Url: image.URL, B64Json: image.B64Json})
 		}
 	}
 	if len(imageResp.Data) == 0 {
@@ -830,23 +864,29 @@ func convertImageAsyncResultToOpenAIResponse(c *gin.Context, info *relaycommon.R
 	}
 	return common.Marshal(struct {
 		dto.ImageResponse
-		Usage *dto.Usage `json:"usage,omitempty"`
-	}{ImageResponse: imageResp, Usage: taskResp.Usage})
+		Usage json.RawMessage `json:"usage,omitempty"`
+	}{ImageResponse: imageResp, Usage: taskResp.RawUsage})
 }
 
 type imageResponsePolicy struct {
-	format string
-	store  string
+	format   string
+	store    string
+	validate bool
 }
 
-func buildImageResponsePolicy(info *relaycommon.RelayInfo) imageResponsePolicy {
+func buildImageResponsePolicy(c *gin.Context, info *relaycommon.RelayInfo) imageResponsePolicy {
 	policy := imageResponsePolicy{
 		format: "b64_json",
 		store:  dto.TokenImageStoreDefault,
+		// The client mode changes delivery, never the validity of a completed image.
+		validate: info != nil && (info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits),
 	}
 	if info != nil {
 		settings := info.TokenImageSettings.Normalized()
 		policy.store = settings.Store
+		if info.IsNonStreamingImageRequest() && needsInlineGeminiImages(c, info) {
+			return policy
+		}
 		if settings.Format == dto.TokenImageFormatURL || settings.Format == dto.TokenImageFormatB64JSON {
 			policy.format = settings.Format
 			return policy
@@ -871,9 +911,52 @@ func buildImageResponsePolicy(info *relaycommon.RelayInfo) imageResponsePolicy {
 	return policy
 }
 
+var errInvalidGeneratedImage = errors.New("invalid generated image")
+
+func normalizeValidatedImage(c *gin.Context, imageURL, encoded string, policy imageResponsePolicy) (dto.ImageData, error) {
+	forceStore := policy.store == dto.TokenImageStoreForceStoreURLAndBase64
+	remote := isHTTPImageReference(imageURL) && service.IsGeneratedImageURL(imageURL)
+	if remote && (policy.format == "url" && !forceStore || relaycommon.SyncImageClientCanceled(c)) {
+		return dto.ImageData{Url: imageURL}, nil
+	}
+	mime, clean, err := service.DecodeGeneratedImageBase64(encoded)
+	if err != nil && imageURL != "" {
+		// Providers can supply two representations of one result. Validate
+		// the alternate before dropping the whole image or storing it.
+		if remote {
+			_, imageURL, err = service.GetImageFromUrlContext(imageResponseContext(c), imageURL)
+			if err != nil {
+				return dto.ImageData{}, err
+			}
+		}
+		mime, clean, err = service.DecodeGeneratedImageBase64(imageURL)
+	}
+	if err != nil {
+		return dto.ImageData{}, fmt.Errorf("%w: %v", errInvalidGeneratedImage, err)
+	}
+	if !relaycommon.SyncImageClientCanceled(c) && (forceStore || policy.format == "url") {
+		stored, err := service.SaveTemporaryImageCleanBase64(c, clean, mime)
+		if err != nil {
+			return dto.ImageData{}, imageStorageFailure(err)
+		}
+		if policy.format == "url" {
+			return dto.ImageData{Url: stored}, nil
+		}
+	}
+	return dto.ImageData{B64Json: clean}, nil
+}
+
 func imageTaskImageToOpenAIData(c *gin.Context, image dto.ImageTaskImage, policy imageResponsePolicy) (dto.ImageData, error) {
 	imageURL := strings.TrimSpace(image.URL)
 	imageBase64 := strings.TrimSpace(image.B64Json)
+	if policy.validate || imageURL != "" && imageBase64 != "" {
+		data, err := normalizeValidatedImage(c, imageURL, imageBase64, policy)
+		if errors.Is(err, context.Canceled) && relaycommon.SyncImageClientCanceled(c) {
+			// Only delivery was interrupted. The upstream already supplied this result.
+			return dto.ImageData{Url: imageURL, B64Json: imageBase64}, nil
+		}
+		return data, err
+	}
 	switch policy.store {
 	case dto.TokenImageStoreForceStoreURLAndBase64:
 		data, err := imageTaskImageToStoredURLAndBase64(c, imageURL, imageBase64)
@@ -978,41 +1061,68 @@ func imageResponseContext(c *gin.Context) context.Context {
 	return context.Background()
 }
 
+func imageResponseItems(data any) []any {
+	switch items := data.(type) {
+	case []any:
+		return items
+	case map[string]any:
+		return []any{items}
+	default:
+		return nil
+	}
+}
+
 func normalizeOpenAIImageResponseByFormat(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, bool, error) {
-	policy := buildImageResponsePolicy(info)
+	policy := buildImageResponsePolicy(c, info)
 	storageCtx := imageStorageContext(c, info)
 	var payload map[string]any
 	if err := common.Unmarshal(body, &payload); err != nil {
 		return nil, false, err
 	}
-	changed := false
-	dataValue, ok := payload["data"].([]any)
-	if !ok {
-		image, isObject := payload["data"].(map[string]any)
-		if !isObject {
-			return body, false, nil
-		}
-		// Canonicalize single-image objects so storage, task wrapping and
-		// downstream OpenAI clients all consume the same data[] structure.
-		dataValue = []any{image}
-		changed = true
+	dataValue := imageResponseItems(payload["data"])
+	if dataValue == nil {
+		return body, false, nil
 	}
-
-	for i, item := range dataValue {
+	_, changed := payload["data"].(map[string]any)
+	retained := dataValue[:0]
+	var confirmedItems []any
+	keepPricingData := info != nil && info.TieredBillingSnapshot != nil
+	var invalid error
+	var storageFailure error
+	storageFailures := 0
+	for _, item := range dataValue {
 		image, ok := item.(map[string]any)
 		if !ok {
+			if !policy.validate {
+				retained = append(retained, item)
+			}
 			continue
 		}
 		normalized, err := imageTaskImageToOpenAIData(storageCtx, dto.ImageTaskImage{
 			URL:     stringFromImageMap(image, "url"),
 			B64Json: stringFromImageMap(image, "b64_json", "base64", "image_base64", "imageBase64"),
 		}, policy)
-		if errors.Is(err, context.Canceled) && relaycommon.SyncImageClientCanceled(c) {
-			// Keep the provider's completed response for settlement.
-			return body, false, nil
+		if err != nil && policy.validate {
+			if errors.Is(err, relaycommon.ErrImageStorage) {
+				storageFailures++
+				storageFailure = err
+				if keepPricingData {
+					confirmedItems = append(confirmedItems, image)
+				}
+			} else {
+				invalid = err
+			}
+			continue
 		}
 		if err != nil {
 			return nil, false, err
+		}
+		retained = append(retained, image)
+		if keepPricingData {
+			confirmedItems = append(confirmedItems, image)
+		}
+		if relaycommon.SyncImageClientCanceled(c) {
+			continue
 		}
 		if policy.store == dto.TokenImageStoreForceStoreURLAndBase64 {
 			if normalized.Url == "" && normalized.B64Json == "" {
@@ -1053,7 +1163,6 @@ func normalizeOpenAIImageResponseByFormat(c *gin.Context, info *relaycommon.Rela
 				image["imageBase64"] = ""
 				changed = true
 			}
-			dataValue[i] = image
 			continue
 		}
 		if policy.format == "b64_json" {
@@ -1080,7 +1189,6 @@ func normalizeOpenAIImageResponseByFormat(c *gin.Context, info *relaycommon.Rela
 				image["imageBase64"] = ""
 				changed = true
 			}
-			dataValue[i] = image
 			continue
 		}
 		if normalized.Url == "" {
@@ -1110,13 +1218,36 @@ func normalizeOpenAIImageResponseByFormat(c *gin.Context, info *relaycommon.Rela
 			image["imageBase64"] = ""
 			changed = true
 		}
-		dataValue[i] = image
+	}
+	// Invalid results do not count. Valid images which failed local storage do.
+	confirmed := len(retained) + storageFailures
+	if storageFailure != nil && keepPricingData {
+		pricing, err := sjson.SetBytes(body, "data", confirmedItems)
+		if err != nil {
+			return nil, false, err
+		}
+		info.SetImageBillingResponse(pricing)
+	}
+	if confirmed < len(dataValue) && info.BillingImageCount != nil && *info.BillingImageCount > confirmed && confirmed > 0 {
+		info.UpdateImageCount(int64(confirmed))
+	}
+	if policy.validate && len(retained) == 0 {
+		if storageFailure != nil {
+			return nil, false, storageFailure
+		}
+		if invalid == nil {
+			invalid = errors.New("image response contains no completed images")
+		}
+		return nil, false, invalid
+	}
+	if len(retained) != len(dataValue) {
+		changed = true
 	}
 	if !changed {
 		return body, false, nil
 	}
-	payload["data"] = dataValue
-	normalized, err := common.Marshal(payload)
+	// Only rewrite the image list. Leave raw usage and provider fields intact.
+	normalized, err := sjson.SetBytes(body, "data", retained)
 	return normalized, true, err
 }
 
@@ -1133,13 +1264,9 @@ func imageStorageContext(c *gin.Context, info *relaycommon.RelayInfo) *gin.Conte
 
 func stringFromImageMap(image map[string]any, keys ...string) string {
 	for _, key := range keys {
-		value, ok := image[key]
-		if !ok || value == nil {
-			continue
-		}
-		valueString := strings.TrimSpace(fmt.Sprint(value))
-		if valueString != "" {
-			return valueString
+		value, _ := image[key].(string)
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
 		}
 	}
 	return ""

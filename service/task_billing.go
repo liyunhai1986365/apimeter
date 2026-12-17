@@ -421,8 +421,11 @@ func CompleteImageTask(ctx context.Context, task *model.Task, from model.TaskSta
 	if task.PrivateData.PendingImageSettlement != nil {
 		return RetryImageSettlement(ctx, task)
 	}
-	plan := imageSettlementPlan(task, result.Usage, responseBody, deliveredImageTaskQuota(task, result))
+	plan := imageSettlementPlan(task, result, responseBody)
 	plan.Data, plan.ResultURL = task.Data, task.PrivateData.ResultURL
+	if task.Status == model.TaskStatusFailure {
+		plan.DeliveryFailure = task.FailReason
+	}
 	// A polling provider can be fetched again, but local workers only have
 	// the result in memory. Persist it privately before relinquishing it.
 	if task.PrivateData.UpstreamTaskID == "" || plan.Quota != task.Quota || taskIsSubscription(task) {
@@ -451,6 +454,9 @@ func RetryImageSettlement(ctx context.Context, task *model.Task) (bool, error) {
 func finishImageSettlement(ctx context.Context, task *model.Task, from model.TaskStatus, plan *model.ImageSettlement) (bool, error) {
 	updated := *task
 	updated.Status, updated.Progress, updated.Data = model.TaskStatusSuccess, "100%", plan.Data
+	if plan.DeliveryFailure != "" {
+		updated.Status, updated.FailReason = model.TaskStatusFailure, plan.DeliveryFailure
+	}
 	updated.PrivateData.ResultURL = plan.ResultURL
 	updated.PrivateData.PendingImageSettlement = nil
 	won, err := publishImageSettlement(ctx, &updated, from, plan, false)
@@ -490,23 +496,24 @@ func SettleImageTaskUsage(ctx context.Context, task *model.Task, usage *dto.Usag
 	if task == nil {
 		return
 	}
-	fixedQuota := task.Quota
-	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
-		var result dto.ImageTaskResponse
-		if common.Unmarshal(task.Data, &result) == nil {
-			fixedQuota = deliveredImageTaskQuota(task, result)
+	var result dto.ImageTaskResponse
+	if bc := task.PrivateData.BillingContext; bc != nil && (bc.PerCallBilling || bc.TieredBillingSnapshot != nil) {
+		if err := common.Unmarshal(task.Data, &result); err != nil {
+			result = dto.ImageTaskResponse{}
 		}
 	}
-	plan := imageSettlementPlan(task, usage, responseBody, fixedQuota)
+	result.Usage = usage
+	plan := imageSettlementPlan(task, result, responseBody)
 	if _, err := publishImageSettlement(ctx, task, task.Status, plan, true); err != nil {
 		logger.LogError(ctx, fmt.Sprintf("settle published image task %s: %v", task.TaskID, err))
 	}
 }
 
-func deliveredImageTaskQuota(task *model.Task, result dto.ImageTaskResponse) int {
-	bc := task.PrivateData.BillingContext
-	if bc == nil || !bc.PerCallBilling || task.PrivateData.BillingSource == BillingSourceUserOwnedProvider {
-		return task.Quota
+func deliveredImageTaskCount(result dto.ImageTaskResponse) int {
+	// A local worker can have a verified upstream result even when storage
+	// failed, or return a non-billable preview alongside an original.
+	if billable := result.BillingImageCount; billable != nil && *billable > 0 {
+		return *billable
 	}
 	count := 0
 	for _, image := range result.Data.Images {
@@ -514,7 +521,13 @@ func deliveredImageTaskQuota(task *model.Task, result dto.ImageTaskResponse) int
 			count++
 		}
 	}
-	if count == 0 {
+	return count
+}
+
+func deliveredImageTaskQuota(task *model.Task, result dto.ImageTaskResponse) int {
+	bc := task.PrivateData.BillingContext
+	count := deliveredImageTaskCount(result)
+	if bc == nil || !bc.PerCallBilling || task.PrivateData.BillingSource == BillingSourceUserOwnedProvider || count == 0 {
 		return task.Quota
 	}
 	price := types.PriceData{OtherRatios: bc.OtherRatios}
@@ -531,7 +544,8 @@ func deliveredImageTaskQuota(task *model.Task, result dto.ImageTaskResponse) int
 	return common.QuotaFromDecimal(price.ApplyOtherRatiosToDecimal(quota))
 }
 
-func imageSettlementPlan(task *model.Task, usage *dto.Usage, responseBody []byte, fixedQuota int) *model.ImageSettlement {
+func imageSettlementPlan(task *model.Task, imageResult dto.ImageTaskResponse, responseBody []byte) *model.ImageSettlement {
+	usage := normalizeImageTaskUsage(imageResult.Usage, responseBody)
 	plan := &model.ImageSettlement{Quota: task.Quota}
 	bc := task.PrivateData.BillingContext
 	if bc == nil {
@@ -547,7 +561,6 @@ func imageSettlementPlan(task *model.Task, usage *dto.Usage, responseBody []byte
 			return plan
 		}
 	}
-	usage = normalizeImageTaskUsage(usage)
 	if usage == nil {
 		usage = &dto.Usage{}
 	}
@@ -557,10 +570,13 @@ func imageSettlementPlan(task *model.Task, usage *dto.Usage, responseBody []byte
 		return plan
 	}
 	if bc.PerCallBilling {
-		plan.Quota = fixedQuota
+		plan.Quota = deliveredImageTaskQuota(task, imageResult)
 		return plan
 	}
+	relaycommon.EstimateUnclassifiedUsage(usage)
 	relayInfo := imageTaskSettlementRelayInfo(task, responseBody)
+	relayInfo.BillingImageCount = imageResult.BillingImageCount
+	relayInfo.SetImageSettlementCount(deliveredImageTaskCount(imageResult))
 	ginContext := &gin.Context{}
 	summary := calculateTextQuotaSummary(ginContext, relayInfo, usage)
 	var tieredResult *billingexpr.TieredResult
@@ -575,7 +591,7 @@ func imageSettlementPlan(task *model.Task, usage *dto.Usage, responseBody []byte
 	return plan
 }
 
-func normalizeImageTaskUsage(usage *dto.Usage) *dto.Usage {
+func normalizeImageTaskUsage(usage *dto.Usage, responseBody []byte) *dto.Usage {
 	if usage == nil {
 		return nil
 	}
@@ -586,15 +602,13 @@ func normalizeImageTaskUsage(usage *dto.Usage) *dto.Usage {
 	if normalized.CompletionTokens == 0 {
 		normalized.CompletionTokens = normalized.OutputTokens
 	}
-	if normalized.TotalTokens == 0 {
-		normalized.TotalTokens = normalized.PromptTokens + normalized.CompletionTokens
-	}
 	if normalized.InputTokensDetails != nil {
 		normalized.PromptTokensDetails = *normalized.InputTokensDetails
 	}
 	if normalized.OutputTokensDetails != nil {
 		normalized.CompletionTokenDetails = *normalized.OutputTokensDetails
 	}
+	relaycommon.CompleteStoredImageUsage(&normalized, responseBody)
 	return &normalized
 }
 
@@ -748,6 +762,11 @@ func recordImageSettlement(ctx context.Context, task *model.Task, preConsumedQuo
 	other := taskBillingOther(task)
 	for key, value := range imageTaskUsageOther(usage) {
 		other[key] = value
+	}
+	appendImageUsageBreakdown(other, usage)
+	if usage.UsageSource == "estimated" {
+		other["usage_source"] = usage.UsageSource
+		appendUsageBillingPathForLog(other, true, usage)
 	}
 	other["task_id"] = task.TaskID
 	other["pre_consumed_quota"] = preConsumedQuota

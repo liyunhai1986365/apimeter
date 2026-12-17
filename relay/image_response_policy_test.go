@@ -3,11 +3,13 @@ package relay
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,6 +132,71 @@ func TestImageStreamUsesResponseBillingMetadata(t *testing.T) {
 	}
 }
 
+func TestStorageFailurePreservesImagePrice(t *testing.T) {
+	for _, mode := range []struct {
+		name                        string
+		stream, sse, split, partial bool
+	}{
+		{name: "JSON"},
+		{name: "JSON as SSE", stream: true},
+		{name: "SSE", stream: true, sse: true},
+		{name: "buffered SSE", sse: true},
+		{name: "split", split: true},
+		{name: "split partial", split: true, partial: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			failImageStorage(t)
+			req := &dto.ImageRequest{Model: "gpt-image-1", Prompt: "cat", Size: "1024x1024", ResponseFormat: "url", Stream: common.GetPointer(mode.stream)}
+			if mode.split {
+				req.N = common.GetPointer(uint(2))
+			}
+			ctx, recorder, info := newImageResponsePolicyTestContext(t, constant.ChannelTypeOpenAI, "https://example.test", req)
+			raw, err := common.Marshal(req)
+			require.NoError(t, err)
+			info.BillingRequestInput = &billingexpr.RequestInput{Body: raw}
+			info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+				BillingMode: "tiered_expr", ModelName: req.Model, GroupRatio: 1, QuotaPerUnit: 500000, ExprVersion: 1,
+				ExprString: `response("data.0.size") == "4096x4096" ? tier("large", 600000.0 * (param("n") ?? 1)) : tier("small", 300000.0)`,
+			}
+			client := service.GetHttpClient()
+			prior := client.Transport
+			t.Cleanup(func() { client.Transport = prior })
+			var calls atomic.Int32
+			client.Transport = imageReservationTransport(func(r *http.Request) (*http.Response, error) {
+				const fields = `"size":"4096x4096","b64_json":"` + imageTaskTestPNGBase64 + `"`
+				body, contentType := `{"data":[{`+fields+`}]}`, "application/json"
+				code, call := http.StatusOK, calls.Add(1)
+				if mode.split && call == 1 {
+					code, body = http.StatusBadRequest, `{"error":{"param":"n","type":"invalid_value","message":"n must be 1"}}`
+				} else if mode.partial && call == 2 {
+					body = `{"data":[{"size":"4096x4096","url":"https://example.test/ok.png"}]}`
+				}
+				if mode.sse {
+					body, contentType = `data: {"type":"image_generation.completed",`+fields+"}\n\ndata: [DONE]\n\n", "text/event-stream"
+				}
+				return &http.Response{StatusCode: code, Request: r, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			failure := ImageHelper(ctx, info)
+			if mode.partial {
+				require.Nil(t, failure)
+				require.EqualValues(t, 1, relaycommon.ImageResponseCount(recorder.Body.Bytes()))
+			} else {
+				require.NotNil(t, failure)
+				service.SettleInterruptedStream(ctx, info, failure)
+			}
+			require.NotContains(t, recorder.Body.String(), imageTaskTestPNGBase64)
+			var user model.User
+			require.NoError(t, model.DB.First(&user, info.UserId).Error)
+			count := 1
+			if mode.split {
+				count = 2
+			}
+			require.Len(t, gjson.GetBytes(info.BillingRequestInput.ResponseBody, "data").Array(), count)
+			require.Equal(t, 300000*count, user.UsedQuota)
+		})
+	}
+}
+
 func TestImageStreamAppliesStoragePolicy(t *testing.T) {
 	for _, mode := range imageResponsePolicyModes {
 		for _, format := range []string{"url", "b64_json"} {
@@ -166,24 +233,119 @@ func TestImageStreamAppliesStoragePolicy(t *testing.T) {
 	}
 }
 
-func TestImageStreamStorageFailureDoesNotSettle(t *testing.T) {
-	for _, mode := range imageResponsePolicyModes[1:] {
+func failImageStorage(t *testing.T) {
+	t.Helper()
+	// A file as parent also makes the failure deterministic when running as root.
+	parent := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(parent, []byte("file"), 0600))
+	t.Setenv("API_TEMP_IMAGE_STORAGE", "local")
+	t.Setenv("API_TEMP_IMAGE_DIR", filepath.Join(parent, "images"))
+}
+
+func TestConfirmedImageCostSurvivesDeliveryFailure(t *testing.T) {
+	const png = `{"b64_json":"` + imageTaskTestPNGBase64 + `"}`
+	const single = `{"data":[` + png + `],"usage":{"input_tokens":10,"output_tokens":20}}`
+	const task = `{"state":"succeeded","data":{"images":[` + png + `]},"usage":{"input_tokens":10,"output_tokens":20}}`
+	const prediction = `{"predictions":[{"bytesBase64Encoded":"` + imageTaskTestPNGBase64 + `"}]}`
+	const banana = `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"` + imageTaskTestPNGBase64 + `"}}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":20,"totalTokenCount":30}}`
+	unit := common.QuotaRound(0.01 * common.QuotaPerUnit)
+	for _, tc := range []struct {
+		name, body            string
+		fixed, split, partial bool
+		stream                bool
+		want                  int
+	}{
+		{name: "fixed", body: `{"data":[` + png + `]}`, fixed: true, want: unit},
+		{name: "fixed JSON to SSE", body: `{"data":[` + png + `]}`, fixed: true, stream: true, want: unit},
+		{name: "banana", body: banana, want: 30},
+		{name: "prediction", body: prediction, fixed: true, want: unit},
+		{name: "task", body: task, want: 30},
+		{name: "stream task", body: task, stream: true, want: 30},
+		{name: "split task", body: task, split: true, want: 60},
+		{name: "split", body: single, split: true, want: 60},
+		{name: "split partial", body: single, split: true, partial: true, want: 60},
+		{name: "fixed split partial", body: `{"data":[` + png + `]}`, fixed: true, split: true, partial: true, want: 2 * unit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failImageStorage(t)
+			channel, name := constant.ChannelTypeOpenAI, "gpt-image-2"
+			if tc.body == banana {
+				channel, name = constant.ChannelTypeGemini, "gemini-nano-banana-3"
+			} else if tc.body == prediction {
+				channel, name = constant.ChannelTypeGemini, "imagen-4.0-generate-001"
+			}
+			req := &dto.ImageRequest{Model: name, Prompt: "test", N: common.GetPointer(uint(2)), ResponseFormat: "url", Stream: common.GetPointer(tc.stream)}
+			c, recorder, info := newImageResponsePolicyTestContext(t, channel, "https://example.test", req)
+			info.SetEstimatePromptTokens(5)
+			info.PriceData.UsePrice, info.PriceData.ModelPrice = tc.fixed, 0.01
+			if !tc.partial {
+				info.TokenImageSettings = model.TokenImageSettings{Format: "url", Store: dto.TokenImageStoreForceStoreURLAndBase64}
+			}
+			client := service.GetHttpClient()
+			prior := client.Transport
+			t.Cleanup(func() { client.Transport = prior })
+			var calls atomic.Int32
+			client.Transport = imageReservationTransport(func(r *http.Request) (*http.Response, error) {
+				call := calls.Add(1)
+				code, body := http.StatusOK, tc.body
+				if tc.split && call == 1 {
+					code, body = http.StatusBadRequest, `{"error":{"param":"n","type":"invalid_value","message":"n must be 1"}}`
+				} else if tc.body == task && r.Method == http.MethodPost {
+					body = `{"id":"image-task","usage":{"input_tokens":999}}`
+				} else if tc.partial && call == 2 {
+					body = strings.Replace(body, png, `{"url":"https://example.test/ok.png"}`, 1)
+				}
+				return &http.Response{StatusCode: code, Request: r, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			failure := ImageHelper(c, info)
+			if tc.partial {
+				require.Nil(t, failure)
+				require.EqualValues(t, 1, relaycommon.ImageResponseCount(recorder.Body.Bytes()))
+			} else {
+				require.NotNil(t, failure)
+				require.True(t, types.IsSkipRetryError(failure))
+				require.NotContains(t, failure.Error(), os.Getenv("API_TEMP_IMAGE_DIR"))
+				service.SettleInterruptedStream(c, info, failure)
+				service.SettleInterruptedStream(c, info, failure)
+				require.Empty(t, recorder.Body.String())
+			}
+			wantCalls := 1
+			if tc.split {
+				wantCalls = 3
+			}
+			if tc.body == task {
+				wantCalls += (wantCalls + 1) / 2
+			}
+			require.EqualValues(t, wantCalls, calls.Load())
+			var user model.User
+			require.NoError(t, model.DB.First(&user, info.UserId).Error)
+			require.Equal(t, tc.want, user.UsedQuota)
+			require.Equal(t, 1, info.Billing.(*imageAsyncBillingStub).settleCalls)
+		})
+	}
+}
+
+func TestImageStorageFailureSettlesReportedUsageOnce(t *testing.T) {
+	for _, mode := range imageResponsePolicyModes {
 		t.Run(mode.name, func(t *testing.T) {
-			// Use a file as the parent directory so failure is deterministic
-			// even when tests run as root.
-			parent := filepath.Join(t.TempDir(), "file")
-			require.NoError(t, os.WriteFile(parent, []byte("file"), 0600))
-			t.Setenv("API_TEMP_IMAGE_STORAGE", "local")
-			t.Setenv("API_TEMP_IMAGE_DIR", filepath.Join(parent, "images"))
+			failImageStorage(t)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				imagePolicyTestUpstream(w, mode.sse, `{"b64_json":"`+imageTaskTestPNGBase64+`"}`, "data: [DONE]\n\n")
 			}))
 			defer upstream.Close()
-			request := &dto.ImageRequest{Model: "gpt-image-1", Prompt: "cat", Stream: common.GetPointer(true)}
+			request := &dto.ImageRequest{Model: "gpt-image-1", Prompt: "cat", Stream: common.GetPointer(mode.stream)}
 			ctx, recorder, info := newImageResponsePolicyTestContext(t, constant.ChannelTypeOpenAI, upstream.URL, request)
 			info.TokenImageSettings = model.TokenImageSettings{Format: "url", Store: dto.TokenImageStoreForceStoreURLAndBase64}
-			require.NotNil(t, ImageHelper(ctx, info))
+			failure := ImageHelper(ctx, info)
+			require.NotNil(t, failure)
+			require.True(t, types.IsSkipRetryError(failure))
 			require.Zero(t, info.Billing.(*imageAsyncBillingStub).settleCalls)
+			service.SettleInterruptedStream(ctx, info, failure)
+			service.SettleInterruptedStream(ctx, info, failure)
+			require.Equal(t, 1, info.Billing.(*imageAsyncBillingStub).settleCalls)
+			var user model.User
+			require.NoError(t, model.DB.First(&user, info.UserId).Error)
+			require.Equal(t, 30, user.UsedQuota)
 			require.NotContains(t, recorder.Body.String(), "event: image_generation.completed")
 			if mode.sse {
 				require.Contains(t, recorder.Body.String(), "event: error")

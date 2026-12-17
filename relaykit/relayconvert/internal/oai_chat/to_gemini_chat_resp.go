@@ -55,7 +55,7 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 			Parts: make([]dto.GeminiPart, 0),
 		}
 
-		textContent := choice.Message.StringContent()
+		textContent := visibleChatText(choice.Message.StringContent(), choice.Message.Refusal)
 		if textContent != "" {
 			part := dto.GeminiPart{
 				Text: textContent,
@@ -96,7 +96,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 	hasContent := false
 	hasFinishReason := false
 	for _, choice := range openAIResponse.Choices {
-		if len(choice.Delta.GetContentString()) > 0 || (choice.Delta.ToolCalls != nil && len(choice.Delta.ToolCalls) > 0) {
+		if len(visibleChatText(choice.Delta.GetContentString(), choice.Delta.Refusal)) > 0 || (choice.Delta.ToolCalls != nil && len(choice.Delta.ToolCalls) > 0) {
 			hasContent = true
 		}
 		if choice.FinishReason != nil {
@@ -187,7 +187,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 			}
 		} else {
 			// 处理文本内容
-			textContent := choice.Delta.GetContentString()
+			textContent := visibleChatText(choice.Delta.GetContentString(), choice.Delta.Refusal)
 			if textContent != "" {
 				part := dto.GeminiPart{
 					Text: textContent,

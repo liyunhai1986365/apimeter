@@ -282,6 +282,11 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	}
 
 	ctx := info.SyncImageContext(c)
+	// Captured JSON goes through the shared per-image policy for both
+	// synchronous clients and local workers. A bad URL must not lose its peers.
+	if info != nil && !info.IsStream && info.ImageDataNormalizer != nil {
+		wantsBase64 = false
+	}
 	for _, url := range urls {
 		// The prediction already supplied a completed image. If delivery is
 		// canceled, retain its URL so settlement still sees the full result.
@@ -304,9 +309,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	if len(imageResponse.Data) == 0 {
 		return nil, types.NewError(errors.New("replicate adaptor: no usable image data"), types.ErrorCodeBadResponse)
 	}
-	if info.IsSyncImageRequest() {
-		info.UpdateImageCount(int64(len(imageResponse.Data)))
-	}
+	info.ConfirmImageCount(c, int64(len(imageResponse.Data)), false)
 
 	responseBytes, err := common.Marshal(imageResponse)
 	if err != nil {

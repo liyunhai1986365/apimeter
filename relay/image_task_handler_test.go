@@ -118,6 +118,153 @@ func gjsonGetString(t *testing.T, body []byte, path string) string {
 	return gjson.GetBytes(body, path).String()
 }
 
+func TestLocalImageWorkerSettlesNormalizedUsage(t *testing.T) {
+	const native = `,"usage":{"input_tokens":10,"output_tokens":20,"input_tokens_details":{"text_tokens":3,"image_tokens":7},"output_tokens_details":{"image_tokens":20}}`
+	const alias = `,"usage":{"prompt_tokens":10,"completion_tokens":20,"prompt_tokens_details":{"text_tokens":3,"image_tokens":7},"completion_tokens_details":{"image_tokens":20}}`
+	const details = `,"usage":{"input_tokens_details":{"text_tokens":3,"image_tokens":7,"cached_tokens":2},"output_tokens_details":{"image_tokens":20}}`
+	const total = `,"usage":{"total_tokens":30}`
+	for _, tc := range []struct {
+		name, report, invalidImage string
+		split, sse, estimated      bool
+		earlyUsage                 bool
+		storageFailure             bool
+		want                       int
+	}{
+		{name: "storage failure", report: native, storageFailure: true, want: 30},
+		{name: "split storage failure", report: native, split: true, storageFailure: true, want: 60},
+		{name: "mixed split", report: alias, split: true, want: 60},
+		{name: "estimated split", split: true, estimated: true, want: 800},
+		{name: "native split", report: native, split: true, want: 60},
+		{name: "details split", report: details, split: true, want: 60},
+		{name: "SSE split", report: details, split: true, sse: true, want: 60},
+		{name: "SSE early input split", split: true, sse: true, earlyUsage: true, want: 60},
+		{name: "SSE early input", sse: true, earlyUsage: true, want: 30},
+		{name: "stale input details", report: `,"usage":{"input_tokens":0,"output_tokens":20,"input_tokens_details":{"text_tokens":10,"cached_tokens":7}}`, want: 20},
+		{name: "SSE", report: details, sse: true, want: 30},
+		{name: "SSE invalid", report: native, sse: true, invalidImage: "%%%bad%%%"},
+		{name: "reported", report: native, want: 30},
+		{name: "details only", report: details, want: 30},
+		{name: "total only", report: total, estimated: true, want: 30},
+		{name: "missing", estimated: true, want: 770},
+		{name: "null", report: `,"usage":null`, estimated: true, want: 770},
+		{name: "empty", report: `,"usage":{}`, estimated: true, want: 770},
+		{name: "zero", report: `,"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}`, estimated: true, want: 770},
+		{name: "invalid data URI", report: native, invalidImage: "data:image/png;base64,%%%bad%%%"},
+		{name: "truncated PNG", report: native, invalidImage: "data:image/png;base64," + imageTaskTestPNGBase64[:44]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info := setupImageReservationSession(t, false, false)
+			if tc.storageFailure {
+				failImageStorage(t)
+				info.TokenImageSettings = model.TokenImageSettings{Format: "url", Store: dto.TokenImageStoreForceStoreURLAndBase64}
+			}
+			common.LogConsumeEnabled = true
+			info.PriceData.UsePrice = false
+			info.PriceData.ModelPrice = -1
+			info.PriceData.OtherRatios = nil
+			info.PriceData.ModelRatio, info.PriceData.ImageRatio, info.PriceData.CompletionRatio = 1, 1, 1
+			info.PriceData.CacheRatio = 1
+			info.OriginModelName = "gpt-image-2"
+			info.RelayMode = relayconstant.RelayModeImagesGenerations
+			info.ChannelType = constant.ChannelTypeOpenAI
+			info.RequestURLPath = "/v1/images/generations?async=true"
+			info.IsAsyncImageRequest = true
+			info.SetEstimatePromptTokens(5)
+			info.Request = &dto.ImageRequest{
+				Model: info.OriginModelName, Prompt: "test", N: common.GetPointer(uint(2)),
+				ResponseFormat: "b64_json", Size: "1024x1024", Quality: "low",
+			}
+			raw, err := common.Marshal(info.Request)
+			require.NoError(t, err)
+			c.Request.Header.Set("Content-Type", "application/json")
+			common.SetContextKey(c, constant.ContextKeyChannelType, info.ChannelType)
+			common.SetContextKey(c, constant.ContextKeyChannelId, info.ChannelId)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "key")
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://example.test")
+			task, apiErr := insertLocalImageAsyncTask(info, raw)
+			require.Nil(t, apiErr)
+			worker := cloneImageAsyncGinContext(c, raw)
+			service.InitHttpClient()
+			client := service.GetHttpClient()
+			prior := client.Transport
+			t.Cleanup(func() { client.Transport = prior })
+			var calls atomic.Int32
+			client.Transport = imageReservationTransport(func(r *http.Request) (*http.Response, error) {
+				call := calls.Add(1)
+				report := tc.report
+				if call == 3 {
+					report = native
+				}
+				code := http.StatusOK
+				image := imageTaskTestPNGBase64
+				if tc.invalidImage != "" {
+					image = tc.invalidImage
+				}
+				body := `{"data":[{"b64_json":"` + image + `"}]` + report + `}`
+				contentType := "application/json"
+				if tc.split && call == 1 {
+					code = http.StatusBadRequest
+					body = `{"error":{"param":"n","type":"invalid_value","message":"n must be 1"}}`
+				} else if tc.sse {
+					contentType = "Text/Event-Stream; charset=utf-8"
+					body = `data: {"id":"event-1","type":"image_generation.completed","b64_json":"` + image + `"}` + "\n\n" +
+						`data: {"type":"usage"` + report + "}\n\ndata: [DONE]\n\n"
+					if tc.earlyUsage {
+						body = `data: {"type":"usage","usage":{"input_tokens":10,"input_tokens_details":{"text_tokens":3,"image_tokens":7}}}` + "\n\n" +
+							`data: {"type":"image_generation.completed","b64_json":"` + image + `","usage":{"output_tokens":20,"output_tokens_details":{"image_tokens":20}}}` + "\n\ndata: [DONE]\n\n"
+					}
+				}
+				return &http.Response{StatusCode: code, Request: r, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			runLocalImageAsyncTask(worker, info, task)
+			var saved model.Task
+			require.NoError(t, model.DB.First(&saved, task.ID).Error)
+			if tc.storageFailure {
+				require.Equal(t, model.TaskStatus(model.TaskStatusFailure), saved.Status)
+				require.NotContains(t, string(saved.Data), imageTaskTestPNGBase64)
+				require.Equal(t, tc.want, saved.Quota)
+				require.Nil(t, saved.PrivateData.PendingImageSettlement)
+				won, err := service.RetryImageSettlement(t.Context(), &saved)
+				require.NoError(t, err)
+				require.False(t, won)
+				var logs []model.Log
+				require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
+				require.Len(t, logs, 1)
+				require.Equal(t, tc.want, logs[0].Quota)
+				require.Equal(t, tc.want, logs[0].PromptTokens+logs[0].CompletionTokens)
+			} else if tc.invalidImage != "" {
+				require.Equal(t, model.TaskStatus(model.TaskStatusFailure), saved.Status)
+				require.NotContains(t, string(saved.Data), tc.invalidImage)
+				waitForRelayTaskTestWorkers(t)
+			} else {
+				require.Equal(t, model.TaskStatus(model.TaskStatusSuccess), saved.Status, saved.FailReason)
+				require.Equal(t, tc.want, saved.Quota)
+				require.EqualValues(t, tc.want, gjson.GetBytes(saved.Data, "usage.total_tokens").Int())
+				require.Equal(t, tc.estimated, gjson.GetBytes(saved.Data, "usage.usage_source").String() == "estimated")
+				var log model.Log
+				require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).First(&log).Error)
+				require.Equal(t, tc.estimated, gjson.Get(log.Other, "usage_source").String() == "estimated")
+				require.Equal(t, tc.estimated, gjson.Get(log.Other, "admin_info.local_count_tokens").Bool())
+				require.LessOrEqual(t, gjson.GetBytes(saved.Data, "usage.input_tokens_details.cached_tokens").Int(), int64(log.PromptTokens))
+				require.LessOrEqual(t, gjson.GetBytes(saved.Data, "usage.input_tokens_details.text_tokens").Int(), int64(log.PromptTokens))
+			}
+			if tc.split && !tc.estimated && !tc.storageFailure {
+				require.EqualValues(t, 3, calls.Load())
+				require.EqualValues(t, 6, gjson.GetBytes(saved.Data, "usage.input_tokens_details.text_tokens").Int())
+				require.EqualValues(t, 14, gjson.GetBytes(saved.Data, "usage.input_tokens_details.image_tokens").Int())
+				require.EqualValues(t, 40, gjson.GetBytes(saved.Data, "usage.output_tokens_details.image_tokens").Int())
+			}
+			var user model.User
+			var token model.Token
+			require.NoError(t, model.DB.First(&user, info.UserId).Error)
+			require.NoError(t, model.DB.First(&token, info.TokenId).Error)
+			require.Equal(t, 100000-tc.want, user.Quota)
+			require.Equal(t, 100000-tc.want, token.RemainQuota)
+			require.Equal(t, tc.want, user.UsedQuota)
+		})
+	}
+}
+
 func TestRecordImageAsyncSubmitResponseStoresTaskAndKeepsPublicID(t *testing.T) {
 	setupImageTaskTestDB(t)
 
@@ -233,13 +380,37 @@ func TestWaitImageAsyncSubmitResponseConvertsSucceededTaskToOpenAIImageResponse(
 	}`, recorder.Body.String())
 }
 
+func normalizedTaskResultForTest(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, error) {
+	raw, err := imageTaskCompletionJSON(info, body)
+	if err != nil {
+		return nil, err
+	}
+	result, _, err := normalizeOpenAIImageResponseByFormat(c, info, raw)
+	return result, err
+}
+
+func TestConvertImageAsyncResultPreservesReportedUsage(t *testing.T) {
+	body := []byte(`{"state":"succeeded","data":{"images":[{"b64_json":"` + imageTaskTestPNGBase64 + `"}]},"usage":{"prompt_tokens":10,"completion_tokens":20,"prompt_tokens_details":{"image_tokens":7},"provider_detail":9007199254740993}}`)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeImagesGenerations}
+	converted, err := normalizedTaskResultForTest(c, info, body)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(converted, "usage.input_tokens").Exists())
+	require.Equal(t, "9007199254740993", gjson.GetBytes(converted, "usage.provider_detail").Raw)
+	saved, err := localImageTaskResponseFromOpenAIImageBody("converted", "", time.Now(), converted, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 30, gjson.GetBytes(saved, "usage.total_tokens").Int())
+	require.EqualValues(t, 7, gjson.GetBytes(saved, "usage.input_tokens_details.image_tokens").Int())
+}
+
 func TestConvertImageAsyncResultReturnsBase64ByDefault(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
-	body, err := convertImageAsyncResultToOpenAIResponse(c, &relaycommon.RelayInfo{}, []byte(`{
+	body, err := normalizedTaskResultForTest(c, &relaycommon.RelayInfo{}, []byte(`{
 		"id":"task-1",
 		"state":"succeeded",
 		"data":{"images":[{"b64_json":"data:image/png;base64,ZmFrZS1pbWFnZQ=="}]}
@@ -255,7 +426,7 @@ func TestConvertImageAsyncResultReturnsBase64WhenRequested(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
-	body, err := convertImageAsyncResultToOpenAIResponse(c, &relaycommon.RelayInfo{
+	body, err := normalizedTaskResultForTest(c, &relaycommon.RelayInfo{
 		Request: &dto.ImageRequest{ResponseFormat: "b64_json"},
 	}, []byte(`{
 		"id":"task-1",
@@ -426,7 +597,7 @@ func TestNormalizeOpenAIImageResponseTokenURLAfterGenerationImageInputConvertsTo
 
 	body, changed, err := normalizeOpenAIImageResponseByFormat(c, info, []byte(`{
 		"created": 1779125744,
-		"data": [{"b64_json":"data:image/png;base64,ZmFrZS1pbWFnZQ=="}],
+		"data": [{"b64_json":"data:image/png;base64,`+imageTaskTestPNGBase64+`"}],
 		"usage": {"total_tokens": 3}
 	}`))
 	require.NoError(t, err)
@@ -473,7 +644,7 @@ func TestNormalizeOpenAIImageResponseTokenURLAfterEditConversionHandlesBase64Ali
 
 	body, changed, err := normalizeOpenAIImageResponseByFormat(c, info, []byte(`{
 		"created": 1779125744,
-		"data": [{"image_base64":"data:image/png;base64,ZmFrZS1pbWFnZQ=="}],
+		"data": [{"image_base64":"data:image/png;base64,`+imageTaskTestPNGBase64+`"}],
 		"usage": {"total_tokens": 3}
 	}`))
 	require.NoError(t, err)
@@ -504,7 +675,7 @@ func TestNormalizeOpenAIImageEditResponseTokenURLStoresBase64AsURL(t *testing.T)
 		},
 	}, []byte(`{
 		"created": 1779125744,
-		"data": [{"b64_json":"data:image/png;base64,ZmFrZS1pbWFnZQ=="}],
+		"data": [{"b64_json":"data:image/png;base64,`+imageTaskTestPNGBase64+`"}],
 		"usage": {"total_tokens": 3}
 	}`))
 
@@ -1347,7 +1518,9 @@ func TestLocalAsyncImageSettlesActualUsageAfterCompletion(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `{
 			"created":1779125744,
 			"data":[{"b64_json":%q}],
-			"usage":{"input_tokens":100,"output_tokens":200,"total_tokens":300}
+			"usage":{"input_tokens":100,"output_tokens":200,"total_tokens":300,
+				"input_tokens_details":{"text_tokens":40,"image_tokens":60},
+				"output_tokens_details":{"image_tokens":200}}
 		}`, imageTaskTestPNGBase64)
 	}))
 	defer upstream.Close()
@@ -1369,7 +1542,7 @@ func TestLocalAsyncImageSettlesActualUsageAfterCompletion(t *testing.T) {
 			ChannelType: constant.ChannelTypeOpenAI, ChannelId: channelID,
 			ChannelBaseUrl: upstream.URL, ApiKey: "sk-upstream",
 		},
-		PriceData: types.PriceData{ModelRatio: 1, CompletionRatio: 1, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+		PriceData: types.PriceData{ModelRatio: 1, CompletionRatio: 1, ImageRatio: 1, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
 	}
 
 	recorder := httptest.NewRecorder()
@@ -1413,6 +1586,11 @@ func TestLocalAsyncImageSettlesActualUsageAfterCompletion(t *testing.T) {
 	var token model.Token
 	require.NoError(t, model.DB.Where("id = ?", tokenID).First(&token).Error)
 	require.Equal(t, 4700, token.RemainQuota)
+	var log model.Log
+	require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", userID, model.LogTypeConsume).First(&log).Error)
+	require.EqualValues(t, 40, gjson.Get(log.Other, "text_input").Int())
+	require.EqualValues(t, 60, gjson.Get(log.Other, "image_input_tokens").Int())
+	require.EqualValues(t, 200, gjson.Get(log.Other, "image_output_tokens").Int())
 }
 
 func TestLocalAsyncGeminiGenerateContentImageSettlesActualUsage(t *testing.T) {

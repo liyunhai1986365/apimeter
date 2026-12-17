@@ -2,11 +2,11 @@
 SET NAMES utf8mb4;
 SET SESSION time_zone = '+08:00';
 SET @previous_group_concat_max_len = @@SESSION.group_concat_max_len;
-SET SESSION group_concat_max_len = GREATEST(@previous_group_concat_max_len, 1048576);
+SET SESSION group_concat_max_len = CAST(GREATEST(@previous_group_concat_max_len, 1048576) AS UNSIGNED);
 SET @user_id = NULL;                 -- 改为客户的数字用户 ID
 SET @start_time = '2026-12-01 00:00:00';
 SET @end_time   = '2026-12-13 00:00:00'; -- 不含结束时刻
-SET @model_pattern = '%image%';      -- 例如 'gpt-image-%' 或渠道对外使用的模型别名
+SET @model_pattern = NULL;           -- 默认图片接口、异步图片任务、名称含 image 和 Nano Banana 系列。非空时仅按模型匹配
 SET @historical_quota_per_usd = NULL; -- 无任务快照且换算率曾变更时，按配置生效时段查询并填入当时的值
 SET @site_quota_per_usd = (
     SELECT CAST(`value` AS DECIMAL(32,12)) FROM `modelsell`.options WHERE `key` = 'QuotaPerUnit'
@@ -23,6 +23,7 @@ WHERE `key` IN ('billing_setting.billing_mode', 'billing_setting.billing_expr') 
 SELECT
     MIN(d.`模型`) AS `模型ID`,
     SUM(d.log_type = 2) AS `消费笔数`,
+    SUM(d.log_type = 2 AND d.estimated = 1) AS `含本地估算的消费笔数`,
     SUM(d.log_type = 6) AS `退款笔数`,
     SUM(IF(d.log_type = 2, d.quota, 0)) AS `消费额度合计_quota`,
     SUM(IF(d.log_type = 6, d.quota, 0)) AS `退款额度合计_quota`,
@@ -53,8 +54,9 @@ SELECT
 FROM (
     SELECT
         q.model_name AS `模型`,
-        q.log_type, q.quota,
-        CASE WHEN q.quota_per_usd > 0
+        q.log_type, q.quota, q.estimated,
+        CASE WHEN q.quota = 0 THEN 0
+             WHEN q.quota_per_usd > 0
              THEN ROUND(CAST(q.quota AS DECIMAL(32,12)) / q.quota_per_usd, 8)
         END AS usd,
         IF(q.log_type = 2, q.prompt_tokens, NULL) AS `日志PromptToken`,
@@ -89,7 +91,14 @@ FROM (
              WHEN q.price_mode = 'violation_fee' THEN '消费日志'
              ELSE IF(q.log_type = 2, '历史证据不足', NULL) END AS `公式来源`
     FROM (
-        SELECT s.model_name, s.log_type, s.quota, s.prompt_tokens, s.completion_tokens, s.cache_read_tokens,
+        SELECT s.model_name, s.log_type, s.prompt_tokens, s.completion_tokens, s.cache_read_tokens,
+            CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(s.meta, '$.admin_info.local_count_tokens')) IN ('true', '1')
+                   OR JSON_UNQUOTE(JSON_EXTRACT(s.meta, '$.usage_source')) = 'estimated'
+                   OR JSON_UNQUOTE(JSON_EXTRACT(s.task_usage, '$.usage_source')) = 'estimated'
+                 THEN 1 ELSE 0 END AS estimated,
+            -- 自带渠道保留用量统计，平台实际消费和退款均为零。
+            IF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(s.meta, '$.billing_source'))) = 'user_owned_provider',
+               0, s.quota) AS quota,
             s.log_expr, s.task_expr, s.unit_price, s.model_factor, s.group_factor,
             CASE
                 WHEN s.log_type = 6 THEN NULL
@@ -143,14 +152,12 @@ FROM (
             FROM (
                 SELECT f.*, NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(f.meta, '$.task_id')), 'null'), '') AS task_id
                 FROM (
-                    SELECT user_id, model_name, channel_id, content, type AS log_type,
+                    SELECT user_id, model_name, channel_id, CONVERT(content USING utf8mb4) AS content, type AS log_type,
                            quota, prompt_tokens, completion_tokens, cache_read_tokens,
                            CAST(IF(JSON_VALID(other), other, '{}') AS JSON) AS meta
                     FROM `modelsell-log`.logs
                     WHERE user_id = @user_id AND type IN (2, 6)
                       AND created_at >= UNIX_TIMESTAMP(@start_time) AND created_at < UNIX_TIMESTAMP(@end_time)
-                      AND CONVERT(model_name USING utf8mb4) COLLATE utf8mb4_unicode_ci
-                          LIKE CONVERT(@model_pattern USING utf8mb4) COLLATE utf8mb4_unicode_ci
                     -- MySQL 5.7 用不限行数的 LIMIT 阻止派生表合并，复用已解析的日志 JSON。
                     LIMIT 18446744073709551615
                 ) AS f
@@ -158,15 +165,22 @@ FROM (
             -- task_id 不是唯一键。仅在同客户、同渠道内唯一匹配时取任务明细，避免重复或串单。
             LEFT JOIN `modelsell`.tasks AS t ON t.id = CASE WHEN l.task_id IS NOT NULL THEN (
                 SELECT MIN(m.id) FROM `modelsell`.tasks AS m
-                WHERE m.task_id = l.task_id AND m.user_id = l.user_id AND m.channel_id = l.channel_id
+                WHERE m.task_id = CAST(l.task_id AS BINARY) AND m.user_id = l.user_id AND m.channel_id = l.channel_id
                 HAVING COUNT(*) = 1
             ) END
             -- 异步生图失败释放预扣时没有对应消费。旧记录由同客户、同渠道的任务补判。
-            WHERE l.log_type = 2 OR COALESCE(
+            WHERE (l.log_type = 2 OR COALESCE(
                 JSON_UNQUOTE(JSON_EXTRACT(l.meta, '$.reservation_only')),
                 JSON_UNQUOTE(JSON_EXTRACT(t.private_data, '$.async_image')),
                 'false'
-            ) NOT IN ('true', '1')
+            ) NOT IN ('true', '1'))
+              AND (CONVERT(l.model_name USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                   LIKE CONVERT(COALESCE(@model_pattern, '%image%') USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                   OR (@model_pattern IS NULL AND (
+                       CONVERT(l.model_name USING utf8mb4) COLLATE utf8mb4_unicode_ci LIKE 'gemini-nano-banana-%'
+                       OR JSON_UNQUOTE(JSON_EXTRACT(l.meta, '$.request_path')) REGEXP '(^|/)images/(generations|edits)([/?]|$)'
+                       OR JSON_UNQUOTE(JSON_EXTRACT(t.private_data, '$.async_image')) IN ('true', '1')
+                   )))
         ) AS s
         -- 多个 SUM 和 COUNT 共享同一行的计算结果，仅保留汇总所需字段。
         LIMIT 18446744073709551615
@@ -175,4 +189,4 @@ FROM (
 GROUP BY BINARY d.`模型`
 ORDER BY `实际扣费合计_USD` DESC, BINARY d.`模型`;
 
-SET SESSION group_concat_max_len = @previous_group_concat_max_len;
+SET SESSION group_concat_max_len = CAST(@previous_group_concat_max_len AS UNSIGNED);

@@ -11,12 +11,532 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestChatToolBillingReconcilesCompatibleFrames(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		deltas []string
+		count  int
+	}{
+		{"modern and legacy mirrors", []string{
+			`{"function_call":{"name":"lookup","arguments":"{"},"tool_calls":[{"id":"a","function":{"name":"lookup","arguments":"{}"}}]}`,
+			`{"function_call":{"arguments":"}"}}`,
+		}, 1},
+		{"split arguments without index", []string{
+			`{"tool_calls":[{"index":3,"id":"a","function":{"name":"look"}}]}`,
+			`{"tool_calls":[{"function":{"name":"lookup","arguments":"{}"}}]}`,
+		}, 1},
+		{"separate calls", []string{
+			`{"tool_calls":[{"id":"a","function":{"name":"lookup","arguments":"{}"}},{"id":"b","function":{"name":"lookup","arguments":"{}"}}]}`,
+		}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out chatStreamOutput
+			for _, delta := range tc.deltas {
+				chatChoicePayload(gjson.Parse(`{"delta":`+delta+`}`), &out)
+			}
+			text, count := out.billingText()
+			require.Equal(t, tc.count, count)
+			require.Equal(t, strings.Repeat("lookup{}", tc.count), text)
+		})
+	}
+}
+
+func TestChatToolUsageAcrossFrameLayouts(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	choice := func(index int, tools string) string {
+		return fmt.Sprintf(`{"choices":[{"index":%d,"delta":{"tool_calls":[%s]}}]}`, index, tools)
+	}
+	const weather = `{"index":0,"id":"id0","function":{"name":"weather","arguments":"{}"}}`
+	const clock = `{"index":1,"id":"id1","function":{"name":"clock","arguments":"{}"}}`
+	for name, frames := range map[string][]string{
+		"together": {choice(0, weather+","+clock)},
+		"split":    {choice(0, weather), choice(0, clock)},
+		"multiple choices": {
+			choice(0, weather), choice(1, strings.Replace(clock, `"index":1`, `"index":0`, 1)),
+		},
+		"missing indexes": {
+			choice(0, `{"id":"id0","function":{"name":"weather"}}`),
+			choice(0, `{"id":"id1","function":{"name":"clock"}}`),
+			choice(0, `{"id":"id1","function":{"arguments":"{}"}}`),
+			choice(0, `{"id":"id0","function":{"arguments":"{}"}}`),
+		},
+		"interleaved": {
+			choice(0, `{"index":0,"id":"id0","function":{"name":"weather","arguments":"{"}}`),
+			choice(0, clock),
+			choice(0, `{"index":0,"function":{"arguments":"}"}}`),
+		},
+		"deferred IDs": {
+			choice(0, `{"index":0,"id":"id0"}`),
+			choice(0, `{"index":1,"id":"id1"}`),
+			choice(0, `{"index":0,"function":{"name":"weather","arguments":"{}"}},{"index":1,"function":{"name":"clock","arguments":"{}"}}`),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := "data: " + strings.Join(frames, "\n\ndata: ") + "\n\ndata: [DONE]\n\n"
+			c, w, resp, info := newResponsesChatTestContext(t, body, true)
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+			info.SetEstimatePromptTokens(11)
+			u, failure := OaiStreamHandler(c, info, resp)
+			require.Nil(t, failure)
+			want := service.CountTextToken("weather{}clock{}", info.UpstreamModelName) + 2*7
+			require.Equal(t, want, u.CompletionTokens)
+			require.Equal(t, 11+want, u.TotalTokens)
+			for _, id := range []string{"id0", "id1"} {
+				require.Contains(t, w.Body.String(), `"id":"`+id+`"`)
+			}
+
+			c, w, resp, info = newResponsesChatTestContext(t, body, true)
+			info.RelayFormat = types.RelayFormatOpenAIResponses
+			_, failure = OaiChatToResponsesStreamHandler(c, info, resp)
+			require.Nil(t, failure)
+			var output gjson.Result
+			for _, line := range strings.Split(w.Body.String(), "\n") {
+				if frame, ok := strings.CutPrefix(line, "data: "); ok && gjson.Get(frame, "type").Str == "response.completed" {
+					output = gjson.Get(frame, "response.output")
+				}
+			}
+			require.Len(t, output.Array(), 2, w.Body.String())
+			for i, tool := range output.Array() {
+				require.Equal(t, fmt.Sprintf("id%d", i), tool.Get("call_id").Str)
+				require.Equal(t, []string{"weather", "clock"}[i], tool.Get("name").Str)
+				require.Equal(t, "{}", tool.Get("arguments").Str)
+			}
+		})
+	}
+}
+
+func TestChatBlankMediaAndToolControls(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for name, handler := range map[string]func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError){
+		"chat": OaiStreamHandler, "responses": OaiChatToResponsesStreamHandler,
+	} {
+		for _, delta := range []string{
+			`{"audio":{"data":"  \n\t"}}`,
+			`{"tool_calls":[{"id":"call","function":{"name":"   "}}]}`,
+			`{"function_call":{"name":"  \t"}}`,
+			`{"tool_calls":[{"index":0,"function":{"arguments":"   "}}]}`,
+		} {
+			t.Run(name+"/"+delta, func(t *testing.T) {
+				body := "data: " + `{"choices":[{"delta":` + delta + `}]}` + "\n\n"
+				c, w, resp, info := newResponsesChatTestContext(t, body, true)
+				info.RelayMode = relayconstant.RelayModeChatCompletions
+				info.SetEstimatePromptTokens(11)
+				u, failure := handler(c, info, resp)
+				require.NotNil(t, failure)
+				require.Equal(t, http.StatusBadGateway, failure.StatusCode)
+				require.Nil(t, u)
+				require.Empty(t, w.Body.String())
+			})
+		}
+	}
+}
+
+func TestChatJSONAndSSEUsageParity(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const tool = `{"tool_calls":[{"id":"real","type":"function","function":{"name":"weather","arguments":"{}"}}]}`
+	for _, tc := range []struct {
+		name, message, report, text string
+		tools                       int
+	}{
+		{"text", `{"content":"hello"}`, "", "hello", 0},
+		{"refusal", `{"refusal":"can not answer"}`, "", "can not answer", 0},
+		{"reasoning", `{"reasoning_content":"clear visible thought"}`, "", "clear visible thought", 0},
+		{"audio", `{"audio":{"transcript":"a visible speech"}}`, "", "a visible speech", 0},
+		{"legacy", `{"function_call":{"name":"weather","arguments":"{}"}}`, "", "weather{}", 1},
+		{"partial", tool, `,"usage":{"prompt_tokens":11}`, "weather{}", 1},
+		{"reported zero", tool, `,"usage":{"prompt_tokens":11,"completion_tokens":0}`, "", 0},
+		{"inferred zero", tool, `,"usage":{"prompt_tokens":11,"total_tokens":11}`, "", 0},
+	} {
+		for _, route := range []struct {
+			name            string
+			stream, convert bool
+			handler         func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		}{
+			{"chat", false, false, OpenaiHandler}, {"chat stream", true, false, OaiStreamHandler},
+			{"responses", false, true, OaiChatToResponsesHandler}, {"responses stream", true, true, OaiChatToResponsesStreamHandler},
+		} {
+			t.Run(tc.name+"/"+route.name, func(t *testing.T) {
+				body := `{"choices":[{"index":0,"message":` + tc.message + `}]` + tc.report + `}`
+				if route.stream {
+					body = "data: " + strings.Replace(body, `"message":`, `"delta":`, 1) + "\n\ndata: [DONE]\n\n"
+				}
+				c, w, resp, info := newResponsesChatTestContext(t, body, route.stream)
+				info.RelayMode = relayconstant.RelayModeChatCompletions
+				if route.convert {
+					info.RelayMode = relayconstant.RelayModeResponses
+					info.RelayFormat = types.RelayFormatOpenAIResponses
+				}
+				info.SetEstimatePromptTokens(11)
+				u, failure := route.handler(c, info, resp)
+				require.Nil(t, failure)
+				want := service.CountTextToken(tc.text, info.UpstreamModelName) + tc.tools*7
+				require.Equal(t, [3]int{11, want, 11 + want}, [3]int{u.PromptTokens, u.CompletionTokens, u.TotalTokens})
+				require.Equal(t, tc.text != "", common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+				var wire gjson.Result
+				for _, line := range strings.Split(w.Body.String(), "\n") {
+					frame := gjson.Parse(strings.TrimPrefix(line, "data: "))
+					if route.convert && route.stream {
+						frame = frame.Get("response")
+					}
+					if raw := frame.Get("usage"); raw.IsObject() {
+						wire = raw
+					}
+				}
+				require.EqualValues(t, 11+want, wire.Get("total_tokens").Int(), w.Body.String())
+			})
+		}
+	}
+}
+
+func TestChatConversionWithoutDeliverableOutput(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, stream := range []bool{false, true} {
+		for _, total := range []bool{false, true} {
+			message := `{"audio":{"data":"Zm9v"}}`
+			suffix := ""
+			if total {
+				message = `{"content":"hello"}`
+				suffix = `,"usage":{"total_tokens":0}`
+			}
+			body := `{"choices":[{"message":` + message + `}]` + suffix + `}`
+			handler := OaiChatToResponsesHandler
+			if stream {
+				handler = OaiChatToResponsesStreamHandler
+				body = "data: " + strings.Replace(body, `"message":`, `"delta":`, 1) + "\n\ndata: [DONE]\n\n"
+			}
+			c, w, resp, info := newResponsesChatTestContext(t, body, stream)
+			info.RelayMode = relayconstant.RelayModeResponses
+			info.RelayFormat = types.RelayFormatOpenAIResponses
+			info.SetEstimatePromptTokens(11)
+			u, failure := handler(c, info, resp)
+			require.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+			if total {
+				require.Nil(t, failure)
+				require.Zero(t, u.TotalTokens)
+				require.Contains(t, w.Body.String(), "hello")
+			} else {
+				require.Nil(t, u)
+				require.NotNil(t, failure)
+				require.Equal(t, http.StatusBadGateway, failure.StatusCode)
+				require.Empty(t, w.Body.String())
+			}
+		}
+	}
+}
+
+func TestChatJSONEmptyResponsePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		mode       int
+		legacy     bool
+		want       int
+	}{
+		{"empty", `{"choices":[]}`, relayconstant.RelayModeChatCompletions, false, -1},
+		{"empty body", `{}`, relayconstant.RelayModeChatCompletions, false, -1},
+		{"blank tool", `{"choices":[{"message":{"tool_calls":[{"function":{"arguments":" "}}]}}]}`, relayconstant.RelayModeChatCompletions, false, -1},
+		{"legacy", `{"choices":[]}`, relayconstant.RelayModeChatCompletions, true, 11},
+		{"free", `{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}`, relayconstant.RelayModeChatCompletions, false, 0},
+		{"image", `{"choices":[{"message":{"images":[{"image_url":{"url":"https://example.test/image"}}]}}]}`, relayconstant.RelayModeChatCompletions, false, 11},
+		{"embedding", `{"data":[{"embedding":[0.2]}]}`, relayconstant.RelayModeEmbeddings, false, 11},
+		{"moderation", `{"results":[{"flagged":false}]}`, relayconstant.RelayModeModerations, false, 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w, resp, info := newResponsesChatTestContext(t, tc.body, false)
+			info.RelayMode = tc.mode
+			info.SetEstimatePromptTokens(11)
+			if tc.legacy {
+				info.ChannelSetting.NoChargeEmptyFailure = common.GetPointer(false)
+			}
+			u, failure := OpenaiHandler(c, info, resp)
+			if tc.want < 0 {
+				require.Nil(t, u)
+				require.NotNil(t, failure)
+				require.Equal(t, http.StatusBadGateway, failure.StatusCode)
+				require.Empty(t, w.Body.String())
+				require.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+				return
+			}
+			require.Nil(t, failure)
+			require.Equal(t, tc.want, u.TotalTokens)
+		})
+	}
+}
+
+func TestChatToolFragmentsRespectMetadataAndUsage(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const control = "data: " + `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"repeat"}]}}]}` + "\n\n"
+	const fragment = "data: " + `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"{\"city\":\"New"}}]}}]}` + "\n\n" +
+		"data: " + `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" "}}]}}]}` + "\n\n" +
+		"data: " + `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"York\"}"}}]}}]}` + "\n\n"
+	for _, reported := range []bool{false, true} {
+		body := control + control + fragment
+		if reported {
+			body += "data: " + `{"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":0}}` + "\n\n"
+		}
+		c, w, resp, info := newResponsesChatTestContext(t, body+"data: [DONE]\n\n", true)
+		info.RelayMode = relayconstant.RelayModeChatCompletions
+		info.SetEstimatePromptTokens(11)
+		u, failure := OaiStreamHandler(c, info, resp)
+		require.Nil(t, failure)
+		require.Equal(t, 1, strings.Count(w.Body.String(), `"id":"repeat"`))
+		require.Contains(t, w.Body.String(), `"arguments":" "`)
+		if reported {
+			require.Zero(t, u.CompletionTokens)
+		} else {
+			require.Equal(t, service.CountTextToken(`lookup{"city":"New York"}`, info.UpstreamModelName)+7, u.CompletionTokens)
+		}
+		require.Equal(t, 11+u.CompletionTokens, u.TotalTokens)
+	}
+}
+
+func TestImageCacheHintsRespectUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, report string
+		want         int
+	}{
+		{"zero input", `{"input_tokens":0,"output_tokens":20}`, 0},
+		{"zero cache", `{"input_tokens":10,"input_tokens_details":{"cached_tokens":0}}`, 0},
+		{"zero cache alias", `{"input_tokens":10,"prompt_tokens_details":{"cached_tokens":0}}`, 0},
+		{"valid hint", `{"input_tokens":10,"input_tokens_details":{"text_tokens":10}}`, 7},
+		{"excess hint", `{"input_tokens":3}`, 3},
+		{"native cache", `{"input_tokens":10,"input_tokens_details":{"cached_tokens":4}}`, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI}}
+			body := []byte(`{"timings":{"cache_n":7},"data":[{"b64_json":"cG5n"}],"usage":` + tc.report + `}`)
+			usage, failure := OpenaiImageResponseUsage(info, body, http.StatusOK)
+			require.Nil(t, failure)
+			require.Equal(t, tc.want, usage.PromptTokensDetails.CachedTokens)
+			if usage.InputTokensDetails != nil {
+				require.Equal(t, tc.want, usage.InputTokensDetails.CachedTokens)
+			}
+		})
+	}
+}
+
+func TestChatComplementaryUsageAcrossConversions(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const input = `"prompt_tokens":12,"input_tokens":99,"prompt_tokens_details":{"cached_tokens":4},"input_tokens_details":{"image_tokens":7}`
+	const output = `"output_tokens":15,"completion_tokens_details":{"reasoning_tokens":1,"audio_tokens":0},"output_tokens_details":{"image_tokens":10,"audio_tokens":3}`
+	for _, tc := range []struct {
+		name    string
+		stream  bool
+		handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"chat", false, OpenaiHandler}, {"responses", false, OaiChatToResponsesHandler},
+		{"chat stream", true, OaiStreamHandler}, {"responses stream", true, OaiChatToResponsesStreamHandler},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"choices":[],"usage":{` + input + "," + output + `}}`
+			if tc.stream {
+				body = `data: {"choices":[],"usage":{` + input + `}}` + "\n\n" +
+					`data: {"choices":[],"usage":{` + output + `}}` + "\n\n" +
+					`data: {"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}` + "\n\ndata: [DONE]\n\n"
+			}
+			c, w, resp, info := newResponsesChatTestContext(t, body, tc.stream)
+			usage, failure := tc.handler(c, info, resp)
+			require.Nil(t, failure)
+			require.NotNil(t, usage)
+			require.Equal(t, 27, usage.TotalTokens)
+			require.Equal(t, 12, usage.PromptTokens)
+			require.Equal(t, 15, usage.CompletionTokens)
+			require.Equal(t, 4, usage.PromptTokensDetails.CachedTokens)
+			require.Equal(t, 7, usage.PromptTokensDetails.ImageTokens)
+			require.Equal(t, 1, usage.CompletionTokenDetails.ReasoningTokens)
+			require.Equal(t, 10, usage.CompletionTokenDetails.ImageTokens)
+			require.Zero(t, usage.CompletionTokenDetails.AudioTokens)
+			require.Contains(t, w.Body.String(), `"image_tokens":7`)
+			require.Contains(t, w.Body.String(), `"image_tokens":10`)
+		})
+	}
+}
+
+func TestChatReportedDetailsBoundStreamUsage(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, route := range []struct {
+		name    string
+		handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"chat", OaiStreamHandler}, {"responses", OaiChatToResponsesStreamHandler},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			body := `data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}` + "\n\n" +
+				`data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens_details":{"reasoning_tokens":700}}}` + "\n\ndata: [DONE]\n\n"
+			c, _, resp, info := newResponsesChatTestContext(t, body, true)
+			usage, failure := route.handler(c, info, resp)
+			require.Nil(t, failure)
+			require.NotNil(t, usage)
+			require.Equal(t, 700, usage.CompletionTokens)
+			require.Equal(t, 712, usage.TotalTokens)
+		})
+	}
+}
+
+func TestConversionFailureUsesOnlyConfirmedReport(t *testing.T) {
+	for _, route := range []struct {
+		name, invalidField string
+		handler            func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"chat", `"choices":"invalid"`, OpenaiHandler},
+		{"chat to responses", `"choices":"invalid"`, OaiChatToResponsesHandler},
+		{"responses", `"output":"invalid"`, OaiResponsesHandler},
+		{"responses to chat", `"output":"invalid"`, OaiResponsesToChatHandler},
+	} {
+		for _, tc := range []struct {
+			name, suffix string
+			billable     bool
+		}{
+			{"reported", `,"usage":{"input_tokens":17}}`, true},
+			{"absent", `}`, false},
+			{"truncated", `,"usage":{"input_tokens":17}`, false},
+		} {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				c, w, resp, info := newResponsesChatTestContext(t, "{"+route.invalidField+tc.suffix, false)
+				info.SetEstimatePromptTokens(500)
+				usage, failure := route.handler(c, info, resp)
+				require.NotNil(t, failure)
+				require.Empty(t, w.Body.String())
+				require.Equal(t, tc.billable, types.IsSkipRetryError(failure))
+				if tc.billable {
+					require.NotNil(t, usage)
+					require.Equal(t, 17, usage.PromptTokens)
+					require.Equal(t, 17, usage.TotalTokens)
+				} else {
+					require.Nil(t, usage)
+				}
+			})
+		}
+	}
+}
+
+func TestChatFailuresAcrossProtocols(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, route := range []struct {
+		name   string
+		stream bool
+		handle func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"chat", false, OpenaiHandler}, {"responses", false, OaiChatToResponsesHandler},
+		{"chat stream", true, OaiStreamHandler}, {"responses stream", true, OaiChatToResponsesStreamHandler},
+	} {
+		for _, tc := range []struct {
+			name, body string
+			billable   bool
+		}{
+			{"rejected", `{"error":{"message":"busy","code":429}}`, false},
+			{"zero overrides timing", `{"error":{"message":"busy","code":429},"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0}},"timings":{"cache_n":99}}`, false},
+			{"zero overrides cache alias", `{"error":{"message":"busy","code":429},"usage":{"prompt_tokens":0,"completion_tokens":0,"prompt_cache_hit_tokens":99}}`, false},
+			{"reported", `{"error":{"type":"rate_limit_exceeded","message":"busy","code":429},"usage":{"prompt_tokens":12,"total_tokens":15}}`, true},
+			{"nested", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":12,"output_tokens":3,"prompt_tokens":0,"completion_tokens":0}}}`, true},
+			{"nested explicit zero", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":0,"output_tokens":0,"prompt_tokens":12,"completion_tokens":3}}}`, false},
+			{"nested zero overrides envelope", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":0,"output_tokens":0}},"usage":{"input_tokens":999,"output_tokens":1}}`, false},
+			{"nested zero overrides cache hint", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":0,"output_tokens":0}},"timings":{"cache_n":99}}`, false},
+			{"nested omits envelope details", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":12,"output_tokens":3}},"usage":{"input_tokens":999,"input_tokens_details":{"cached_tokens":990}}}`, true},
+			{"nested null uses envelope", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":null},"usage":{"input_tokens":12,"output_tokens":3}}`, true},
+		} {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				body := tc.body
+				if route.stream {
+					body = "data: " + body + "\n\ndata: [DONE]\n\n"
+				}
+				c, w, resp, info := newResponsesChatTestContext(t, body, route.stream)
+				info.ChannelType = constant.ChannelTypeOpenAI
+				info.SetEstimatePromptTokens(50)
+				usage, failure := route.handle(c, info, resp)
+				require.ErrorContains(t, failure, "busy")
+				require.Equal(t, http.StatusTooManyRequests, failure.StatusCode)
+				require.Equal(t, tc.billable, types.IsSkipRetryError(failure))
+				require.Empty(t, w.Body.String())
+				if !tc.billable {
+					require.Nil(t, usage)
+					return
+				}
+				var marked *relaycommon.StreamUsageError
+				require.ErrorAs(t, failure, &marked)
+				require.Equal(t, 12, usage.PromptTokens)
+				require.Equal(t, 3, usage.CompletionTokens)
+				require.Equal(t, 15, usage.TotalTokens)
+				require.Zero(t, usage.PromptTokensDetails.CachedTokens)
+			})
+		}
+		for _, tc := range []struct {
+			name, body string
+			billable   bool
+		}{
+			{"failed", `{"object":"response","status":"failed","error":null,"usage":{"input_tokens":12,"output_tokens":3}}`, true},
+			{"cancelled", `{"type":"response.cancelled","response":{"status":"cancelled","usage":{"input_tokens":12,"output_tokens":3}}}`, true},
+			{"canceled", `{"type":"response.canceled"}`, false},
+			{"nested status", `{"type":"response.done","response":{"status":"canceled"}}`, false},
+			{"top level status", `{"status":"failed"}`, false},
+		} {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				body := tc.body
+				if route.stream {
+					body = "data: " + body + "\n\ndata: [DONE]\n\n"
+				}
+				c, w, resp, info := newResponsesChatTestContext(t, body, route.stream)
+				info.SetEstimatePromptTokens(50)
+				usage, failure := route.handle(c, info, resp)
+				require.NotNil(t, failure)
+				require.Equal(t, http.StatusBadGateway, failure.StatusCode)
+				require.Empty(t, w.Body.String())
+				require.Equal(t, tc.billable, types.IsSkipRetryError(failure))
+				require.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+				if tc.billable {
+					require.NotNil(t, usage)
+					require.Equal(t, 12, usage.PromptTokens)
+					require.Equal(t, 3, usage.CompletionTokens)
+				} else {
+					require.Nil(t, usage)
+				}
+			})
+		}
+	}
+}
+
+func TestChatJSONUsageBeforeConversion(t *testing.T) {
+	for _, counters := range []string{`"prompt_tokens":12,"total_tokens":15`, `"output_tokens":3,"total_tokens":15`, `"prompt_tokens":12,"completion_tokens":3`} {
+		body := `{"choices":[{"index":0,"message":{"role":"assistant","content":"test"}}],"usage":{` + counters + `,"prompt_tokens_details":{"cached_tokens":2}}}`
+		c, w, resp, info := newResponsesChatTestContext(t, body, false)
+		info.SetEstimatePromptTokens(50)
+		usage, failure := OaiChatToResponsesHandler(c, info, resp)
+		require.Nil(t, failure)
+		require.Equal(t, 12, usage.PromptTokens)
+		require.Equal(t, 3, usage.CompletionTokens)
+		require.Equal(t, 15, usage.TotalTokens)
+		require.Equal(t, 12, usage.InputTokens)
+		require.Equal(t, 3, usage.OutputTokens)
+		require.Equal(t, 2, usage.PromptTokensDetails.CachedTokens)
+		require.NotNil(t, usage.BillingUsage)
+		require.EqualValues(t, 2, gjson.GetBytes(w.Body.Bytes(), "usage.input_tokens_details.cached_tokens").Int())
+		require.EqualValues(t, 3, gjson.GetBytes(w.Body.Bytes(), "usage.output_tokens").Int())
+	}
+}
 
 func TestStreamErrorEnvelopeStopsBeforeEstimatedUsage(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
@@ -43,6 +563,67 @@ func TestStreamErrorEnvelopeStopsBeforeEstimatedUsage(t *testing.T) {
 	}
 }
 
+func TestStreamFailureRetryBeforeOutput(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const emptyChat = `{"error":{"code":429,"message":"retry later"},"usage":{}}`
+	const emptyResponses = `{"type":"response.failed","response":{"error":{"code":"429","message":"retry later"},"usage":{}}}`
+	const numeric = `{"type":"error","code":429,"message":"retry later"}`
+	const zeroDetails = `{"error":{"code":429,"message":"retry later"},"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens_details":{"ttl_12h_tokens":0}},"output_tokens_details":{"image_tokens":0}}}`
+	for _, tc := range []struct {
+		name, frame string
+		handler     func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"chat", emptyChat, OaiStreamHandler},
+		{"chat to responses", emptyChat, OaiChatToResponsesStreamHandler},
+		{"responses", emptyResponses, OaiResponsesStreamHandler},
+		{"responses to chat", emptyResponses, OaiResponsesToChatStreamHandler},
+		{"buffered", emptyResponses, OaiResponsesToChatBufferedStreamHandler},
+		{"numeric code", numeric, OaiResponsesStreamHandler},
+		{"typed chat", numeric, OaiStreamHandler},
+		{"typed chat to responses", numeric, OaiChatToResponsesStreamHandler},
+		{"zero detail chat", zeroDetails, OaiStreamHandler},
+		{"zero detail chat to responses", zeroDetails, OaiChatToResponsesStreamHandler},
+		{"numeric converted", numeric, OaiResponsesToChatStreamHandler},
+		{"numeric buffered", numeric, OaiResponsesToChatBufferedStreamHandler},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w, resp, info := newResponsesChatTestContext(t, ": PING\n\ndata: "+tc.frame+"\n\n", true)
+			info.SetEstimatePromptTokens(900)
+			usage, failure := tc.handler(c, info, resp)
+			require.Nil(t, usage)
+			require.ErrorContains(t, failure, "retry later")
+			require.Equal(t, http.StatusTooManyRequests, failure.StatusCode)
+			require.False(t, types.IsSkipRetryError(failure))
+			require.Empty(t, w.Body.String())
+		})
+	}
+}
+
+func TestResponsesStreamFailureRetainsCacheAndToolUsage(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, tc := range []struct {
+		name, frame, usage string
+	}{
+		{"cache only", "", `{"input_tokens_details":{"cached_tokens":50}}`},
+		{"tool only", `data: {"type":"response.output_item.done","item":{"type":"web_search_call"}}` + "\n\n", `{}`},
+		{"tool without snapshot", `data: {"type":"response.output_item.done","item":{"type":"web_search_call"}}` + "\n\n", `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := tc.frame + `data: {"type":"response.failed","response":{"usage":` + tc.usage + `}}` + "\n\n"
+			c, _, resp, info := newResponsesChatTestContext(t, body, true)
+			usage, failure := OaiResponsesStreamHandler(c, info, resp)
+			require.NotNil(t, usage)
+			var billable *relaycommon.StreamUsageError
+			require.ErrorAs(t, failure, &billable)
+			require.True(t, types.IsSkipRetryError(failure))
+		})
+	}
+}
+
 func TestChatStreamFailureSettlesOnlyReportedUsage(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -64,6 +645,68 @@ func TestChatStreamFailureSettlesOnlyReportedUsage(t *testing.T) {
 		require.Contains(t, w.Body.String(), "partial answer")
 		require.NotContains(t, w.Body.String(), "[DONE]")
 		require.NotContains(t, w.Body.String(), "response.completed")
+	}
+}
+
+func TestZeroTrailerKeepsDetailOnlyUsage(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for name, handler := range map[string]func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError){
+		"chat": OaiStreamHandler, "responses": OaiResponsesStreamHandler, "buffered": OaiResponsesToChatBufferedStreamHandler,
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := `{"type":"response.in_progress","response":{"usage":{"input_tokens_details":{"cached_tokens":50}}}}`
+			if name == "chat" {
+				first = `{"choices":[],"usage":{"prompt_tokens_details":{"cached_tokens":50}}}`
+			}
+			body := "data: " + first + "\n\n" + `data: {"type":"response.failed","response":{"usage":{"input_tokens":0,"output_tokens":0,"input_tokens_details":{"cached_tokens":0}}}}` + "\n\n"
+			c, _, resp, info := newResponsesChatTestContext(t, body, true)
+			usage, failure := handler(c, info, resp)
+			require.NotNil(t, failure)
+			require.True(t, types.IsSkipRetryError(failure))
+			require.NotNil(t, usage)
+			require.Equal(t, 50, usage.PromptTokens)
+			require.Equal(t, 50, usage.PromptTokensDetails.CachedTokens)
+			require.Equal(t, 50, usage.TotalTokens)
+		})
+	}
+}
+
+func TestChatStreamFailureKeepsUsageOnEmptyTotal(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const body = "data: " + `{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}}` + "\n\n" +
+		"data: " + `{"error":{"message":"stopped"},"usage":{"total_tokens":0}}` + "\n\n"
+	for _, handler := range []func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError){OaiStreamHandler, OaiChatToResponsesStreamHandler} {
+		c, _, resp, info := newResponsesChatTestContext(t, body, true)
+		usage, failure := handler(c, info, resp)
+		var billable *relaycommon.StreamUsageError
+		require.ErrorAs(t, failure, &billable)
+		require.True(t, types.IsSkipRetryError(failure))
+		require.Equal(t, 110, usage.TotalTokens)
+	}
+}
+
+func TestChatStreamResponsesFailureUsage(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const body = "data: " + `{"type":"chunk","response":"ok","choices":[{"delta":{"content":"partial"}}],"usage":{"prompt_tokens":13}}` + "\n\n" +
+		"data: " + `{"type":"response.failed","response":{"error":{"code":429,"message":"stopped"},"usage":{"input_tokens_details":{"cached_tokens":5},"output_tokens":2}}}` + "\n\n"
+	for _, handler := range []func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError){OaiStreamHandler, OaiChatToResponsesStreamHandler} {
+		c, w, resp, info := newResponsesChatTestContext(t, body, true)
+		usage, failure := handler(c, info, resp)
+		require.ErrorContains(t, failure, "stopped")
+		require.Equal(t, http.StatusTooManyRequests, failure.StatusCode)
+		require.True(t, types.IsSkipRetryError(failure))
+		require.Contains(t, w.Body.String(), "partial")
+		require.NotNil(t, usage)
+		require.Equal(t, 13, usage.PromptTokens)
+		require.Equal(t, 5, usage.PromptTokensDetails.CachedTokens)
+		require.Equal(t, 2, usage.CompletionTokens)
+		require.Equal(t, 15, usage.TotalTokens)
 	}
 }
 
@@ -158,7 +801,7 @@ func TestOaiStreamUsageIndependentOfFrameLayout(t *testing.T) {
 		{"updated total alone keeps known prompt", []string{complete, `{"total_tokens":130}`}, [3]int{10, 120, 130}, false},
 		{"new output after prompt was corrected by total", []string{`{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}`, `{"completion_tokens":4,"total_tokens":14}`, output}, [3]int{10, 100, 110}, false},
 		{"superseding pair can imply zero", []string{complete, `{"prompt_tokens":10,"total_tokens":10}`}, [3]int{10, 0, 10}, false},
-		{"no usage estimates prompt", []string{"null"}, [3]int{17, 0, 17}, false},
+		{"no usage estimates prompt and tool", []string{"null"}, [3]int{17, 9, 26}, false},
 	} {
 		for _, include := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/include=%t", tc.name, include), func(t *testing.T) {

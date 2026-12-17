@@ -192,11 +192,12 @@ func (t *Task) subscriptionReservation(previous int) *SubscriptionHold {
 // ImageSettlement holds a completed upstream result privately until its
 // account adjustments can commit. No upstream request is repeated on retry.
 type ImageSettlement struct {
-	Quota     int                       `json:"quota"`
-	Usage     *dto.Usage                `json:"usage,omitempty"`
-	Tiered    *billingexpr.TieredResult `json:"tiered,omitempty"`
-	Data      json.RawMessage           `json:"data,omitempty"`
-	ResultURL string                    `json:"result_url,omitempty"`
+	DeliveryFailure string                    `json:"delivery_failure,omitempty"`
+	Quota           int                       `json:"quota"`
+	Usage           *dto.Usage                `json:"usage,omitempty"`
+	Tiered          *billingexpr.TieredResult `json:"tiered,omitempty"`
+	Data            json.RawMessage           `json:"data,omitempty"`
+	ResultURL       string                    `json:"result_url,omitempty"`
 }
 
 // VideoSettlement freezes a delivered result and its price while the original

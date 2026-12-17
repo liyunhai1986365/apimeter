@@ -9,7 +9,23 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func NanoBananaImageInputTokens(detail string) int {
+	switch strings.TrimPrefix(strings.ToUpper(detail), "MEDIA_RESOLUTION_") {
+	case "LOW":
+		return 70
+	case "MEDIUM":
+		return 280
+	case "ULTRA_HIGH":
+		return 2240
+	default:
+		return 1120
+	}
+}
+
 func getGeminiImageToken(c *gin.Context, file *types.FileMeta, model string, stream bool) (int, error) {
+	if strings.EqualFold(model, "gemini-nano-banana-3") {
+		return NanoBananaImageInputTokens(file.Detail), nil
+	}
 	version := strings.TrimPrefix(strings.ToLower(model), "gemini-")
 	end := 0
 	for end < len(version) && version[end] >= '0' && version[end] <= '9' {

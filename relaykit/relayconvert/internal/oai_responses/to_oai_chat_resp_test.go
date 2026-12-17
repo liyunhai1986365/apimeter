@@ -173,8 +173,7 @@ func TestResponsesStreamEventToChatChunksDoesNotDuplicatePendingArgsWithOutputIn
 	assert.Equal(t, "call_1", tool.ID)
 	assert.Equal(t, "lookup", tool.Function.Name)
 	assert.Equal(t, `{"q":"x"}`, tool.Function.Arguments)
-	assert.Empty(t, state.pendingArgsByOutputIndex)
-	assert.Empty(t, state.pendingArgsByItemID)
+	assert.Equal(t, `{"q":"x"}`, state.ChatBillingText())
 }
 
 func TestResponsesStreamEventToChatChunksDrainsItemOnlyPendingArgsWhenOutputIndexArrives(t *testing.T) {
@@ -204,8 +203,7 @@ func TestResponsesStreamEventToChatChunksDrainsItemOnlyPendingArgsWhenOutputInde
 	assert.Equal(t, "call_1", tool.ID)
 	assert.Equal(t, "lookup", tool.Function.Name)
 	assert.Equal(t, `{"q":"x"}`, tool.Function.Arguments)
-	assert.Empty(t, state.pendingArgsByOutputIndex)
-	assert.Empty(t, state.pendingArgsByItemID)
+	assert.Equal(t, `{"q":"x"}`, state.ChatBillingText())
 }
 
 func TestResponsesStreamEventToChatChunksCustomToolAndReasoning(t *testing.T) {
@@ -365,6 +363,205 @@ func TestResponsesStreamEventToChatChunksFailedEventReturnsError(t *testing.T) {
 	}
 }
 
+func TestResponsesDistinctItemsWithoutOutputIndex(t *testing.T) {
+	state := newTestResponsesStreamState()
+	buffer := NewResponsesBufferedAccumulator()
+	for _, id := range []string{"a", "b"} {
+		e := &dto.ResponsesStreamResponse{Type: "response.output_text.done", ItemID: id, Text: "same"}
+		buffer.ProcessEvent(e)
+		mustStreamChunks(t, state, e)
+	}
+	response := &dto.OpenAIResponsesResponse{Output: []dto.ResponsesOutput{
+		{ID: "b", Type: "message", Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: "same!"}}},
+	}}
+	mustStreamChunks(t, state, &dto.ResponsesStreamResponse{Type: responsesEventCompleted, Response: response})
+	require.NoError(t, buffer.SupplementResponseOutput(response))
+	require.Equal(t, "samesame!", ExtractOutputTextFromResponses(response))
+	require.Equal(t, "samesame!", state.UsageText())
+	require.Equal(t, "samesame!", state.ChatBillingText())
+}
+
+func TestResponsesLateIdentityAndOrder(t *testing.T) {
+	zero, one := 0, 1
+	for _, position := range []*int{nil, &one} {
+		state := newTestResponsesStreamState()
+		buffer := NewResponsesBufferedAccumulator()
+		event := &dto.ResponsesStreamResponse{Type: "response.output_text.done", OutputIndex: position, ItemID: "b", Text: "second"}
+		buffer.ProcessEvent(event)
+		mustStreamChunks(t, state, event)
+		response := &dto.OpenAIResponsesResponse{Output: []dto.ResponsesOutput{
+			{Type: "message", ID: "a", Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: "first "}}},
+			{Type: "message", ID: "b", Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: "second!"}}},
+		}}
+		mustStreamChunks(t, state, &dto.ResponsesStreamResponse{Type: responsesEventCompleted, Response: response})
+		require.NoError(t, buffer.SupplementResponseOutput(response))
+		require.Equal(t, "first second!", state.UsageText())
+		require.Equal(t, state.UsageText(), state.ChatBillingText())
+		require.Equal(t, state.UsageText(), ExtractOutputTextFromResponses(response))
+	}
+
+	state := newTestResponsesStreamState()
+	buffer := NewResponsesBufferedAccumulator()
+	var calls []dto.ToolCallResponse
+	process := func(e *dto.ResponsesStreamResponse) {
+		buffer.ProcessEvent(e)
+		for _, chunk := range mustStreamChunks(t, state, e) {
+			calls = append(calls, chunk.Choices[0].Delta.ToolCalls...)
+		}
+	}
+	process(&dto.ResponsesStreamResponse{Type: responsesEventFunctionArgsDelta, OutputIndex: &zero, Delta: "{"})
+	process(&dto.ResponsesStreamResponse{Type: responsesEventFunctionArgsDelta, OutputIndex: &one, ItemID: "b", Delta: "{"})
+	process(&dto.ResponsesStreamResponse{Type: responsesEventFunctionArgsDone, ItemID: "a", Arguments: []byte(`"{}"`)})
+	process(&dto.ResponsesStreamResponse{Type: responsesEventFunctionArgsDone, ItemID: "b", Arguments: []byte(`"{}"`)})
+	response := &dto.OpenAIResponsesResponse{Output: []dto.ResponsesOutput{
+		{Type: "function_call", ID: "a", CallId: "call_a", Name: "lookup"},
+		{Type: "function_call", ID: "b", CallId: "call_b", Name: "lookup"},
+	}}
+	process(&dto.ResponsesStreamResponse{Type: responsesEventCompleted, Response: response})
+	require.NoError(t, buffer.SupplementResponseOutput(response))
+	require.Len(t, calls, 2)
+	require.Len(t, response.Output, 2)
+	for i, id := range []string{"call_a", "call_b"} {
+		require.Equal(t, id, calls[i].ID)
+		require.Equal(t, "{}", calls[i].Function.Arguments)
+		require.Equal(t, id, response.Output[i].CallId)
+		require.Equal(t, "{}", response.Output[i].ArgumentsString())
+	}
+}
+
+func TestResponsesSequenceReplay(t *testing.T) {
+	zero, one := int64(0), int64(1)
+	state := newTestResponsesStreamState()
+	buffer := NewResponsesBufferedAccumulator()
+	for _, seq := range []*int64{&zero, &zero, &one, nil, nil} {
+		event := &dto.ResponsesStreamResponse{Type: responsesEventOutputTextDelta, SequenceNumber: seq, Delta: "ha"}
+		mustStreamChunks(t, state, event)
+		buffer.ProcessEvent(event)
+	}
+	require.Equal(t, "hahahaha", state.UsageText())
+	require.Equal(t, state.UsageText(), ExtractOutputTextFromResponses(&dto.OpenAIResponsesResponse{Output: buffer.BuildOutput()}))
+}
+
+func TestResponsesDeferredSnapshots(t *testing.T) {
+	zero, one := 0, 1
+	item := func(id, text string) dto.ResponsesOutput {
+		return dto.ResponsesOutput{Type: "message", ID: id, Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: text}}}
+	}
+	for _, tc := range []struct {
+		name     string
+		terminal []dto.ResponsesOutput
+		manual   bool
+	}{
+		{"full", []dto.ResponsesOutput{item("a", "first "), item("b", "second!")}, false},
+		{"sparse", []dto.ResponsesOutput{item("b", "second!")}, false},
+		{"empty", nil, false},
+		{"manual", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newTestResponsesStreamState()
+			buffer := NewResponsesBufferedAccumulator()
+			for _, e := range []*dto.ResponsesStreamResponse{
+				{Type: responsesEventOutputTextDelta, OutputIndex: &zero, Delta: "fir"},
+				{Type: responsesEventOutputTextDelta, OutputIndex: &one, Delta: "sec"},
+				{Type: "response.output_text.done", ItemID: "b", Text: "second!"},
+				{Type: "response.output_text.done", ItemID: "a", Text: "first "},
+			} {
+				mustStreamChunks(t, state, e)
+				buffer.ProcessEvent(e)
+			}
+			resp := &dto.OpenAIResponsesResponse{Output: tc.terminal}
+			if tc.manual {
+				FinalizeResponsesToChatStream(state)
+			} else {
+				mustStreamChunks(t, state, &dto.ResponsesStreamResponse{Type: responsesEventCompleted, Response: resp})
+			}
+			require.NoError(t, buffer.SupplementResponseOutput(resp))
+			require.Equal(t, "first second!", state.UsageText())
+			require.Equal(t, state.UsageText(), state.ChatBillingText())
+			require.Equal(t, state.UsageText(), ExtractOutputTextFromResponses(resp))
+			require.Empty(t, FinalizeResponsesToChatStream(state))
+		})
+	}
+}
+
+func TestResponsesIDOnlyTerminalOrdering(t *testing.T) {
+	state := newTestResponsesStreamState()
+	buffer := NewResponsesBufferedAccumulator()
+	response := &dto.OpenAIResponsesResponse{Output: []dto.ResponsesOutput{
+		{ID: "a", Type: "message", Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: "first "}}},
+		{ID: "b", Type: "message", Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: "last"}}},
+	}}
+	for _, i := range []int{1, 0} {
+		item := response.Output[i]
+		event := &dto.ResponsesStreamResponse{Type: responsesEventOutputTextDelta, ItemID: item.ID, Delta: item.Content[0].Text}
+		buffer.ProcessEvent(event)
+		mustStreamChunks(t, state, event)
+	}
+	mustStreamChunks(t, state, &dto.ResponsesStreamResponse{Type: responsesEventCompleted, Response: response})
+	require.NoError(t, buffer.SupplementResponseOutput(response))
+	require.Equal(t, "first last", state.UsageText())
+	require.Equal(t, state.UsageText(), state.ChatBillingText())
+	require.Equal(t, state.UsageText(), ExtractOutputTextFromResponses(response))
+}
+
+func TestResponsesDeferredParallelTools(t *testing.T) {
+	zero, one := 0, 1
+	for _, sparse := range []bool{true, false} {
+		state := newTestResponsesStreamState()
+		buffer := NewResponsesBufferedAccumulator()
+		a := dto.ResponsesOutput{Type: "function_call", ID: "a", CallId: "ca", Name: "find", Arguments: []byte(`{"a":1}`)}
+		b := dto.ResponsesOutput{Type: "function_call", ID: "b", CallId: "cb", Name: "save", Arguments: []byte(`{"b":2}`)}
+		var calls []dto.ToolCallResponse
+		process := func(e *dto.ResponsesStreamResponse) {
+			buffer.ProcessEvent(e)
+			for _, chunk := range mustStreamChunks(t, state, e) {
+				calls = append(calls, chunk.Choices[0].Delta.ToolCalls...)
+			}
+		}
+		process(&dto.ResponsesStreamResponse{Type: responsesEventFunctionArgsDelta, OutputIndex: &zero, Delta: `{"a":`})
+		process(&dto.ResponsesStreamResponse{Type: responsesEventFunctionArgsDelta, OutputIndex: &one, Delta: `{"b":`})
+		process(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, Item: &b})
+		process(&dto.ResponsesStreamResponse{Type: responsesEventOutputItemDone, Item: &a})
+		response := &dto.OpenAIResponsesResponse{Output: []dto.ResponsesOutput{a, b}}
+		if sparse {
+			response.Output = response.Output[1:]
+		}
+		process(&dto.ResponsesStreamResponse{Type: responsesEventCompleted, Response: response})
+		require.NoError(t, buffer.SupplementResponseOutput(response))
+		require.Len(t, calls, 2)
+		require.Len(t, response.Output, 2)
+		for i, want := range []dto.ResponsesOutput{a, b} {
+			require.Equal(t, want.CallId, calls[i].ID)
+			require.Equal(t, want.ArgumentsString(), calls[i].Function.Arguments)
+			require.Equal(t, want.CallId, response.Output[i].CallId)
+			require.Equal(t, want.ArgumentsString(), response.Output[i].ArgumentsString())
+		}
+	}
+}
+
+func TestResponsesStreamTextParts(t *testing.T) {
+	state := newTestResponsesStreamState()
+	buffer := NewResponsesBufferedAccumulator()
+	first, second := 0, 1
+	for _, event := range []*dto.ResponsesStreamResponse{
+		{Type: responsesEventOutputTextDelta, OutputIndex: &first, Delta: "hel"},
+		{Type: "response.output_text.done", OutputIndex: &first, Text: "hello"},
+		{Type: "response.output_text.done", OutputIndex: &first, Text: "hello"},
+		{Type: "response.output_text.done", OutputIndex: &first, ContentIndex: &second, Text: " world"},
+		{Type: "response.output_text.done", OutputIndex: &second, Text: "!"},
+	} {
+		mustStreamChunks(t, state, event)
+		buffer.ProcessEvent(event)
+	}
+	require.Equal(t, "hello world!", state.UsageText())
+	resp := &dto.OpenAIResponsesResponse{Output: []dto.ResponsesOutput{{Type: "function_call", Name: "lookup"}}}
+	buffer.SupplementResponseOutput(resp)
+	buffer.SupplementResponseOutput(resp)
+	require.Len(t, resp.Output, 2)
+	require.Equal(t, "lookup", resp.Output[0].Name)
+	require.Equal(t, "hello world!", ExtractOutputTextFromResponses(resp))
+}
+
 func TestResponsesBufferedAccumulatorSupplementsEmptyTerminalOutput(t *testing.T) {
 	acc := NewResponsesBufferedAccumulator()
 	outputIndex := 1
@@ -431,8 +628,7 @@ func TestResponsesBufferedAccumulatorDoesNotDuplicatePendingArgsWithOutputIndexA
 	toolCalls := chat.Choices[0].Message.ParseToolCalls()
 	require.Len(t, toolCalls, 1)
 	assert.Equal(t, `{"q":"x"}`, toolCalls[0].Function.Arguments)
-	assert.Empty(t, acc.pendingByOutputIndex)
-	assert.Empty(t, acc.pendingByItemID)
+	assert.Equal(t, "call_1", toolCalls[0].ID)
 }
 
 func newTestResponsesStreamState() *ResponsesToChatStreamState {

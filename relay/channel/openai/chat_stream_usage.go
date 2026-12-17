@@ -16,14 +16,289 @@ import (
 )
 
 type chatStreamUsage struct {
-	fields map[string]json.RawMessage
-	counts chatTokenCounts
-	cached int // Some providers report cache hits outside usage.
+	hasOutput    bool
+	controls     []string
+	seenControls map[chatControl]bool
+	fields       map[string]json.RawMessage
+	counts       chatTokenCounts
+	cached       int // Some providers report cache hits outside usage.
+}
+
+type chatToolCall struct {
+	index     int
+	choice    int
+	id        string
+	name      string
+	arguments strings.Builder
+}
+
+type chatChoiceTools struct {
+	byIndex map[int]*chatToolCall
+	byID    map[string]*chatToolCall
+	next    int
+}
+
+type chatToolCalls struct {
+	byChoice map[int]*chatChoiceTools
+	order    []*chatToolCall
+}
+
+// Some compatible servers omit index on ID-bearing deltas. Bind the ID to
+// its slot once, even when later frames contain just one of several calls.
+func (calls *chatToolCalls) resolve(choice, position int, index *int, id string) *chatToolCall {
+	if calls.byChoice == nil {
+		calls.byChoice = make(map[int]*chatChoiceTools)
+	}
+	slots := calls.byChoice[choice]
+	if slots == nil {
+		slots = &chatChoiceTools{byIndex: make(map[int]*chatToolCall), byID: make(map[string]*chatToolCall)}
+		calls.byChoice[choice] = slots
+	}
+	id = strings.TrimSpace(id)
+	if index != nil {
+		position = *index
+	} else if id != "" {
+		if known := slots.byID[id]; known != nil {
+			return known
+		}
+		if other := slots.byIndex[position]; other != nil && other.id != "" && other.id != id {
+			for slots.byIndex[slots.next] != nil {
+				slots.next++
+			}
+			position = slots.next
+		}
+	} else if position == 0 && slots.byIndex[0] == nil {
+		var only *chatToolCall
+		for i, call := range slots.byIndex {
+			if i < 0 {
+				continue
+			}
+			if only != nil {
+				only = nil
+				break
+			}
+			only = call
+		}
+		if only != nil {
+			return only
+		}
+	}
+	call := slots.byIndex[position]
+	if call == nil {
+		call = &chatToolCall{choice: choice, index: position}
+		slots.byIndex[position] = call
+		calls.order = append(calls.order, call)
+	}
+	if id != "" {
+		call.id = id
+		slots.byID[id] = call
+	}
+	return call
+}
+
+type chatStreamOutput struct {
+	text, transcript, refusal, reasoning strings.Builder
+	tools                                chatToolCalls
+}
+
+// Reassemble interleaved arguments before tokenization. ID-only placeholders
+// participate in routing but never add a tool surcharge.
+func (o *chatStreamOutput) billingText() (string, int) {
+	if len(o.tools.order) == 0 && o.transcript.Len()+o.refusal.Len()+o.reasoning.Len() == 0 {
+		return o.text.String(), 0
+	}
+	count := 0
+	var text strings.Builder
+	text.WriteString(o.text.String())
+	text.WriteString(o.transcript.String())
+	text.WriteString(o.refusal.String())
+	text.WriteString(o.reasoning.String())
+	for _, call := range o.tools.order {
+		if call.name == "" {
+			continue
+		}
+		if call.index == -1 && o.tools.hasModernEquivalent(call) {
+			continue
+		}
+		text.WriteString(call.name)
+		text.WriteString(call.arguments.String())
+		count++
+	}
+	return text.String(), count
+}
+
+func (calls *chatToolCalls) hasModernEquivalent(legacy *chatToolCall) bool {
+	for index, call := range calls.byChoice[legacy.choice].byIndex {
+		if index >= 0 && legacy.name == call.name && legacy.arguments.String() == call.arguments.String() {
+			return true
+		}
+	}
+	return false
+}
+
+// Collect billable text and decide whether a choice contains a real payload
+// together. Empty placeholders must not incur tool overhead or commit a retry.
+func chatChoicePayload(choice gjson.Result, output *chatStreamOutput) bool {
+	has := choice.Get("finish_reason").Str == "content_filter"
+	collect := output != nil
+	if !collect {
+		output = &chatStreamOutput{}
+	}
+	write := func(dst *strings.Builder, s string) {
+		if s != "" {
+			has = true
+			if collect {
+				dst.WriteString(s)
+			}
+		}
+	}
+	write(&output.text, choice.Get("text").Str)
+	delta := choice.Get("delta")
+	if !delta.IsObject() {
+		delta = choice.Get("message")
+	}
+	content := delta.Get("content")
+	write(&output.text, content.Str)
+	if content.IsArray() {
+		content.ForEach(func(_, p gjson.Result) bool {
+			write(&output.text, p.Str)
+			write(&output.text, p.Get("text").Str)
+			write(&output.refusal, p.Get("refusal").Str)
+			has = has || hasChatImage(p)
+			return true
+		})
+	}
+	if reasoning := delta.Get("reasoning_content").Str; reasoning != "" {
+		write(&output.reasoning, reasoning)
+	} else {
+		write(&output.reasoning, delta.Get("reasoning").Str)
+	}
+	write(&output.refusal, delta.Get("refusal").Str)
+	write(&output.transcript, delta.Get("audio.transcript").Str)
+	has = has || strings.TrimSpace(delta.Get("audio.data").Str) != ""
+	if images := delta.Get("images"); images.IsArray() {
+		images.ForEach(func(_, image gjson.Result) bool {
+			has = has || hasChatImage(image)
+			return !has
+		})
+	}
+	addTool := func(position int, tool, function gjson.Result) {
+		name, args := strings.TrimSpace(function.Get("name").Str), function.Get("arguments").Str
+		// A fragment has no usable tool identity until a name arrives.
+		has = has || name != ""
+		if !collect {
+			return
+		}
+		id := strings.TrimSpace(tool.Get("id").Str)
+		if id == "" && name == "" && args == "" {
+			return
+		}
+		var index *int
+		if raw := tool.Get("index"); raw.Type == gjson.Number {
+			n := int(raw.Int())
+			index = &n
+		}
+		call := output.tools.resolve(int(choice.Get("index").Int()), position, index, id)
+		call.name = dto.MergeChatToolName(call.name, name)
+		call.arguments.WriteString(args)
+	}
+	if legacy := delta.Get("function_call"); legacy.IsObject() {
+		addTool(-1, gjson.Result{}, legacy)
+	}
+	if calls := delta.Get("tool_calls"); calls.IsArray() {
+		calls.ForEach(func(position, call gjson.Result) bool {
+			addTool(int(position.Int()), call, call.Get("function"))
+			return true
+		})
+	}
+	return has
+}
+
+func hasChatImage(image gjson.Result) bool {
+	for _, field := range []string{"image_url.url", "image_url", "url", "b64_json", "data"} {
+		if strings.TrimSpace(image.Get(field).Str) != "" {
+			return true
+		}
+	}
+	return strings.TrimSpace(image.Str) != ""
+}
+
+type chatControl struct {
+	index  int64
+	kind   string
+	toolID string
+}
+
+func (s *chatStreamUsage) acceptChoice(frame string) bool {
+	if s.hasOutput {
+		return true
+	}
+	keep := false
+	gjson.Get(frame, "choices").ForEach(func(_, choice gjson.Result) bool {
+		if chatChoicePayload(choice, nil) {
+			s.hasOutput = true
+			return false
+		}
+		remember := func(kind, toolID string) {
+			if s.seenControls == nil {
+				s.seenControls = make(map[chatControl]bool)
+			}
+			key := chatControl{choice.Get("index").Int(), kind, toolID}
+			if !s.seenControls[key] {
+				s.seenControls[key] = true
+				keep = true
+			}
+		}
+		if choice.Get("delta.role").Str != "" {
+			remember("role", "")
+		}
+		if choice.Get("finish_reason").Str != "" {
+			remember("finish", "")
+		}
+		if choice.Get("delta.function_call.arguments").Str != "" {
+			keep = true
+		}
+		if calls := choice.Get("delta.tool_calls"); calls.IsArray() {
+			calls.ForEach(func(_, call gjson.Result) bool {
+				// Argument deltas are ordered data, even if two are identical.
+				if call.Get("function.arguments").Str != "" {
+					keep = true
+				}
+				if id := strings.TrimSpace(call.Get("id").Str); id != "" {
+					remember("tool", id)
+				}
+				return true
+			})
+		}
+		return true
+	})
+	if !s.hasOutput && keep {
+		s.controls = append(s.controls, frame)
+	}
+	return s.hasOutput
+}
+
+func (s *chatStreamUsage) takeControls() []string {
+	frames := s.controls
+	s.controls, s.seenControls = nil, nil
+	return frames
 }
 
 // nil means unknown. Never put an estimate into a running snapshot.
 type chatTokenCounts struct {
 	prompt, completion, total *int
+}
+
+// A wholly zero trailer must not erase a positive cumulative report.
+// A partial update can still explicitly reset an individual count.
+func (n chatTokenCounts) isZeroTrailer() bool {
+	if n.prompt != nil && *n.prompt != 0 || n.completion != nil && *n.completion != 0 {
+		return false
+	}
+	if n.total == nil && (n.prompt == nil || n.completion == nil) || n.total != nil && *n.total != 0 {
+		return false
+	}
+	return true
 }
 
 func (n chatTokenCounts) merge(previous chatTokenCounts) chatTokenCounts {
@@ -69,32 +344,71 @@ func (n chatTokenCounts) merge(previous chatTokenCounts) chatTokenCounts {
 	return n
 }
 
+// Complete a copy only. A later cumulative report can still supply either
+// counter, including zero. Cache reads/writes overlap the modality counts.
+func (n chatTokenCounts) withDetails(in dto.InputTokenDetails, out dto.OutputTokenDetails) chatTokenCounts {
+	if n.prompt != nil && n.completion != nil || n.total != nil && *n.total == 0 {
+		return n
+	}
+	input, output := chatDetailCounts(in, out)
+	if n.total != nil && *n.total > 0 && (input > 0 || output > 0) {
+		// The output breakdown is a lower bound. Price the balance as input.
+		output = min(output, *n.total)
+		input = *n.total - output
+	}
+	if n.prompt == nil && input > 0 {
+		n.prompt = &input
+	}
+	if n.completion == nil && output > 0 {
+		n.completion = &output
+	}
+	return n
+}
+
+func chatDetailCounts(in dto.InputTokenDetails, out dto.OutputTokenDetails) (int, int) {
+	input := max(in.TextTokens+in.ImageTokens+in.AudioTokens, in.CachedTokens+in.CacheCreationTokensTotal())
+	output := out.TextTokens + out.ImageTokens + out.AudioTokens + out.ReasoningTokens
+	return input, output
+}
+
 // Keep the latest reported value of each field, not a sum of snapshots.
 // Raw values distinguish absent/null from zero and preserve provider extensions.
 func (s *chatStreamUsage) observe(raw gjson.Result) error {
-	var reported dto.Usage
-	if err := common.UnmarshalJsonStr(raw.Raw, &reported); err != nil {
-		return err
-	}
 	var incoming map[string]json.RawMessage
 	if err := common.UnmarshalJsonStr(raw.Raw, &incoming); err != nil {
 		return err
 	}
-	take := func(key string, value int) *int {
+	if err := relaycommon.NormalizeUsageAliases(incoming, true); err != nil {
+		return err
+	}
+	take := func(key string) (*int, error) {
 		raw := incoming[key]
 		delete(incoming, key)
-		if len(raw) == 0 || string(raw) == "null" {
-			return nil
+		if len(raw) == 0 {
+			return nil, nil
 		}
-		return &value
+		var value *int
+		err := common.Unmarshal(raw, &value)
+		return value, err
 	}
-	n := chatTokenCounts{take("prompt_tokens", reported.PromptTokens), take("completion_tokens", reported.CompletionTokens), take("total_tokens", reported.TotalTokens)}
-	// A wholly zero trailer must not erase a positive cumulative report.
-	if n.prompt != nil && n.completion != nil && n.total != nil && *n.prompt == 0 && *n.completion == 0 && *n.total == 0 {
-		for _, v := range []*int{s.counts.prompt, s.counts.completion, s.counts.total} {
-			if v != nil && *v > 0 {
-				return nil
-			}
+	var n chatTokenCounts
+	var err error
+	if n.prompt, err = take("prompt_tokens"); err != nil {
+		return err
+	}
+	if n.completion, err = take("completion_tokens"); err != nil {
+		return err
+	}
+	if n.total, err = take("total_tokens"); err != nil {
+		return err
+	}
+	if n.isZeroTrailer() && s.fields != nil {
+		// Include prior detail-only reports in the check, without applying
+		// any outer cache hint from this rejection.
+		prior := *s
+		prior.cached = 0
+		if usage, _, err := prior.reportedUsage(nil); err == nil && dto.HasOpenAIUsageTokens(usage) {
+			return nil
 		}
 	}
 	s.counts = n.merge(s.counts)
@@ -107,7 +421,7 @@ func (s *chatStreamUsage) observe(raw gjson.Result) error {
 		}
 		if old := s.fields[key]; strings.HasSuffix(key, "_details") && len(old) > 0 && old[0] == '{' && value[0] == '{' {
 			var err error
-			value, err = mergeUsageDetails(old, value)
+			value, err = relaycommon.MergeUsageDetails(old, value)
 			if err != nil {
 				return err
 			}
@@ -117,29 +431,57 @@ func (s *chatStreamUsage) observe(raw gjson.Result) error {
 	return nil
 }
 
-func mergeUsageDetails(old, incoming json.RawMessage) (json.RawMessage, error) {
-	var before, after map[string]json.RawMessage
-	if err := common.Unmarshal(old, &before); err != nil {
-		return nil, err
+// An empty inner object is an explicit report. Only null or missing usage
+// falls back to the outer report on the same event.
+func failureUsageReport(data string) (gjson.Result, bool) {
+	if nested := gjson.Get(data, "response.usage"); nested.IsObject() {
+		return nested, true
 	}
-	if err := common.Unmarshal(incoming, &after); err != nil {
-		return nil, err
+	return gjson.Get(data, "usage"), false
+}
+
+// Compatible Chat servers can put a final Responses snapshot on a rejection.
+func (s *chatStreamUsage) observeError(data string) *types.NewAPIError {
+	failure := streamEnvelopeError(data, nil)
+	if failure == nil {
+		return nil
 	}
-	for key, value := range after {
-		if string(value) == "null" {
-			continue
+	if err := s.observeFailureUsage(data, false); err != nil {
+		return types.NewError(err, types.ErrorCodeBadResponseBody)
+	}
+	return failure
+}
+
+func (s *chatStreamUsage) observeFailureUsage(data string, responses bool) error {
+	usage, nested := failureUsageReport(data)
+	if !usage.IsObject() {
+		return nil
+	}
+	if responses || nested || gjson.Get(data, "object").Str == "response" {
+		var err error
+		usage, err = relaycommon.CanonicalResponsesUsage(usage)
+		if err != nil {
+			return err
 		}
-		prior := before[key]
-		if key == "cache_write_tokens_details" && len(prior) > 0 && prior[0] == '{' && value[0] == '{' {
-			merged, err := mergeUsageDetails(prior, value)
-			if err != nil {
-				return nil, err
-			}
-			value = merged
-		}
-		before[key] = value
 	}
-	return common.Marshal(before)
+	return s.observe(usage)
+}
+
+// A non-2xx body can carry the same final usage as an in-band failure.
+// Preserve the original HTTP error and never estimate work on a rejection.
+func WithHTTPErrorUsage(info *relaycommon.RelayInfo, body []byte, failure *types.NewAPIError) *types.NewAPIError {
+	if !gjson.ValidBytes(body) {
+		return failure
+	}
+	var reports chatStreamUsage
+	data := string(body)
+	responses := info.GetFinalRequestRelayFormat() != types.RelayFormatOpenAI
+	if err := reports.observeFailureUsage(data, responses); err != nil || reports.fields == nil {
+		return failure
+	}
+	reports.observeCache(info.ChannelType, data)
+	_, failure = reports.failure(info, failure)
+	return failure
 }
 
 func (s *chatStreamUsage) observeCache(channel int, frame string) {
@@ -150,9 +492,17 @@ func (s *chatStreamUsage) observeCache(channel int, frame string) {
 	case constant.ChannelTypeOpenAI:
 		count = gjson.Get(frame, "timings.cache_n")
 	}
-	if count.Type == gjson.Number {
+	// Envelope hints belong to the outer report, just like top-level usage.
+	if count.Type == gjson.Number && !gjson.Get(frame, "response.usage").IsObject() {
 		s.cached = int(count.Int())
 	}
+}
+
+// Provider hints only fill a missing cache count. A reported zero for
+// input, total, or the cache itself rules out a cache hit.
+func (n chatTokenCounts) allowsCacheHint(cached gjson.Result) bool {
+	return cached.Type != gjson.Number && (n.prompt == nil || *n.prompt > 0) &&
+		(n.total == nil || *n.total > 0)
 }
 
 func (s *chatStreamUsage) reportedUsage(info *relaycommon.RelayInfo) (*dto.Usage, []byte, error) {
@@ -170,9 +520,13 @@ func (s *chatStreamUsage) reportedUsage(info *relaycommon.RelayInfo) (*dto.Usage
 		return nil, nil, err
 	}
 	usage := &snapshot.Usage
-	applyUsagePostProcessing(info, usage, body)
-	if usage.PromptTokensDetails.CachedTokens == 0 {
-		usage.PromptTokensDetails.CachedTokens = s.cached
+	if s.counts.allowsCacheHint(gjson.GetBytes(s.fields["prompt_tokens_details"], "cached_tokens")) {
+		applyUsagePostProcessing(info, usage, body)
+		if usage.PromptTokensDetails.CachedTokens == 0 {
+			usage.PromptTokensDetails.CachedTokens = max(s.cached, usage.PromptCacheHitTokens)
+		}
+	} else {
+		usage.PromptCacheHitTokens = 0
 	}
 	return usage, body, nil
 }
@@ -186,10 +540,35 @@ func (s *chatStreamUsage) failure(info *relaycommon.RelayInfo, apiErr *types.New
 	if err != nil {
 		return nil, apiErr
 	}
-	if s.counts.total == nil {
+	counts := s.counts.withDetails(usage.PromptTokensDetails, usage.CompletionTokenDetails)
+	if counts.prompt != nil {
+		usage.PromptTokens = *counts.prompt
+	}
+	if counts.completion != nil {
+		usage.CompletionTokens = *counts.completion
+	}
+	if counts.total == nil {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
-	return usage, relaycommon.WithStreamUsage(apiErr, usage)
+	return failedStreamUsage(info, usage, apiErr)
+}
+
+func failedStreamUsage(info *relaycommon.RelayInfo, usage *dto.Usage, apiErr *types.NewAPIError) (*dto.Usage, *types.NewAPIError) {
+	// Empty rejection snapshots are retryable until the controller sees output.
+	if dto.HasOpenAIUsageTokens(usage) {
+		return usage, relaycommon.WithStreamUsage(apiErr, usage)
+	}
+	if info != nil && info.ResponsesUsageInfo != nil {
+		for _, tool := range info.ResponsesUsageInfo.BuiltInTools {
+			if tool != nil && tool.CallCount > 0 {
+				if usage == nil {
+					usage = &dto.Usage{}
+				}
+				return usage, relaycommon.WithStreamUsage(apiErr, usage)
+			}
+		}
+	}
+	return nil, apiErr
 }
 
 func (s *chatStreamUsage) finish(c *gin.Context, info *relaycommon.RelayInfo, text string, tools int) (*dto.Usage, json.RawMessage, error) {
@@ -197,19 +576,26 @@ func (s *chatStreamUsage) finish(c *gin.Context, info *relaycommon.RelayInfo, te
 	if err != nil {
 		return nil, nil, err
 	}
+	body, err = completeChatCounters(c, info, body, usage, text, tools)
+	if err != nil {
+		return nil, nil, err
+	}
+	return usage, json.RawMessage(gjson.GetBytes(body, "usage").Raw), nil
+}
+
+func completeChatCounters(c *gin.Context, info *relaycommon.RelayInfo, body []byte, usage *dto.Usage, text string, tools int) ([]byte, error) {
 	prompt := func() int {
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		return info.GetEstimatePromptTokens()
 	}
 	completion := func() int {
+		if text == "" && tools == 0 {
+			return 0
+		}
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
-		return service.EstimateTokenByModel(info.UpstreamModelName, text) + tools*7
+		return service.CountTextToken(text, info.UpstreamModelName) + tools*7
 	}
-	body, err = fillMissingChatUsage(body, usage, prompt, completion)
-	if err != nil {
-		return nil, nil, err
-	}
-	return usage, json.RawMessage(gjson.GetBytes(body, "usage").Raw), nil
+	return fillMissingChatUsage(body, usage, prompt, completion)
 }
 
 // Never discard a tool, finish reason, or vendor event along with its usage.

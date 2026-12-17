@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/textproto"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -147,10 +148,29 @@ func MultipartImageFiles(files map[string][]*multipart.FileHeader) []*multipart.
 			imageFiles = append(imageFiles, values...)
 		}
 	}
+	// Indexed fields live in a map. The first reference is the edit base.
+	var indexed []string
 	for field, values := range files {
 		if field != "image[]" && strings.HasPrefix(field, "image[") && len(values) > 0 {
-			imageFiles = append(imageFiles, values...)
+			indexed = append(indexed, field)
 		}
+	}
+	index := func(field string) (uint64, error) {
+		return strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(field, "image["), "]"), 10, 64)
+	}
+	sort.Slice(indexed, func(i, j int) bool {
+		a, errA := index(indexed[i])
+		b, errB := index(indexed[j])
+		if (errA == nil) != (errB == nil) {
+			return errA == nil
+		}
+		if errA == nil && a != b {
+			return a < b
+		}
+		return indexed[i] < indexed[j]
+	})
+	for _, field := range indexed {
+		imageFiles = append(imageFiles, files[field]...)
 	}
 	return imageFiles
 }

@@ -191,6 +191,26 @@ func TestResponsesJSONFailureUsesExplicitUsage(t *testing.T) {
 	}
 }
 
+func TestResponsesJSONFailureUsesExplicitUsageAliases(t *testing.T) {
+	const body = `{"status":"failed","error":{"type":"upstream_error","message":"failed"},"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":35},"completion_tokens_details":{"image_tokens":16}}}`
+	for name, handler := range map[string]func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError){
+		"native": OaiResponsesHandler, "chat": OaiResponsesToChatHandler,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _, resp, info := newResponsesChatTestContext(t, body, false)
+			usage, failure := handler(c, info, resp)
+			require.NotNil(t, failure)
+			require.True(t, types.IsSkipRetryError(failure))
+			require.NotNil(t, usage)
+			require.Equal(t, 100, usage.PromptTokens)
+			require.Equal(t, 20, usage.CompletionTokens)
+			require.Equal(t, 120, usage.TotalTokens)
+			require.Equal(t, 35, usage.PromptTokensDetails.CachedTokens)
+			require.Equal(t, 16, usage.CompletionTokenDetails.ImageTokens)
+		})
+	}
+}
+
 func TestResponsesToChatRequiresUpstreamTerminal(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30

@@ -4,7 +4,7 @@ SET SESSION time_zone = '+08:00';
 SET @user_id = NULL;                 -- 改为客户的数字用户 ID
 SET @start_time = '2026-12-01 00:00:00';
 SET @end_time   = '2026-12-13 00:00:00'; -- 不含结束时刻
-SET @model_pattern = '%image%';      -- 例如 'gpt-image-%' 或渠道对外使用的模型别名
+SET @model_pattern = NULL;           -- 默认图片接口、异步图片任务、名称含 image 和 Nano Banana 系列。非空时仅按模型匹配
 SET @historical_quota_per_usd = NULL; -- 无任务快照且换算率曾变更时，按配置生效时段查询并填入当时的值
 SET @site_quota_per_usd = (
     SELECT CAST(`value` AS DECIMAL(32,12)) FROM `modelsell`.options WHERE `key` = 'QuotaPerUnit'
@@ -25,13 +25,16 @@ SELECT
     IF(q.log_type = 2, q.quota, 0) AS `消费额度_quota`,
     IF(q.log_type = 6, q.quota, 0) AS `退款额度_quota`,
     IF(q.log_type = 2, q.quota, -q.quota) AS `净消费额度_quota`,
-    CASE WHEN q.log_type = 2 AND q.quota_per_usd > 0
+    CASE WHEN q.log_type = 2 AND q.quota = 0 THEN 0
+         WHEN q.log_type = 2 AND q.quota_per_usd > 0
          THEN ROUND(CAST(q.quota AS DECIMAL(32,12)) / q.quota_per_usd, 8)
     END AS `实际扣费_USD`,
-    CASE WHEN q.log_type = 6 AND q.quota_per_usd > 0
+    CASE WHEN q.log_type = 6 AND q.quota = 0 THEN 0
+         WHEN q.log_type = 6 AND q.quota_per_usd > 0
          THEN ROUND(CAST(q.quota AS DECIMAL(32,12)) / q.quota_per_usd, 8)
     END AS `退款_USD`,
-    CASE WHEN q.quota_per_usd > 0
+    CASE WHEN q.quota = 0 THEN 0
+         WHEN q.quota_per_usd > 0
          THEN ROUND(CAST(IF(q.log_type = 2, q.quota, -q.quota) AS DECIMAL(32,12)) / q.quota_per_usd, 8)
     END AS `净消费_USD`,
     q.quota_per_usd AS `每美元对应quota`,
@@ -41,6 +44,11 @@ SELECT
          ELSE '系统默认值' END AS `换算率来源`,
     IF(q.log_type = 2, q.prompt_tokens, NULL) AS `日志PromptToken`,
     IF(q.log_type = 2, q.completion_tokens, NULL) AS `日志输出Token`,
+    CASE WHEN q.log_type = 6 THEN NULL
+         WHEN JSON_UNQUOTE(JSON_EXTRACT(q.meta, '$.admin_info.local_count_tokens')) IN ('true', '1')
+           OR JSON_UNQUOTE(JSON_EXTRACT(q.meta, '$.usage_source')) = 'estimated'
+           OR JSON_UNQUOTE(JSON_EXTRACT(q.task_usage, '$.usage_source')) = 'estimated'
+         THEN '含本地估算' ELSE '未标记估算' END AS `用量估算标记`,
     IF(q.log_type = 2, COALESCE(q.task_text_in, q.log_text_in), NULL) AS `记录的文本输入Token`,
     IF(q.log_type = 2, COALESCE(q.task_img_in, q.log_img_in, q.expr_img_in), NULL) AS `参考图输入Token`,
     CASE WHEN q.log_type = 6 THEN NULL
@@ -84,6 +92,9 @@ SELECT
     q.task_usage AS `任务保存的usage`
 FROM (
     SELECT s.*,
+        -- 自带渠道的日志额度是供应商估算值，平台实际消费和退款均为零。
+        IF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(s.meta, '$.billing_source'))) = 'user_owned_provider',
+           0, s.logged_quota) AS quota,
         CASE
             WHEN JSON_UNQUOTE(JSON_EXTRACT(s.meta, '$.violation_fee')) = 'true' THEN 'violation_fee'
             WHEN s.log_mode IN ('tiered_expr', 'per-request', 'ratio') THEN s.log_mode
@@ -136,28 +147,34 @@ FROM (
         FROM (
             SELECT f.*, NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(f.meta, '$.task_id')), 'null'), '') AS task_id
             FROM (
-                SELECT id, created_at, user_id, model_name, channel_id, request_id, upstream_request_id, content, type AS log_type,
-                       quota, prompt_tokens, completion_tokens, cache_read_tokens,
+                SELECT id, created_at, user_id, model_name, channel_id, request_id, upstream_request_id,
+                       CONVERT(content USING utf8mb4) AS content, type AS log_type,
+                       quota AS logged_quota, prompt_tokens, completion_tokens, cache_read_tokens,
                        IF(JSON_VALID(other), other, '{}') AS meta
                 FROM `modelsell-log`.logs
                 WHERE user_id = @user_id AND type IN (2, 6)
                   AND created_at >= UNIX_TIMESTAMP(@start_time) AND created_at < UNIX_TIMESTAMP(@end_time)
-                  AND CONVERT(model_name USING utf8mb4) COLLATE utf8mb4_unicode_ci
-                      LIKE CONVERT(@model_pattern USING utf8mb4) COLLATE utf8mb4_unicode_ci
             ) AS f
         ) AS l
         -- task_id 不是唯一键。仅在同客户、同渠道内唯一匹配时取任务明细，避免重复或串单。
         LEFT JOIN `modelsell`.tasks AS t ON t.id = CASE WHEN l.task_id IS NOT NULL THEN (
             SELECT MIN(m.id) FROM `modelsell`.tasks AS m
-            WHERE m.task_id = l.task_id AND m.user_id = l.user_id AND m.channel_id = l.channel_id
+            WHERE m.task_id = CAST(l.task_id AS BINARY) AND m.user_id = l.user_id AND m.channel_id = l.channel_id
             HAVING COUNT(*) = 1
         ) END
         -- 异步生图失败释放预扣时没有对应消费。旧记录由同客户、同渠道的任务补判。
-        WHERE l.log_type = 2 OR COALESCE(
+        WHERE (l.log_type = 2 OR COALESCE(
             JSON_UNQUOTE(JSON_EXTRACT(l.meta, '$.reservation_only')),
             JSON_UNQUOTE(JSON_EXTRACT(t.private_data, '$.async_image')),
             'false'
-        ) NOT IN ('true', '1')
+        ) NOT IN ('true', '1'))
+          AND (CONVERT(l.model_name USING utf8mb4) COLLATE utf8mb4_unicode_ci
+               LIKE CONVERT(COALESCE(@model_pattern, '%image%') USING utf8mb4) COLLATE utf8mb4_unicode_ci
+               OR (@model_pattern IS NULL AND (
+                   CONVERT(l.model_name USING utf8mb4) COLLATE utf8mb4_unicode_ci LIKE 'gemini-nano-banana-%'
+                   OR JSON_UNQUOTE(JSON_EXTRACT(l.meta, '$.request_path')) REGEXP '(^|/)images/(generations|edits)([/?]|$)'
+                   OR JSON_UNQUOTE(JSON_EXTRACT(t.private_data, '$.async_image')) IN ('true', '1')
+               )))
     ) AS s
 ) AS q
 ORDER BY q.created_at DESC, q.id DESC;

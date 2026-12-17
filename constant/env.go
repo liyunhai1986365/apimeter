@@ -1,5 +1,7 @@
 package constant
 
+const DefaultStreamingTimeout = 300
+
 var StreamingTimeout int
 var DifyDebug bool
 var MaxFileDownloadMB int

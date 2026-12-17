@@ -99,6 +99,9 @@ func ExtendWriteDeadline(c *gin.Context) {
 }
 
 type StreamScannerOptions struct {
+	// BufferResponse consumes upstream events without committing SSE headers,
+	// pings or write deadlines to a non-streaming client.
+	BufferResponse bool
 	// DrainBufferedOnCancel preserves already-read accounting frames when the
 	// request is cancelled or times out. Callbacks must honor sr.Context() and
 	// avoid downstream I/O or other work once it is cancelled.
@@ -111,6 +114,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		return
 	}
 	drainBufferedOnCancel := len(options) > 0 && options[0].DrainBufferedOnCancel
+	bufferResponse := len(options) > 0 && options[0].BufferResponse
 	// Join request preparation pings before touching headers. From this point
 	// the scanner serializes every ping and callback with its write mutex.
 	StopStreamKeepAlive(c)
@@ -124,6 +128,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	ctx, cancel := context.WithCancel(c.Request.Context())
 
 	streamingTimeout := time.Duration(constant.StreamingTimeout) * time.Second
+	if streamingTimeout <= 0 {
+		streamingTimeout = constant.DefaultStreamingTimeout * time.Second
+	}
 
 	var (
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞
@@ -144,7 +151,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	generalSettings := operation_setting.GetGeneralSetting()
-	pingEnabled := generalSettings.PingIntervalEnabled && !info.DisablePing
+	pingEnabled := !bufferResponse && generalSettings.PingIntervalEnabled && !info.DisablePing
 	pingInterval := time.Duration(generalSettings.PingIntervalSeconds) * time.Second
 	if pingInterval <= 0 {
 		pingInterval = DefaultPingInterval
@@ -178,8 +185,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	defer cleanup()
 
 	scanner.Split(bufio.ScanLines)
-	copyCodexSSEHeaders(c, resp)
-	SetEventStreamHeaders(c)
+	if !bufferResponse {
+		copyCodexSSEHeaders(c, resp)
+		SetEventStreamHeaders(c)
+	}
 
 	ctx = context.WithValue(ctx, "stop_chan", stopChan)
 
@@ -256,7 +265,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			func() {
 				writeMutex.Lock()
 				defer writeMutex.Unlock()
-				ExtendWriteDeadline(c)
+				if !bufferResponse {
+					ExtendWriteDeadline(c)
+				}
 				dataHandler(data, sr)
 			}()
 			if sr.IsStopped() {

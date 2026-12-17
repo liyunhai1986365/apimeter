@@ -41,6 +41,7 @@ type textQuotaSummary struct {
 	PromptTokens           int
 	CompletionTokens       int
 	TotalTokens            int
+	HasFixedPriceImages    bool
 	CacheTokens            int
 	CacheCreationTokens    int
 	CacheCreationTokens5m  int
@@ -75,7 +76,7 @@ type textQuotaSummary struct {
 // surcharge (e.g. /v1/alpha/search returns no usage but bills one web_search
 // call), so token count alone is not sufficient to decide.
 func (s *textQuotaSummary) hasBillableUsage() bool {
-	return s.TotalTokens > 0 ||
+	return s.HasFixedPriceImages || s.TotalTokens > 0 ||
 		(s.IsClaudeUsageSemantic && (s.CacheTokens > 0 || s.CacheCreationTokens > 0 ||
 			s.CacheCreationTokens5m > 0 || s.CacheCreationTokens1h > 0)) ||
 		!s.ToolCallSurchargeQuota.IsZero()
@@ -316,6 +317,9 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		UsageSemantic:        usageSemanticFromUsage(relayInfo, usage),
 	}
 	summary.IsClaudeUsageSemantic = summary.UsageSemantic == "anthropic"
+	// A confirmed image incurs its per-image price even when the provider
+	// reports only total_tokens or omits usage altogether.
+	summary.HasFixedPriceImages = relayInfo.PriceData.UsePrice && relayInfo.BillingImageCount != nil && *relayInfo.BillingImageCount > 0
 
 	if usage == nil {
 		usage = &dto.Usage{
@@ -480,11 +484,48 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	postTextConsumeQuota(ctx, relayInfo, usage, extraContent, true)
 }
 
+// Missing details must stay unknown in exports. A classified input that
+// accounts for the entire prompt also confirms zero for the other modality.
+func appendImageUsageBreakdown(other map[string]any, usage *dto.Usage) {
+	input := usage.PromptTokensDetails
+	complete := usage.PromptTokens > 0 && input.TextTokens+input.ImageTokens == usage.PromptTokens
+	if input.TextTokens > 0 || complete {
+		other["text_input"] = input.TextTokens
+	}
+	if input.ImageTokens > 0 || complete {
+		other["image_input_tokens"] = input.ImageTokens
+	}
+	if output := usage.CompletionTokenDetails.ImageTokens; output > 0 {
+		other["image_output_tokens"] = output
+	}
+}
+
 // Failed streams still incur usage, but their attempt outcome is recorded by
 // the controller. Settlement must not claim that the response succeeded.
 func postTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []string, recordSuccess bool) {
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
+	// A positive total is confirmed upstream work even on failure. Classify
+	// only the settlement copy, after selecting the source protocol's usage.
+	switch relayInfo.RelayMode {
+	case relayconstant.RelayModeChatCompletions, relayconstant.RelayModeCompletions, relayconstant.RelayModeResponses, relayconstant.RelayModeResponsesCompact:
+		format := relayInfo.GetFinalRequestRelayFormat()
+		if billingUsage == nil || billingUsage.TotalTokens <= 0 ||
+			(format != types.RelayFormatOpenAI && format != types.RelayFormatOpenAIResponses && format != types.RelayFormatOpenAIResponsesCompaction) ||
+			(billingUsage.UsageSemantic != "" && billingUsage.UsageSemantic != dto.BillingUsageSemanticOpenAI) {
+			break
+		}
+		estimated := *billingUsage
+		if relaycommon.EstimateUnclassifiedUsage(&estimated) {
+			billingUsage = &estimated
+			common.SetContextKey(ctx, constant.ContextKeyLocalCountTokens, true)
+			if estimated.BillingUsage != nil {
+				estimated.BillingUsage = dto.CloneBillingUsage(estimated.BillingUsage)
+				estimated.BillingUsage.Estimated = true
+				originUsage = &estimated
+			}
+		}
+	}
 	if usage == nil {
 		extraContent = append(extraContent, "上游无计费信息")
 	}
@@ -572,6 +613,10 @@ func postTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other["image"] = true
 		other["image_ratio"] = summary.ImageRatio
 		other["image_output"] = summary.ImageTokens
+	}
+	if billingUsage != nil && (relayInfo.RelayMode == relayconstant.RelayModeImagesGenerations ||
+		relayInfo.RelayMode == relayconstant.RelayModeImagesEdits || billingUsage.CompletionTokenDetails.ImageTokens > 0) {
+		appendImageUsageBreakdown(other, billingUsage)
 	}
 	appendToolSurchargeLogInfo(other, summary.ToolSurchargeItems)
 	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {

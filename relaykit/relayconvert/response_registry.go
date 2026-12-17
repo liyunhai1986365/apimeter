@@ -437,6 +437,28 @@ func (s *ResponseStreamState) FailResponsesStream(code, message string) ([]Respo
 	return nil, false
 }
 
+func HasUnresolvedChatTools(resp *dto.OpenAITextResponse) bool {
+	return oaichat.HasUnresolvedChatTools(resp)
+}
+
+func (s *ResponseStreamState) HasUnresolvedChatTools() bool {
+	for _, step := range s.stepStates {
+		if chat, ok := step.(*ChatToResponsesStreamState); ok && chat.HasUnresolvedChatTools() {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *ResponseStreamState) ChatBillingText() string {
+	for _, step := range s.stepStates {
+		if chat, ok := step.(*ResponsesToChatStreamState); ok {
+			return chat.ChatBillingText()
+		}
+	}
+	return ""
+}
+
 func (s *ResponseStreamState) UsageText() string {
 	if s == nil {
 		return ""

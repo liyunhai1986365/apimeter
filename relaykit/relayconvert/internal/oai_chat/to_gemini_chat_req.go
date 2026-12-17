@@ -48,12 +48,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		upstreamModelName = modelName
 	}
 
-	if opts.Gemini.SupportsImagineModel(upstreamModelName) {
-		geminiRequest.GenerationConfig.ResponseModalities = []string{
-			"TEXT",
-			"IMAGE",
-		}
-	}
+	var googleImageConfig map[string]any
 	if stopSequences := sharedgemini.ParseStopSequences(textRequest.Stop); len(stopSequences) > 0 {
 		if len(stopSequences) > 5 {
 			stopSequences = stopSequences[:5]
@@ -139,29 +134,18 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					return nil, errors.New("extra_body.google.image_config.imageSize is not supported, use extra_body.google.image_config.image_size instead")
 				}
 
-				geminiImageConfig := make(map[string]interface{})
-				if aspectRatio, ok := imageConfig["aspect_ratio"]; ok {
-					geminiImageConfig["aspectRatio"] = aspectRatio
-				}
-				if imageSize, ok := imageConfig["image_size"]; ok {
-					geminiImageConfig["imageSize"] = imageSize
-				}
-
-				if len(geminiImageConfig) > 0 {
-					imageConfigBytes, err := kitutil.Marshal(geminiImageConfig)
-					if err != nil {
-						return nil, fmt.Errorf("failed to marshal image_config: %w", err)
-					}
-					geminiRequest.GenerationConfig.ImageConfig = imageConfigBytes
-				}
+				googleImageConfig = imageConfig
 			}
 		}
 	}
 
-	if err := sharedgemini.ApplyThinkingConfig(c, &geminiRequest, info, textRequest); err != nil {
-		return nil, err
+	if len(textRequest.ImageConfig) > 0 || len(textRequest.ImageConfigSnake) > 0 || len(googleImageConfig) > 0 {
+		imageConfig, err := mergeGeminiImageConfig(textRequest, googleImageConfig)
+		if err != nil {
+			return nil, err
+		}
+		geminiRequest.GenerationConfig.ImageConfig = imageConfig
 	}
-
 	var safetySettings []dto.GeminiChatSafetySettings
 	for _, category := range sharedgemini.SafetySettingCategories {
 		threshold := opts.Gemini.SafetySettingFor(category)
@@ -242,6 +226,10 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		if len(textRequest.ResponseFormat.JsonSchema) > 0 {
 			sharedgemini.ApplyResponseSchema(c, &geminiRequest.GenerationConfig, textRequest.ResponseFormat.JsonSchema, "response_format.json_schema", opts.Gemini.SupportsJSONSchemaModel(upstreamModelName))
 		}
+	}
+
+	if err := sharedgemini.ApplyGenerationConfig(c, &geminiRequest, info, textRequest); err != nil {
+		return nil, err
 	}
 
 	toolCallIDs := make(map[string]string)
@@ -422,4 +410,30 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	}
 
 	return &geminiRequest, nil
+}
+
+func mergeGeminiImageConfig(request dto.GeneralOpenAIRequest, google map[string]any) ([]byte, error) {
+	config := make(map[string]any)
+	for _, raw := range [][]byte{request.ImageConfig, request.ImageConfigSnake} {
+		if len(raw) == 0 {
+			continue
+		}
+		var fields map[string]any
+		if err := kitutil.Unmarshal(raw, &fields); err != nil {
+			return nil, reasoning.AsClientError(fmt.Errorf("invalid image config: %w", err))
+		}
+		for key, value := range fields {
+			config[key] = value
+		}
+	}
+	// The Google extension overrides individual keys, not the entire image config.
+	for _, key := range []string{"image_size", "aspect_ratio", "background", "task", "image_output_options"} {
+		if value, ok := google[key]; ok {
+			config[key] = value
+		}
+	}
+	if len(config) == 0 {
+		return nil, nil
+	}
+	return kitutil.Marshal(config)
 }

@@ -6,14 +6,19 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	relaydto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 )
 
 func ensureEstimatedImageUsageIfMissing(info *relaycommon.RelayInfo, request *dto.ImageRequest, usage *dto.Usage) bool {
-	if usage == nil || request == nil || imageUsageHasAnyTokens(usage) {
+	if usage == nil || request == nil {
 		return false
+	}
+	if imageUsageHasAnyTokens(usage) {
+		return info != nil && !info.PriceData.UsePrice && relaycommon.EstimateUnclassifiedUsage(usage)
 	}
 	modelName := strings.TrimSpace(request.Model)
 	if modelName == "" && info != nil {
@@ -127,98 +132,28 @@ func inputImageURLsCount(raw json.RawMessage) int {
 }
 
 func imageUsageHasAnyTokens(usage *dto.Usage) bool {
-	if usage == nil {
-		return false
-	}
-	return usage.PromptTokens != 0 ||
-		usage.CompletionTokens != 0 ||
-		usage.TotalTokens != 0 ||
-		usage.InputTokens != 0 ||
-		usage.OutputTokens != 0 ||
-		usage.PromptTokensDetails.TextTokens != 0 ||
-		usage.PromptTokensDetails.ImageTokens != 0 ||
-		usage.PromptTokensDetails.AudioTokens != 0 ||
-		usage.CompletionTokenDetails.TextTokens != 0 ||
-		usage.CompletionTokenDetails.ImageTokens != 0 ||
-		usage.CompletionTokenDetails.AudioTokens != 0
+	return relaydto.HasOpenAIUsageTokens(usage)
 }
 
 func imageResponseBodyWithUsage(body []byte, usage *dto.Usage) ([]byte, bool) {
 	if !imageUsageHasAnyTokens(usage) {
 		return nil, false
 	}
-
 	var payload map[string]json.RawMessage
 	if err := common.Unmarshal(body, &payload); err != nil || payload == nil {
 		return nil, false
 	}
-	if _, exists := payload["usage"]; exists {
-		return nil, false
+	if raw := payload["usage"]; len(raw) > 0 {
+		var existing dto.Usage
+		if err := common.Unmarshal(raw, &existing); err != nil || imageUsageHasAnyTokens(&existing) {
+			return nil, false
+		}
 	}
-
-	usageBytes, err := common.Marshal(imageAPIUsageFromUsage(usage))
+	encoded, err := openai.ImageUsageJSON(usage, payload["usage"])
 	if err != nil {
 		return nil, false
 	}
-	payload["usage"] = json.RawMessage(usageBytes)
-
+	payload["usage"] = encoded
 	updated, err := common.Marshal(payload)
-	if err != nil {
-		return nil, false
-	}
-	return updated, true
-}
-
-type imageAPIUsage struct {
-	InputTokens         int                  `json:"input_tokens"`
-	OutputTokens        int                  `json:"output_tokens"`
-	TotalTokens         int                  `json:"total_tokens"`
-	InputTokensDetails  imageAPITokenDetails `json:"input_tokens_details"`
-	OutputTokensDetails imageAPITokenDetails `json:"output_tokens_details"`
-}
-
-type imageAPITokenDetails struct {
-	TextTokens  int `json:"text_tokens"`
-	ImageTokens int `json:"image_tokens"`
-}
-
-func imageAPIUsageFromUsage(usage *dto.Usage) imageAPIUsage {
-	if usage == nil {
-		return imageAPIUsage{}
-	}
-	inputTokens := usage.InputTokens
-	if inputTokens == 0 {
-		inputTokens = usage.PromptTokens
-	}
-	outputTokens := usage.OutputTokens
-	if outputTokens == 0 {
-		outputTokens = usage.CompletionTokens
-	}
-	totalTokens := usage.TotalTokens
-	if totalTokens == 0 {
-		totalTokens = inputTokens + outputTokens
-	}
-	inputDetails := imageAPITokenDetails{
-		TextTokens:  usage.PromptTokensDetails.TextTokens,
-		ImageTokens: usage.PromptTokensDetails.ImageTokens,
-	}
-	if usage.InputTokensDetails != nil {
-		inputDetails.TextTokens = usage.InputTokensDetails.TextTokens
-		inputDetails.ImageTokens = usage.InputTokensDetails.ImageTokens
-	}
-	outputDetails := imageAPITokenDetails{
-		TextTokens:  usage.CompletionTokenDetails.TextTokens,
-		ImageTokens: usage.CompletionTokenDetails.ImageTokens,
-	}
-	if usage.OutputTokensDetails != nil {
-		outputDetails.TextTokens = usage.OutputTokensDetails.TextTokens
-		outputDetails.ImageTokens = usage.OutputTokensDetails.ImageTokens
-	}
-	return imageAPIUsage{
-		InputTokens:         inputTokens,
-		OutputTokens:        outputTokens,
-		TotalTokens:         totalTokens,
-		InputTokensDetails:  inputDetails,
-		OutputTokensDetails: outputDetails,
-	}
+	return updated, err == nil
 }

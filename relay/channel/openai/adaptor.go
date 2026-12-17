@@ -720,17 +720,49 @@ func detectImageMimeType(filename string) string {
 }
 
 func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.OpenAIResponsesRequest) (any, error) {
-	//  转换模型推理力度后缀
-	effort, originModel := reasoning.ParseOpenAIReasoningEffortFromModelSuffix(request.Model)
+	var origin string
+	if info != nil {
+		origin = info.OriginModelName
+	}
+	model, effort := openAIModelAndEffort(origin, request.Model)
+	request.Model = model
+	if info != nil && info.RelayMode == relayconstant.RelayModeResponsesCompact {
+		// Compact accepts the base model but has no reasoning controls.
+		effort = ""
+		request.Reasoning = nil
+	}
+	if request.Reasoning != nil {
+		copied := *request.Reasoning
+		request.Reasoning = &copied
+	}
 	if effort != "" {
 		if request.Reasoning == nil {
-			request.Reasoning = &dto.Reasoning{
-				Effort: effort,
-			}
-		} else {
-			request.Reasoning.Effort = effort
+			request.Reasoning = &dto.Reasoning{}
 		}
-		request.Model = originModel
+		request.Reasoning.Effort = effort
+	}
+	if dto.GPT6SupportsMaxEffort(model) {
+		if info != nil && info.ChannelMeta != nil {
+			info.UpstreamModelName = model
+		}
+		if err := filterGPT6ResponsesSampling(&request); err != nil {
+			return nil, err
+		}
+		if request.Reasoning != nil {
+			openRouter := info != nil && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenRouter
+			request.Reasoning.Effort = gpt6Effort(model, request.Reasoning.Effort, openRouter)
+		}
+		if dto.IsOpenAIGPT63Model(model) {
+			if request.ServiceTier == "ultrafast" {
+				request.ServiceTier = ""
+			}
+			if r := request.Reasoning; r != nil && common.JsonRawMessageToString(r.Mode) == "pro" {
+				r.Mode = nil
+				if r.Effort == "" && r.Summary == "" && len(r.Context) == 0 {
+					request.Reasoning = nil
+				}
+			}
+		}
 	}
 	if info != nil && request.Reasoning != nil && request.Reasoning.Effort != "" {
 		info.SetReasoningEffort(request.Reasoning.Effort)

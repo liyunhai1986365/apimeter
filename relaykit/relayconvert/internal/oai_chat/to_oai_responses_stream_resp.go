@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/tidwall/gjson"
 )
 
 type ChatToResponsesStreamEvent struct {
@@ -31,9 +32,11 @@ type ChatToResponsesStreamState struct {
 	incompleteDetails *dto.IncompleteDetails
 	sentCreated       bool
 	finalized         bool
+	unresolvedTools   bool
 	nextOutputIndex   int
 	nextTextID        int
 	nextReasoningID   int
+	nextToolID        int
 	outputOrder       []chatToResponsesOutputRef
 	choices           map[int]*chatToResponsesStreamChoice
 	choiceOrder       []*chatToResponsesStreamChoice
@@ -42,7 +45,7 @@ type ChatToResponsesStreamState struct {
 // Keep builders behind a pointer: switching choices must never copy a live
 // strings.Builder, and late annotations must return to the original choice.
 type chatToResponsesStreamChoice struct {
-	annotations      []any
+	parts            []dto.ResponsesOutputContent
 	finishedStatus   string
 	textOutputIndex  int
 	textStarted      bool
@@ -57,12 +60,14 @@ type chatToResponsesStreamChoice struct {
 	reasoningID      int
 	closedReasonings []dto.ResponsesOutput
 	toolsByIndex     map[int]*chatToResponsesStreamTool
+	toolsByID        map[string]*chatToResponsesStreamTool
 	text             strings.Builder
 	reasoning        strings.Builder
 }
 
 type chatToResponsesStreamTool struct {
 	Custom      bool
+	Announced   bool
 	ChatIndex   int
 	OutputIndex int
 	ID          string
@@ -74,6 +79,7 @@ type chatToResponsesStreamTool struct {
 type chatToResponsesOutputRef struct {
 	Kind      string
 	ToolIndex int
+	Tool      *chatToResponsesStreamTool
 	Segment   int
 	Choice    *chatToResponsesStreamChoice
 }
@@ -94,6 +100,7 @@ func newChatToResponsesStreamChoice() *chatToResponsesStreamChoice {
 		textOutputIndex: -1,
 		reasoningIndex:  -1,
 		toolsByIndex:    make(map[int]*chatToResponsesStreamTool),
+		toolsByID:       make(map[string]*chatToResponsesStreamTool),
 	}
 }
 
@@ -116,9 +123,13 @@ func ChatCompletionsStreamChunkToResponsesEvents(chunk *dto.ChatCompletionsStrea
 
 	events := state.ensureCreated()
 	for _, choice := range chunk.Choices {
+		text := choice.Delta.GetContentString() + chatAudioTranscript(choice.Delta.Audio)
+		legacy := chatLegacyFunction(choice.Delta.FunctionCall)
+		refusal := choice.Delta.Refusal
+		hasRefusal := refusal != nil && *refusal != ""
+		state.selectChoice(choice.Index)
 		if state.DeferChoiceFinish {
-			state.selectChoice(choice.Index)
-			if state.finishedStatus != "" && (choice.Delta.GetReasoningContent() != "" || choice.Delta.GetContentString() != "" || len(choice.Delta.ToolCalls) > 0) {
+			if state.finishedStatus != "" && (choice.Delta.GetReasoningContent() != "" || text != "" || hasRefusal || legacy != nil || len(choice.Delta.ToolCalls) > 0) {
 				// Actual new output starts another segment. Annotation-only
 				// chunks still belong to the finished, but not yet closed, one.
 				events = append(events, state.doneChoiceEvents()...)
@@ -128,20 +139,37 @@ func ChatCompletionsStreamChunkToResponsesEvents(chunk *dto.ChatCompletionsStrea
 		if choice.Delta.GetReasoningContent() != "" {
 			events = append(events, state.appendReasoningDelta(choice.Delta.GetReasoningContent())...)
 		}
-		if choice.Delta.GetContentString() != "" {
-			events = append(events, state.appendTextDelta(choice.Delta.GetContentString())...)
+		if text != "" {
+			events = append(events, state.appendContentDelta("output_text", text)...)
 		}
 
 		for _, annotation := range chatAnnotationsToResponses(choice.Delta.Annotations) {
-			events = append(events, state.startText()...)
-			index := len(state.annotations)
-			state.annotations = append(state.annotations, annotation)
+			// Refusals cannot carry citations. Do not invent an empty text
+			// part when a provider attaches metadata to a refusal alone.
+			if text == "" && (hasRefusal || !state.textDone && len(state.parts) > 0 && state.parts[len(state.parts)-1].Type == "refusal") {
+				continue
+			}
+			events = append(events, state.startContent("output_text")...)
+			contentIndex := len(state.parts) - 1
+			part := &state.parts[contentIndex]
+			index := len(part.Annotations)
+			part.Annotations = append(part.Annotations, annotation)
 			events = append(events, responsesStreamEvent("response.output_text.annotation.added", dto.ResponsesStreamResponse{
-				OutputIndex: intPtr(state.textOutputIndex), ContentIndex: intPtr(0), ItemID: state.messageID(), AnnotationIndex: intPtr(index), Annotation: annotation,
+				OutputIndex: intPtr(state.textOutputIndex), ContentIndex: intPtr(contentIndex), ItemID: state.messageID(), AnnotationIndex: intPtr(index), Annotation: annotation,
 			}))
 		}
-		for _, toolCall := range choice.Delta.ToolCalls {
-			toolEvents, err := state.appendToolCallDelta(toolCall)
+		if hasRefusal {
+			events = append(events, state.appendContentDelta("refusal", *refusal)...)
+		}
+		toolCalls := choice.Delta.ToolCalls
+		if legacy != nil {
+			toolCalls = append([]dto.ToolCallResponse{{Index: intPtr(-1), Function: *legacy}}, toolCalls...)
+		}
+		for position, toolCall := range toolCalls {
+			if legacy != nil {
+				position--
+			}
+			toolEvents, err := state.appendToolCallDelta(position, toolCall)
 			if err != nil {
 				return nil, err
 			}
@@ -236,42 +264,52 @@ func (s *ChatToResponsesStreamState) UsageText() string {
 		if ref.Kind != "message" {
 			continue
 		}
+		parts := ref.Choice.parts
 		if ref.Segment < len(ref.Choice.closedMessages) {
-			text.WriteString(ref.Choice.closedMessages[ref.Segment].Content[0].Text)
-		} else {
-			text.WriteString(ref.Choice.text.String())
+			parts = ref.Choice.closedMessages[ref.Segment].Content
+		}
+		for _, part := range parts {
+			text.WriteString(part.Text)
+			text.WriteString(part.Refusal)
 		}
 	}
 	return text.String()
 }
 
-func (s *ChatToResponsesStreamState) appendTextDelta(delta string) []ChatToResponsesStreamEvent {
-	events := s.startText()
+func (s *ChatToResponsesStreamState) appendContentDelta(kind, delta string) []ChatToResponsesStreamEvent {
+	events := s.startContent(kind)
+	index := len(s.parts) - 1
 	s.text.WriteString(delta)
-	events = append(events, responsesStreamEvent(responsesEventOutputTextDelta, dto.ResponsesStreamResponse{
-		Type:         responsesEventOutputTextDelta,
+	event := responsesEventOutputTextDelta
+	if kind == "refusal" {
+		event = responsesEventRefusalDelta
+		s.parts[index].Refusal = s.text.String()
+	} else {
+		s.parts[index].Text = s.text.String()
+	}
+	events = append(events, responsesStreamEvent(event, dto.ResponsesStreamResponse{
 		OutputIndex:  intPtr(s.textOutputIndex),
-		ContentIndex: intPtr(0),
+		ContentIndex: intPtr(index),
 		Delta:        delta,
 		ItemID:       s.messageID(),
 	}))
 	return events
 }
 
-func (s *ChatToResponsesStreamState) startText() []ChatToResponsesStreamEvent {
+func (s *ChatToResponsesStreamState) startContent(kind string) []ChatToResponsesStreamEvent {
+	var events []ChatToResponsesStreamEvent
 	if s.textDone {
 		s.textSegment++
 		s.textStarted = false
 		s.textDone = false
-		s.text.Reset()
-		s.annotations = nil
+		s.parts = nil
 	}
 	if !s.textStarted {
 		s.textStarted = true
 		s.textID = s.nextTextID
 		s.nextTextID++
 		s.textOutputIndex = s.nextIndex(chatToResponsesOutputRef{Kind: "message", Segment: s.textSegment})
-		return []ChatToResponsesStreamEvent{responsesStreamEvent(responsesEventOutputItemAdded, dto.ResponsesStreamResponse{
+		events = append(events, responsesStreamEvent(responsesEventOutputItemAdded, dto.ResponsesStreamResponse{
 			Type:        responsesEventOutputItemAdded,
 			OutputIndex: intPtr(s.textOutputIndex),
 			Item: &dto.ResponsesOutput{
@@ -281,9 +319,44 @@ func (s *ChatToResponsesStreamState) startText() []ChatToResponsesStreamEvent {
 				Role:    "assistant",
 				Content: []dto.ResponsesOutputContent{},
 			},
-		})}
+		}))
 	}
-	return nil
+	if n := len(s.parts); n > 0 {
+		if s.parts[n-1].Type == kind {
+			return events
+		}
+		events = append(events, s.doneContent()...)
+	}
+	s.text.Reset()
+	part := dto.ResponsesOutputContent{Type: kind}
+	if kind == "output_text" {
+		part.Annotations = []any{}
+	}
+	s.parts = append(s.parts, part)
+	return append(events, responsesStreamEvent("response.content_part.added", dto.ResponsesStreamResponse{
+		OutputIndex: intPtr(s.textOutputIndex), ContentIndex: intPtr(len(s.parts) - 1), ItemID: s.messageID(), Part: (*dto.ResponsesStreamPart)(&part),
+	}))
+}
+
+func (s *ChatToResponsesStreamState) doneContent() []ChatToResponsesStreamEvent {
+	index := len(s.parts) - 1
+	part := &s.parts[index]
+	payload := dto.ResponsesStreamResponse{
+		OutputIndex: intPtr(s.textOutputIndex), ContentIndex: intPtr(index), ItemID: s.messageID(),
+	}
+	done := payload
+	event := "response.output_text.done"
+	if part.Type == "refusal" {
+		event = "response.refusal.done"
+		done.Refusal = part.Refusal
+	} else {
+		done.Text = part.Text
+	}
+	payload.Part = (*dto.ResponsesStreamPart)(part)
+	return []ChatToResponsesStreamEvent{
+		responsesStreamEvent(event, done),
+		responsesStreamEvent("response.content_part.done", payload),
+	}
 }
 
 func (s *ChatToResponsesStreamState) appendReasoningDelta(delta string) []ChatToResponsesStreamEvent {
@@ -321,56 +394,104 @@ func (s *ChatToResponsesStreamState) appendReasoningDelta(delta string) []ChatTo
 	return events
 }
 
-func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallResponse) ([]ChatToResponsesStreamEvent, error) {
-	chatIndex := 0
+func (s *ChatToResponsesStreamState) appendToolCallDelta(chatIndex int, toolCall dto.ToolCallResponse) ([]ChatToResponsesStreamEvent, error) {
+	id := strings.TrimSpace(toolCall.ID)
 	if toolCall.Index != nil {
 		chatIndex = *toolCall.Index
+	} else if id != "" {
+		if known := s.toolsByID[id]; known != nil {
+			chatIndex = known.ChatIndex
+		} else if other := s.toolsByIndex[chatIndex]; other != nil && other.ID != "" && other.ID != id {
+			for s.toolsByIndex[chatIndex] != nil {
+				chatIndex++
+			}
+		}
+	} else if chatIndex == 0 && len(s.toolsByIndex) == 1 {
+		for index := range s.toolsByIndex {
+			if index >= 0 {
+				chatIndex = index
+			}
+		}
 	}
 	tool := s.toolsByIndex[chatIndex]
-	events := make([]ChatToResponsesStreamEvent, 0, 2)
-	if tool == nil {
-		tool = &chatToResponsesStreamTool{
-			ChatIndex:   chatIndex,
-			OutputIndex: s.nextIndex(chatToResponsesOutputRef{Kind: "tool", ToolIndex: chatIndex}),
-			ID:          strings.TrimSpace(toolCall.ID),
-			Name:        strings.TrimSpace(toolCall.Function.Name),
-		}
-		if tool.ID == "" {
-			idIndex := chatIndex
-			if s.DeferChoiceFinish {
-				idIndex = tool.OutputIndex
-			}
-			tool.ID = fmt.Sprintf("%s_call_%d", s.ID, idIndex)
-		}
-
-		tool.Custom = s.Tools.IsCustomTool(tool.Name)
+	if tool == nil || tool.DoneStatus != "" {
+		tool = &chatToResponsesStreamTool{ChatIndex: chatIndex}
 		s.toolsByIndex[chatIndex] = tool
+	}
+	if id != "" {
+		if tool.ID != "" && tool.ID != id {
+			return nil, fmt.Errorf("tool-call stream index %d changed id", chatIndex)
+		}
+		tool.ID = id
+		s.toolsByID[id] = tool
+	}
+	name := dto.MergeChatToolName(tool.Name, toolCall.Function.Name)
+	if tool.Announced && name != tool.Name {
+		return nil, fmt.Errorf("tool-call stream index %d changed name after announcement", chatIndex)
+	}
+	tool.Name = name
+	delta := toolCall.Function.Arguments
+	tool.Arguments.WriteString(delta)
+	// Names can span several chunks. Wait for the argument boundary and an
+	// upstream ID before announcing. ID-less calls use a fallback at finish.
+	if tool.ID == "" || tool.Name == "" || delta == "" {
+		return nil, nil
+	}
+	if !tool.Announced && toolCall.Function.Name != "" && !gjson.Valid(tool.Arguments.String()) {
+		// A provider can fragment both name and arguments in the same frame.
+		// Wait for the next fragment before freezing the public tool name.
+		return nil, nil
+	}
+	var events []ChatToResponsesStreamEvent
+	if !tool.Announced {
+		// Parallel calls may send their arguments in reverse order. Announce
+		// earlier named slots first without reserving slots for placeholders.
+		for _, earlier := range s.sortedTools() {
+			if earlier == tool {
+				break
+			}
+			if !earlier.Announced && earlier.DoneStatus == "" && earlier.ID != "" && earlier.Name != "" {
+				if earlier.Arguments.Len() > 0 {
+					return events, nil
+				}
+				events = append(events, s.emitToolDelta(earlier, "")...)
+			}
+		}
+	}
+	return append(events, s.emitToolDelta(tool, delta)...), nil
+}
+
+func (s *ChatToResponsesStreamState) emitToolDelta(tool *chatToResponsesStreamTool, delta string) []ChatToResponsesStreamEvent {
+	var events []ChatToResponsesStreamEvent
+	if !tool.Announced {
+		tool.Announced = true
+		tool.OutputIndex = s.nextIndex(chatToResponsesOutputRef{Kind: "tool", Tool: tool})
+		if tool.ID == "" {
+			tool.ID = fmt.Sprintf("%s_call_%d", s.ID, s.nextToolID)
+		}
+		s.nextToolID++
+		tool.Custom = s.Tools.IsCustomTool(tool.Name)
+		item := s.toolOutput(tool, "in_progress")
+		if tool.Custom {
+			item.Input = new(string)
+		} else {
+			item.Arguments = chatArgumentsRawMessage("")
+		}
 		events = append(events, responsesStreamEvent(responsesEventOutputItemAdded, dto.ResponsesStreamResponse{
-			OutputIndex: intPtr(tool.OutputIndex), ItemID: tool.ID, Item: s.toolOutput(tool, "in_progress"),
+			OutputIndex: intPtr(tool.OutputIndex), ItemID: tool.ID, Item: item,
+		}))
+		delta = tool.Arguments.String()
+	}
+	if !tool.Custom && delta != "" {
+		events = append(events, responsesStreamEvent(responsesEventFunctionArgsDelta, dto.ResponsesStreamResponse{
+			OutputIndex: intPtr(tool.OutputIndex), ItemID: tool.ID, Delta: delta,
 		}))
 	}
-	if strings.TrimSpace(toolCall.ID) != "" {
-		tool.ID = strings.TrimSpace(toolCall.ID)
-	}
-	if strings.TrimSpace(toolCall.Function.Name) != "" {
-		tool.Name = strings.TrimSpace(toolCall.Function.Name)
-	}
-	if toolCall.Function.Arguments != "" {
-		tool.Arguments.WriteString(toolCall.Function.Arguments)
-		if !tool.Custom {
-			events = append(events, responsesStreamEvent(responsesEventFunctionArgsDelta, dto.ResponsesStreamResponse{
-				Type:        responsesEventFunctionArgsDelta,
-				OutputIndex: intPtr(tool.OutputIndex),
-				ItemID:      tool.ID,
-				Delta:       toolCall.Function.Arguments,
-			}))
-		}
-	}
-	return events, nil
+	return events
 }
 
 func (s *ChatToResponsesStreamState) doneDeltaEvents() []ChatToResponsesStreamEvent {
-	if !s.DeferChoiceFinish {
+	if len(s.choiceOrder) == 0 {
 		return s.doneChoiceEvents()
 	}
 	active := s.chatToResponsesStreamChoice
@@ -385,6 +506,9 @@ func (s *ChatToResponsesStreamState) doneDeltaEvents() []ChatToResponsesStreamEv
 
 func (s *ChatToResponsesStreamState) doneChoiceEvents() []ChatToResponsesStreamEvent {
 	events := make([]ChatToResponsesStreamEvent, 0)
+	// A later segment can reuse the same tool index.
+	unresolved := s.chatToResponsesStreamChoice.hasUnresolvedTools()
+	s.unresolvedTools = s.unresolvedTools || unresolved
 	status := s.outputStatus()
 	if s.finishedStatus != "" {
 		// A failed tail must not change the upstream finish of another
@@ -395,12 +519,7 @@ func (s *ChatToResponsesStreamState) doneChoiceEvents() []ChatToResponsesStreamE
 		s.textDone = true
 		message := s.messageOutput(status)
 		s.closedMessages = append(s.closedMessages, *message)
-		events = append(events, responsesStreamEvent("response.output_text.done", dto.ResponsesStreamResponse{
-			Type:         "response.output_text.done",
-			OutputIndex:  intPtr(s.textOutputIndex),
-			ContentIndex: intPtr(0),
-			ItemID:       s.messageID(),
-		}))
+		events = append(events, s.doneContent()...)
 		events = append(events, responsesStreamEvent(responsesEventOutputItemDone, dto.ResponsesStreamResponse{
 			Type:        responsesEventOutputItemDone,
 			OutputIndex: intPtr(s.textOutputIndex),
@@ -432,6 +551,12 @@ func (s *ChatToResponsesStreamState) doneChoiceEvents() []ChatToResponsesStreamE
 			continue
 		}
 		tool.DoneStatus = status
+		if tool.Name == "" || (tool.ChatIndex == -1 && s.mergeLegacyTool(tool, !unresolved)) {
+			continue
+		}
+		if !tool.Announced {
+			events = append(events, s.emitToolDelta(tool, "")...)
+		}
 
 		if tool.Custom {
 			input := customToolInputFromArguments(tool.Arguments.String())
@@ -444,6 +569,7 @@ func (s *ChatToResponsesStreamState) doneChoiceEvents() []ChatToResponsesStreamE
 				Type:        responsesEventFunctionArgsDone,
 				OutputIndex: intPtr(tool.OutputIndex),
 				ItemID:      tool.ID,
+				Arguments:   chatArgumentsRawMessage(tool.Arguments.String()),
 			}))
 		}
 		events = append(events, responsesStreamEvent(responsesEventOutputItemDone, dto.ResponsesStreamResponse{
@@ -453,6 +579,48 @@ func (s *ChatToResponsesStreamState) doneChoiceEvents() []ChatToResponsesStreamE
 		}))
 	}
 	return events
+}
+
+func (s *ChatToResponsesStreamState) HasUnresolvedChatTools() bool {
+	if s.unresolvedTools {
+		return true
+	}
+	for _, choice := range s.choiceOrder {
+		if choice.hasUnresolvedTools() {
+			return true
+		}
+	}
+	return false
+}
+
+func (choice *chatToResponsesStreamChoice) hasUnresolvedTools() bool {
+	var check chatToolNameCheck
+	if legacy := choice.toolsByIndex[-1]; legacy != nil && legacy.DoneStatus == "" {
+		check.legacyName, check.legacyArgs = legacy.Name, legacy.Arguments.String()
+	}
+	for index, call := range choice.toolsByIndex {
+		if index >= 0 && call.DoneStatus == "" {
+			check.observeModern(call.Name, call.Arguments.String())
+		}
+	}
+	return check.unresolved()
+}
+
+// Some gateways mirror the same call in both Chat APIs. Compare the full
+// arguments at close so different chunk boundaries do not create two calls.
+func (s *ChatToResponsesStreamState) mergeLegacyTool(legacy *chatToResponsesStreamTool, canSupplyName bool) bool {
+	for index, call := range s.toolsByIndex {
+		if index < 0 || call.DoneStatus != "" || call.Arguments.String() != legacy.Arguments.String() {
+			continue
+		}
+		if canSupplyName && call.Name == "" && strings.TrimSpace(call.Arguments.String()) != "" {
+			call.Name = legacy.Name
+		}
+		if call.Name == legacy.Name {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *ChatToResponsesStreamState) applyFinishReason(finishReason string) {
@@ -475,9 +643,7 @@ func (s *ChatToResponsesStreamState) finalResponse() *dto.OpenAIResponsesRespons
 		case "hosted":
 			output = append(output, s.hosted[ref.ToolIndex])
 		case "tool":
-			if tool := ref.Choice.toolsByIndex[ref.ToolIndex]; tool != nil {
-				output = append(output, *s.toolOutput(tool, tool.DoneStatus))
-			}
+			output = append(output, *s.toolOutput(ref.Tool, ref.Tool.DoneStatus))
 		}
 	}
 	return &dto.OpenAIResponsesResponse{
@@ -541,17 +707,11 @@ func (s *ChatToResponsesStreamState) reasoningID() string {
 
 func (s *ChatToResponsesStreamState) messageOutput(status string) *dto.ResponsesOutput {
 	return &dto.ResponsesOutput{
-		Type:   responsesOutputTypeMessage,
-		ID:     s.messageID(),
-		Status: status,
-		Role:   "assistant",
-		Content: []dto.ResponsesOutputContent{
-			{
-				Type:        "output_text",
-				Text:        s.text.String(),
-				Annotations: append([]any{}, s.annotations...),
-			},
-		},
+		Type:    responsesOutputTypeMessage,
+		ID:      s.messageID(),
+		Status:  status,
+		Role:    "assistant",
+		Content: s.parts,
 	}
 }
 

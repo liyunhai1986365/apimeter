@@ -656,7 +656,7 @@ func ApplyFetchedImageTask(ctx context.Context, task *model.Task, body []byte) e
 	task.Progress = newProgress
 	task.FailReason = failReason
 	task.Data = normalizedBody
-	if resultURL != "" {
+	if resultURL != "" || newStatus == model.TaskStatusSuccess || newStatus == model.TaskStatusFailure {
 		task.PrivateData.ResultURL = resultURL
 	}
 	if upstream.CreateTime != 0 {
@@ -673,7 +673,7 @@ func ApplyFetchedImageTask(ctx context.Context, task *model.Task, body []byte) e
 
 	var won bool
 	if newStatus == model.TaskStatusSuccess && snap.Status != newStatus {
-		won, err = CompleteImageTask(ctx, task, snap.Status, upstream, body)
+		won, err = CompleteImageTask(ctx, task, snap.Status, upstream, normalizedBody)
 	} else if newStatus == model.TaskStatusFailure {
 		won, err = refundTaskQuota(ctx, task, snap.Status, task.FailReason, false)
 	} else {
@@ -734,7 +734,75 @@ func normalizeImageTaskResponseBody(task *model.Task, body []byte) (taskdto.Imag
 	if err := common.Unmarshal(body, &upstream); err != nil {
 		return upstream, nil, err
 	}
-	return upstream, body, nil
+	if err := relaycommon.NormalizeImageUsage(upstream.Usage, body); err != nil {
+		return upstream, nil, err
+	}
+	// SQL exports read the stored usage, including its provider-specific aliases.
+	body, err := relaycommon.CorrectImageUsageDetails(body, upstream.Usage)
+	if err != nil {
+		return upstream, nil, err
+	}
+	status, _, _, _ := normalizeImageTaskResult(upstream)
+	// Legacy providers may return a terminal state without an image list.
+	if status != model.TaskStatusSuccess || len(upstream.Data.Images) == 0 {
+		return upstream, body, nil
+	}
+	images := upstream.Data.Images
+	changed := false
+	for i := range images {
+		image := &images[i]
+		if ref := strings.TrimSpace(image.URL); ref != "" && !IsGeneratedImageURL(ref) {
+			if _, _, err := DecodeGeneratedImageBase64(ref); err != nil {
+				image.URL, changed = "", true
+			}
+		}
+		if data := strings.TrimSpace(image.B64Json); data != "" {
+			if _, _, err := DecodeGeneratedImageBase64(data); err != nil {
+				image.B64Json, changed = "", true
+			}
+		}
+		if strings.TrimSpace(image.URL) == "" && strings.TrimSpace(image.B64Json) == "" {
+			changed = true
+		}
+	}
+	if !changed {
+		return upstream, body, nil
+	}
+	// Rebuild only changed lists, retaining provider extensions and exact numbers.
+	var wire struct {
+		Data struct {
+			Images []map[string]json.RawMessage `json:"images"`
+		} `json:"data"`
+	}
+	if err := common.Unmarshal(body, &wire); err != nil {
+		return upstream, nil, err
+	}
+	kept := wire.Data.Images[:0]
+	for i, image := range images {
+		item := wire.Data.Images[i]
+		if strings.TrimSpace(image.URL) == "" {
+			delete(item, "url")
+		}
+		if strings.TrimSpace(image.B64Json) == "" {
+			delete(item, "b64_json")
+		}
+		if len(item["url"]) == 0 && len(item["b64_json"]) == 0 {
+			continue
+		}
+		images[len(kept)] = image
+		kept = append(kept, item)
+	}
+	upstream.Data.Images = images[:len(kept)]
+	if len(kept) == 0 {
+		upstream.State = "failed"
+		upstream.ID = task.TaskID
+		upstream.Usage = nil
+		upstream.Error = map[string]any{"code": "invalid_image", "message": "image task returned no valid images"}
+		data, err := common.Marshal(upstream)
+		return upstream, data, err
+	}
+	data, err := sjson.SetBytes(body, "data.images", kept)
+	return upstream, data, err
 }
 
 func normalizeImageTaskResult(resp taskdto.ImageTaskResponse) (model.TaskStatus, string, string, string) {

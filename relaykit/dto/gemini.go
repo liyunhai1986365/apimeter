@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -10,6 +11,14 @@ import (
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
+
+func IsGeminiNanoBananaModel(model string) bool {
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case "gemini-nano-banana-3", "gemini-nano-banana-2.1":
+		return true
+	}
+	return false
+}
 
 type GeminiChatRequest struct {
 	Requests           []GeminiChatRequest        `json:"requests,omitempty"` // For batch requests
@@ -29,9 +38,10 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 	type Alias GeminiChatRequest
 	var aux struct {
 		Alias
-		OutputConfigSnake      json.RawMessage    `json:"output_config,omitempty"`
-		SystemInstructionSnake *GeminiChatContent `json:"system_instruction,omitempty"`
-		ContinuationTokenSnake json.RawMessage    `json:"continuation_token,omitempty"`
+		GenerationConfigSnake  *GeminiChatGenerationConfig `json:"generation_config,omitempty"`
+		OutputConfigSnake      json.RawMessage             `json:"output_config,omitempty"`
+		SystemInstructionSnake *GeminiChatContent          `json:"system_instruction,omitempty"`
+		ContinuationTokenSnake json.RawMessage             `json:"continuation_token,omitempty"`
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -40,6 +50,9 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 
 	*r = GeminiChatRequest(aux.Alias)
 
+	if aux.GenerationConfigSnake != nil {
+		r.GenerationConfig = *aux.GenerationConfigSnake
+	}
 	if aux.OutputConfigSnake != nil {
 		r.OutputConfig = aux.OutputConfigSnake
 	}
@@ -123,10 +136,15 @@ func (r *GeminiChatRequest) GetTokenCountMeta() *types.TokenCountMeta {
 			}
 			for _, media := range mediaParts {
 				source := media.InlineData.ToFileSource()
-				if source == nil {
+				var mimeType string
+				if source != nil {
+					mimeType = media.InlineData.MimeType
+				} else if file := media.FileData; file != nil && file.FileUri != "" && strings.HasPrefix(strings.ToLower(file.MimeType), "image/") {
+					source = types.NewURLFileSource(file.FileUri)
+					mimeType = strings.ToLower(file.MimeType)
+				} else {
 					continue
 				}
-				mimeType := media.InlineData.MimeType
 				var fileType types.FileType
 				if strings.HasPrefix(mimeType, "image/") {
 					fileType = types.FileTypeImage
@@ -337,6 +355,26 @@ type GeminiFileData struct {
 	FileUri  string `json:"fileUri,omitempty"`
 }
 
+func (f *GeminiFileData) UnmarshalJSON(data []byte) error {
+	type Alias GeminiFileData
+	var aux struct {
+		Alias
+		MimeTypeSnake string `json:"mime_type"`
+		FileURISnake  string `json:"file_uri"`
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*f = GeminiFileData(aux.Alias)
+	if aux.MimeTypeSnake != "" {
+		f.MimeType = aux.MimeTypeSnake
+	}
+	if aux.FileURISnake != "" {
+		f.FileUri = aux.FileURISnake
+	}
+	return nil
+}
+
 type GeminiPart struct {
 	Text             string                  `json:"text,omitempty"`
 	Thought          bool                    `json:"thought,omitempty"`
@@ -354,15 +392,18 @@ type GeminiPart struct {
 	CodeExecutionResult *GeminiPartCodeExecutionResult `json:"codeExecutionResult,omitempty"`
 }
 
-// UnmarshalJSON custom unmarshaler for GeminiPart to support snake_case and camelCase for InlineData
+// UnmarshalJSON accepts snake_case aliases for input media and metadata.
 func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	// Alias to avoid recursion during unmarshalling
 	type Alias GeminiPart
 	var aux struct {
 		Alias
-		InlineDataSnake      *GeminiInlineData `json:"inline_data,omitempty"`
-		ImageMetadataSnake   json.RawMessage   `json:"image_metadata,omitempty"`
-		MediaProcessingSnake json.RawMessage   `json:"media_processing,omitempty"`
+		InlineDataSnake       *GeminiInlineData `json:"inline_data,omitempty"`
+		FileDataSnake         *GeminiFileData   `json:"file_data,omitempty"`
+		MediaResolutionSnake  json.RawMessage   `json:"media_resolution,omitempty"`
+		ThoughtSignatureSnake json.RawMessage   `json:"thought_signature,omitempty"`
+		ImageMetadataSnake    json.RawMessage   `json:"image_metadata,omitempty"`
+		MediaProcessingSnake  json.RawMessage   `json:"media_processing,omitempty"`
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -378,11 +419,22 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	} else if aux.InlineData != nil { // Fallback to camelCase from Alias
 		p.InlineData = aux.InlineData
 	}
+	if aux.FileDataSnake != nil {
+		p.FileData = aux.FileDataSnake
+	}
+	if aux.MediaResolutionSnake != nil {
+		p.MediaResolution = aux.MediaResolutionSnake
+	}
+	if aux.ThoughtSignatureSnake != nil {
+		p.ThoughtSignature = aux.ThoughtSignatureSnake
+	}
 	if aux.MediaProcessingSnake != nil {
 		p.MediaProcessing = aux.MediaProcessingSnake
 	}
-	if aux.ImageMetadataSnake != nil {
+	if aux.ImageMetadataSnake != nil && !bytes.Equal(aux.ImageMetadataSnake, []byte("null")) {
 		p.ImageMetadata = aux.ImageMetadataSnake
+	} else if bytes.Equal(p.ImageMetadata, []byte("null")) {
+		p.ImageMetadata = nil
 	}
 	// Other fields like Text, FunctionCall etc. are already populated via aux.Alias
 
@@ -431,6 +483,7 @@ type GeminiChatGenerationConfig struct {
 	MediaProcessing            json.RawMessage       `json:"mediaProcessing,omitempty"`
 	Seed                       *int64                `json:"seed,omitempty"`
 	ResponseModalities         []string              `json:"responseModalities,omitempty"`
+	ResponseFormat             json.RawMessage       `json:"responseFormat,omitempty"`
 	ThinkingConfig             *GeminiThinkingConfig `json:"thinkingConfig,omitempty"`
 	SpeechConfig               json.RawMessage       `json:"speechConfig,omitempty"` // RawMessage to allow flexible speech config
 	ImageConfig                json.RawMessage       `json:"imageConfig,omitempty"`  // RawMessage to allow flexible image config
@@ -456,6 +509,7 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 		MediaResolutionSnake            MediaResolution       `json:"media_resolution,omitempty"`
 		MediaProcessingSnake            json.RawMessage       `json:"media_processing,omitempty"`
 		ResponseModalitiesSnake         []string              `json:"response_modalities,omitempty"`
+		ResponseFormatSnake             json.RawMessage       `json:"response_format,omitempty"`
 		ThinkingConfigSnake             *GeminiThinkingConfig `json:"thinking_config,omitempty"`
 		SpeechConfigSnake               json.RawMessage       `json:"speech_config,omitempty"`
 		ImageConfigSnake                json.RawMessage       `json:"image_config,omitempty"`
@@ -512,6 +566,9 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 	}
 	if len(aux.ResponseModalitiesSnake) > 0 {
 		c.ResponseModalities = aux.ResponseModalitiesSnake
+	}
+	if len(aux.ResponseFormatSnake) > 0 {
+		c.ResponseFormat = aux.ResponseFormatSnake
 	}
 	if aux.ThinkingConfigSnake != nil {
 		c.ThinkingConfig = aux.ThinkingConfigSnake

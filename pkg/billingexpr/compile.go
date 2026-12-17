@@ -214,6 +214,11 @@ func compileFromCacheByHash(exprStr, hash string) (*vm.Program, error) {
 }
 
 func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
+	// Older billing snapshots may omit the precomputed hash. Distinct
+	// expressions must never share the empty cache key.
+	if hash == "" {
+		hash = ExprHashString(exprStr)
+	}
 	cacheMu.RLock()
 	if entry, ok := cache[hash]; ok {
 		cacheMu.RUnlock()

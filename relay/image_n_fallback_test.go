@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -110,6 +111,70 @@ func TestShouldSplitImageNAfterError(t *testing.T) {
 	workerInfo := *info
 	workerInfo.IsAsyncImageRequest = true
 	require.True(t, shouldSplitImageNAfterError(workerContext, relayconstant.RelayModeImagesGenerations, &workerInfo, request, currentError))
+}
+
+func TestSubmitSplitImageRequestsPreservesAllReturnedImages(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	service.InitHttpClient()
+	for _, partialFailure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial_failure=%t", partialFailure), func(t *testing.T) {
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				call := calls.Add(1)
+				if partialFailure && call == 2 {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"error":{"message":"generation failed","type":"server_error"}}`))
+					return
+				}
+				data := make([]map[string]any, 4)
+				for i := range data {
+					data[i] = map[string]any{"b64_json": imageTaskTestPNGBase64, "revised_prompt": fmt.Sprintf("%d-%d", call, i)}
+				}
+				body, err := common.Marshal(map[string]any{
+					"data":  data,
+					"usage": map[string]any{"input_tokens": 2, "output_tokens": 8, "total_tokens": 10},
+				})
+				require.NoError(t, err)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(body)
+			}))
+			defer upstream.Close()
+			request := &dto.ImageRequest{Model: "gpt-image-2", N: common.GetPointer(uint(2))}
+			info := &relaycommon.RelayInfo{
+				RelayMode:      relayconstant.RelayModeImagesGenerations,
+				RequestURLPath: "/v1/images/generations",
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ApiType: constant.APITypeOpenAI, ChannelType: constant.ChannelTypeOpenAI,
+					ChannelBaseUrl: upstream.URL, ApiKey: "sk-test", UpstreamModelName: request.Model,
+				},
+			}
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			capture, usage, apiErr := submitSplitImageRequests(c, info, request, c.Writer, "")
+			require.Nil(t, apiErr)
+			require.NoError(t, capture.WriteCaptured())
+			successfulCalls := 2
+			if partialFailure {
+				successfulCalls = 1
+			}
+			images := gjson.GetBytes(recorder.Body.Bytes(), "data").Array()
+			require.Len(t, images, successfulCalls*4)
+			require.Equal(t, uint(successfulCalls*4), *request.N)
+			require.Equal(t, successfulCalls*10, usage.TotalTokens)
+			var actual, expected []string
+			for _, item := range images {
+				actual = append(actual, item.Get("revised_prompt").String())
+				require.Equal(t, imageTaskTestPNGBase64, item.Get("b64_json").String())
+			}
+			for call := 1; call <= successfulCalls; call++ {
+				for i := 0; i < 4; i++ {
+					expected = append(expected, fmt.Sprintf("%d-%d", call, i))
+				}
+			}
+			require.ElementsMatch(t, expected, actual)
+		})
+	}
 }
 
 func TestSubmitSplitImageRequestsAggregatesOfficialResponse(t *testing.T) {
@@ -270,13 +335,139 @@ func TestApplySplitImageSuccessCountDoesNotDoubleCountRatioBilling(t *testing.T)
 		BillingRequestInput: &billingexpr.RequestInput{Body: []byte(`{"n":3,"quality":"high"}`)},
 	}
 
-	applySplitImageSuccessCount(nil, info, request, 2)
+	applySplitImageSuccessCount(info, request, 2)
 
 	require.Equal(t, uint(2), *request.N)
 	_, hasN := info.PriceData.OtherRatios["n"]
 	require.False(t, hasN)
 	require.Equal(t, float64(2), info.PriceData.OtherRatios["quality"])
 	require.Equal(t, int64(2), gjson.GetBytes(info.BillingRequestInput.Body, "n").Int())
+}
+
+func TestSplitImageFinalCount(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, path string
+		channel           int
+	}{
+		{"ali parameters", "qwen-image", "parameters.n", constant.ChannelTypeAli},
+		{"override", "gpt-image-2", "n", constant.ChannelTypeOpenAI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &dto.ImageRequest{Model: tc.model, Prompt: "test", N: common.GetPointer(uint(2)), ResponseFormat: "b64_json"}
+			if tc.channel == constant.ChannelTypeAli {
+				req.Extra = map[string]json.RawMessage{"parameters": []byte(`{"n":2,"size":"1024*1024"}`)}
+			}
+			c, w, info := newImageResponsePolicyTestContext(t, tc.channel, "https://example.test", req)
+			info.PriceData.UsePrice, info.PriceData.ModelPrice = true, 0.01
+			info.SetEstimatePromptTokens(5)
+			if tc.channel == constant.ChannelTypeOpenAI {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"n": 2})
+			}
+			client := service.GetHttpClient()
+			previous := client.Transport
+			t.Cleanup(func() { client.Transport = previous })
+			var mu sync.Mutex
+			var counts []int64
+			client.Transport = imageReservationTransport(func(r *http.Request) (*http.Response, error) {
+				wire, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				counts = append(counts, gjson.GetBytes(wire, tc.path).Int())
+				status := http.StatusOK
+				body := `{"data":[{"b64_json":"` + imageTaskTestPNGBase64 + `"}]}`
+				if len(counts) == 1 {
+					status = http.StatusBadRequest
+					body = `{"error":{"param":"n","type":"invalid_value","message":"n must be 1"}}`
+				} else if tc.channel == constant.ChannelTypeAli {
+					body = `{"output":{"choices":[{"message":{"content":[{"image":"` + imageTaskTestPNGBase64 + `"}]}}]}}`
+				}
+				return &http.Response{StatusCode: status, Request: r, Body: io.NopCloser(strings.NewReader(body)),
+					Header: http.Header{"Content-Type": {"application/json"}}}, nil
+			})
+			require.Nil(t, ImageHelper(c, info))
+			require.Equal(t, []int64{2, 1, 1}, counts)
+			require.EqualValues(t, 2, gjson.GetBytes(w.Body.Bytes(), "data.#").Int())
+			require.EqualValues(t, 2, *info.BillingImageCount)
+			var user model.User
+			require.NoError(t, model.DB.First(&user, info.UserId).Error)
+			require.Equal(t, int(common.QuotaPerUnit*0.02), user.UsedQuota)
+		})
+	}
+}
+
+func TestSplitImageUsageSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		reported      int32
+		input, output int
+		sse           bool
+	}{
+		{"all estimated", 0, 10, 1530, false},
+		{"mixed", 1, 15, 785, false},
+		{"all reported", 2, 20, 40, false},
+		{"SSE reported", 2, 20, 40, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &dto.ImageRequest{Model: "gpt-image-2", Prompt: "test", N: common.GetPointer(uint(2)),
+				Size: "1024x1024", Quality: "low", ResponseFormat: "b64_json"}
+			c, w, info := newImageResponsePolicyTestContext(t, constant.ChannelTypeOpenAI, "https://example.test", req)
+			info.SetEstimatePromptTokens(5)
+			client := service.GetHttpClient()
+			previous := client.Transport
+			t.Cleanup(func() { client.Transport = previous })
+			var calls atomic.Int32
+			client.Transport = imageReservationTransport(func(r *http.Request) (*http.Response, error) {
+				call := calls.Add(1)
+				status := http.StatusOK
+				usage := `,"usage":{}`
+				if call <= tc.reported+1 {
+					usage = `,"usage":{"input_tokens":10,"output_tokens":20,"input_tokens_details":{"text_tokens":10},"output_tokens_details":{"image_tokens":20}}`
+				}
+				body := `{"data":[{"b64_json":"` + imageTaskTestPNGBase64 + `"}]` + usage + `}`
+				contentType := "application/json"
+				if call == 1 {
+					status, body = http.StatusBadRequest, `{"error":{"param":"n","type":"invalid_value","message":"n must be 1"}}`
+				} else if tc.sse {
+					contentType = "text/event-stream"
+					body = `data: {"type":"image_generation.completed","b64_json":"` + imageTaskTestPNGBase64 + `"` + usage + "}\n\n"
+				}
+				return &http.Response{StatusCode: status, Request: r, Body: io.NopCloser(strings.NewReader(body)),
+					Header: http.Header{"Content-Type": {contentType}}}, nil
+			})
+			require.Nil(t, ImageHelper(c, info))
+			require.EqualValues(t, 3, calls.Load())
+			var user model.User
+			require.NoError(t, model.DB.First(&user, info.UserId).Error)
+			require.Equal(t, tc.input+tc.output, user.UsedQuota)
+			for _, body := range [][]byte{w.Body.Bytes(), info.BillingRequestInput.ResponseBody} {
+				require.EqualValues(t, 2, gjson.GetBytes(body, "data.#").Int())
+				require.EqualValues(t, tc.input, gjson.GetBytes(body, "usage.input_tokens_details.text_tokens").Int())
+				require.EqualValues(t, tc.output, gjson.GetBytes(body, "usage.output_tokens_details.image_tokens").Int())
+				require.EqualValues(t, tc.input+tc.output, gjson.GetBytes(body, "usage.total_tokens").Int())
+			}
+		})
+	}
+}
+
+func TestSingleImageRequestBodyProviderCounts(t *testing.T) {
+	for _, tc := range []struct {
+		apiType    int
+		body, path string
+	}{
+		{constant.APITypeAli, `{"parameters":{"size":"1024*1024"}}`, "parameters.n"},
+		{constant.APITypeGemini, `{"generationConfig":{"candidateCount":4}}`, "generationConfig.candidateCount"},
+		{constant.APITypeVertexAi, `{"instances":[{}],"parameters":{"sampleCount":4}}`, "parameters.sampleCount"},
+		{constant.APITypeReplicate, `{"input":{"num_outputs":4}}`, "input.num_outputs"},
+		{constant.APITypeSiliconFlow, `{"batch_size":4}`, "batch_size"},
+	} {
+		body, err := singleImageRequestBody([]byte(tc.body), tc.apiType)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, gjson.GetBytes(body, tc.path).Int(), tc.path)
+		require.False(t, gjson.GetBytes(body, "n").Exists())
+	}
 }
 
 func TestImageHelperFallsBackFromRejectedBatchToSingleSubmissions(t *testing.T) {

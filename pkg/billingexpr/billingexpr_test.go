@@ -556,6 +556,18 @@ func TestInvalidateCache(t *testing.T) {
 // Hash
 // ---------------------------------------------------------------------------
 
+func TestMissingSnapshotHashKeepsExpressionsSeparate(t *testing.T) {
+	for _, tc := range []struct {
+		expr string
+		want float64
+	}{{"p * 2", 6}, {"c * 5", 20}, {"p * 2", 6}} {
+		got, _, err := billingexpr.RunExprByHash(tc.expr, "", billingexpr.TokenParams{P: 3, C: 4})
+		if err != nil || got != tc.want {
+			t.Fatalf("expression %q returned %v, %v, want %v", tc.expr, got, err, tc.want)
+		}
+	}
+}
+
 func TestExprHashString_Deterministic(t *testing.T) {
 	h1 := billingexpr.ExprHashString("p * 0.5")
 	h2 := billingexpr.ExprHashString("p * 0.5")

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"image"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,6 +21,10 @@ import (
 
 // return image.Config, format, clean base64 string, error
 func DecodeBase64ImageData(base64String string) (image.Config, string, string, error) {
+	return decodeBase64ImageData(base64String, false)
+}
+
+func decodeBase64ImageData(base64String string, allowSVG bool) (image.Config, string, string, error) {
 	// 去除base64数据的URL前缀（如果有）
 	if idx := strings.Index(base64String, ","); idx != -1 {
 		base64String = base64String[idx+1:]
@@ -35,35 +41,94 @@ func DecodeBase64ImageData(base64String string) (image.Config, string, string, e
 		return image.Config{}, "", "", fmt.Errorf("failed to decode base64 string: %s", err.Error())
 	}
 
-	// 创建一个bytes.Buffer用于存储解码后的数据
+	// File delivery accepts SVG, while pixel-based callers need real dimensions.
+	if allowSVG && isSVGDocument(decodedData) {
+		return image.Config{}, "svg+xml", base64String, nil
+	}
 	reader := bytes.NewReader(decodedData)
 	config, format, err := getImageConfig(reader)
 	return config, format, base64String, err
 }
 
+func isSVGDocument(data []byte) bool {
+	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	if len(data) == 0 || data[0] != '<' {
+		return false
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	found := false
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return err == io.EOF && found
+		}
+		switch item := token.(type) {
+		case xml.StartElement:
+			if found || item.Name.Local != "svg" || (item.Name.Space != "" && item.Name.Space != "http://www.w3.org/2000/svg") {
+				return false
+			}
+			if err := decoder.Skip(); err != nil {
+				return false
+			}
+			found = true
+		case xml.CharData:
+			if len(bytes.TrimSpace(item)) > 0 {
+				return false
+			}
+		}
+	}
+}
+
 func DecodeBase64FileData(base64String string) (string, string, error) {
-	var mimeType string
-	var idx int
-	idx = strings.Index(base64String, ",")
-	if idx == -1 {
-		_, file_type, base64, err := DecodeBase64ImageData(base64String)
-		return "image/" + file_type, base64, err
+	if header, payload, ok := strings.Cut(base64String, ","); ok {
+		base64String = payload
+		if media, _, ok := strings.Cut(header, ";"); ok {
+			if _, mimeType, ok := strings.Cut(media, ":"); ok {
+				return mimeType, payload, nil
+			}
+		}
 	}
-	mimeType = base64String[:idx]
-	base64String = base64String[idx+1:]
-	idx = strings.Index(mimeType, ";")
-	if idx == -1 {
-		_, file_type, base64, err := DecodeBase64ImageData(base64String)
-		return "image/" + file_type, base64, err
+	_, format, cleanBase64, err := decodeBase64ImageData(base64String, true)
+	return "image/" + format, cleanBase64, err
+}
+
+func IsGeneratedImageURL(value string) bool {
+	parsed, err := url.Parse(value)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() != ""
+}
+
+// DecodeGeneratedImageBase64 verifies a completed inline result before it can
+// count toward settlement. A MIME declaration or a readable header is insufficient.
+func DecodeGeneratedImageBase64(encoded string) (string, string, error) {
+	if len(encoded) >= 5 && strings.EqualFold(encoded[:5], "data:") {
+		_, encoded, _ = strings.Cut(encoded, ",")
 	}
-	mimeType = mimeType[:idx]
-	idx = strings.Index(mimeType, ":")
-	if idx == -1 {
-		_, file_type, base64, err := DecodeBase64ImageData(base64String)
-		return "image/" + file_type, base64, err
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(data) == 0 {
+		return "", "", errors.New("invalid generated image base64")
 	}
-	mimeType = mimeType[idx+1:]
-	return mimeType, base64String, nil
+	if isSVGDocument(data) {
+		return "image/svg+xml", encoded, nil
+	}
+	if mime := detectHEIF(data); mime != "" {
+		if _, _, ok := parseHEIFDimensions(data); ok && hasHEIFMediaData(data) {
+			return mime, encoded, nil
+		}
+		return "", "", errors.New("incomplete generated HEIF image")
+	}
+	config, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return "", "", err
+	}
+	// Bound the decoder's allocation before decoding pixels, including 8K output.
+	const maxPixels = 8192 * 8192
+	if config.Width <= 0 || config.Height <= 0 || config.Width > maxPixels/config.Height {
+		return "", "", errors.New("invalid generated image dimensions")
+	}
+	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+		return "", "", fmt.Errorf("incomplete generated image: %w", err)
+	}
+	return "image/" + format, encoded, nil
 }
 
 // GetImageFromUrl 获取图片的类型和base64编码的数据

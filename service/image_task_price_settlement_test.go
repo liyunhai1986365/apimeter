@@ -10,7 +10,97 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+const pollingImagePNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+func TestImagePollingValidatesImagesAndUsage(t *testing.T) {
+	const valid = `{"b64_json":"` + pollingImagePNG + `","extension":9007199254740993}`
+	const invalid = `{"b64_json":"%%%bad%%%"}`
+	const details = `{"input_tokens_details":{"text_tokens":3,"image_tokens":7},"output_tokens_details":{"image_tokens":20}}`
+	for _, tc := range []struct {
+		name, entries, usage string
+		quota, input, output int
+	}{
+		{"valid among invalid", invalid + "," + valid + "," + invalid, details, 30, 10, 20},
+		{"valid URL with damaged base64", `{"url":"https://example.test/result.png","b64_json":"%%%bad%%%","extension":9007199254740993}`, details, 30, 10, 20},
+		{"valid base64 with damaged URL", `{"url":"https://",` + valid[1:], details, 30, 10, 20},
+		{"total only", valid, `{"total_tokens":30}`, 30, 30, 0},
+		{"explicit output zero", valid, `{"input_tokens":10,"output_tokens":0,"completion_tokens":99,"output_tokens_details":{"image_tokens":20}}`, 10, 10, 0},
+		{"explicit input zero", valid, `{"input_tokens":0,"output_tokens":20,"input_tokens_details":{"image_tokens":7}}`, 20, 0, 20},
+		{"stale input details", valid, `{"input_tokens":0,"output_tokens":20,"prompt_cache_hit_tokens":9,"input_tokens_details":{"text_tokens":10,"cached_tokens":7},"prompt_tokens_details":{"text_tokens":12,"cached_tokens":8}}`, 20, 0, 20},
+		{"output exceeds total", valid, `{"total_tokens":10,"completion_tokens_details":{"image_tokens":20}}`, 10, 0, 10},
+		{"invalid inline image", invalid, details, 0, 0, 0},
+		{"truncated PNG", `{"url":"data:image/png;base64,` + pollingImagePNG[:44] + `"}`, details, 0, 0, 0},
+		{"invalid URL", `{"url":"https://"}`, details, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const initial, reserved = 100000, 10000
+			seedUser(t, 941, initial-reserved)
+			seedToken(t, 942, 941, "image-task-poll", initial-reserved)
+			seedChannel(t, 943)
+			task := makeTask(941, 943, reserved, 942, BillingSourceWallet, 0)
+			task.PrivateData.AsyncImage = true
+			task.PrivateData.UpstreamTaskID = "upstream"
+			task.PrivateData.ResultURL = "https://example.test/preview.png"
+			bc := task.PrivateData.BillingContext
+			bc.ModelRatio, bc.ImageRatio, bc.CompletionRatio = 1, 1, 1
+			bc.CacheRatio = 1
+			require.NoError(t, model.DB.Create(task).Error)
+			body := []byte(`{"state":"succeeded","data":{"images":[` + tc.entries + `]},"usage":` + tc.usage + `}`)
+			require.NoError(t, ApplyFetchedImageTask(t.Context(), task, body))
+			require.NoError(t, ApplyFetchedImageTask(t.Context(), task, body))
+			var saved model.Task
+			require.NoError(t, model.DB.First(&saved, task.ID).Error)
+			require.Equal(t, initial-tc.quota, getUserQuota(t, 941))
+			require.Equal(t, initial-tc.quota, getTokenRemainQuota(t, 942))
+			require.NotContains(t, string(saved.Data), "%%%bad%%%")
+			require.NotEqual(t, "https://example.test/preview.png", saved.PrivateData.ResultURL)
+			if tc.quota == 0 {
+				require.Equal(t, model.TaskStatus(model.TaskStatusFailure), saved.Status)
+				require.Empty(t, saved.PrivateData.ResultURL)
+				return
+			}
+			require.Equal(t, model.TaskStatus(model.TaskStatusSuccess), saved.Status)
+			require.Equal(t, tc.quota, saved.Quota)
+			require.EqualValues(t, 1, gjson.GetBytes(saved.Data, "data.images.#").Int())
+			require.Equal(t, "9007199254740993", gjson.GetBytes(saved.Data, "data.images.0.extension").Raw)
+			require.EqualValues(t, 1, countLogs(t))
+			log := getLastLog(t)
+			require.Equal(t, tc.input, log.PromptTokens)
+			require.Equal(t, tc.output, log.CompletionTokens)
+			require.LessOrEqual(t, gjson.GetBytes(saved.Data, "usage.prompt_cache_hit_tokens").Int(), int64(tc.input))
+			for _, key := range []string{"input_tokens_details", "prompt_tokens_details"} {
+				details := gjson.GetBytes(saved.Data, "usage."+key)
+				require.LessOrEqual(t, details.Get("cached_tokens").Int(), int64(tc.input))
+				require.LessOrEqual(t, details.Get("text_tokens").Int(), int64(tc.input))
+			}
+			for key, limit := range map[string]int{
+				"input_tokens_details": tc.input, "prompt_tokens_details": tc.input,
+				"output_tokens_details": tc.output, "completion_tokens_details": tc.output,
+			} {
+				count := gjson.GetBytes(saved.Data, "usage."+key+".image_tokens")
+				require.LessOrEqual(t, count.Int(), int64(limit), key)
+			}
+		})
+	}
+}
+
+func TestImageTaskPriceExcludesLocalPreviews(t *testing.T) {
+	task := makeTask(941, 943, 20000, 942, BillingSourceWallet, 0)
+	bc := task.PrivateData.BillingContext
+	bc.PerCallBilling, bc.ModelPrice, bc.GroupRatio = true, .02, 1
+	bc.FixedQuotaPerUnit = common.GetPointer(500000.0)
+	result := dto.ImageTaskResponse{
+		BillingImageCount: common.GetPointer(1),
+		Data:              dto.ImageTaskData{Images: []dto.ImageTaskImage{{B64Json: "cG5n"}, {B64Json: "PHN2Zy8+"}}},
+	}
+	require.Equal(t, 10000, deliveredImageTaskQuota(task, result))
+	require.Equal(t, 1.0, bc.OtherRatios["n"])
+	require.Len(t, result.Data.Images, 2)
+}
 
 func TestImageTaskPricePollingWithIncompleteUsage(t *testing.T) {
 	for _, tc := range []struct {
@@ -28,7 +118,7 @@ func TestImageTaskPricePollingWithIncompleteUsage(t *testing.T) {
 		{name: "zero unit at submission", requested: 1, reserved: 0, actual: 0, delivered: 1, group: 1, quality: 1,
 			fixedUnit: common.GetPointer(0.0), images: `[{"url":"https://example.invalid/image.png"}]`},
 		{name: "partial result with frozen ratios", requested: 3, reserved: 90000, actual: 60000, delivered: 2, group: 2, quality: 1.5,
-			images: `[{"url":"https://example.invalid/image.png"},{"b64_json":"aW1hZ2U="},{"url":" "}]`},
+			images: `[{"url":"https://example.invalid/image.png"},{"b64_json":"` + pollingImagePNG + `"},{"url":" "}]`},
 		{name: "legacy result without image list", requested: 3, reserved: 90000, actual: 90000, delivered: 3, group: 2, quality: 1.5,
 			images: `[]`},
 	} {
@@ -201,6 +291,50 @@ func TestImageTaskPriceUsesDeliveredCountAndFrozenRatios(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImageTaskExpressionSettlesDeliveredCount(t *testing.T) {
+	truncate(t)
+	const initial, reserved, actual = 100000, 15000, 5000
+	seedUser(t, 941, initial-reserved)
+	seedToken(t, 942, 941, "image-expression-count", initial-reserved)
+	seedChannel(t, 943)
+	task := makeTask(941, 943, reserved, 942, BillingSourceWallet, 0)
+	bc := task.PrivateData.BillingContext
+	const original = `{"n":3,"seed":9007199254740993}`
+	bc.BillingRequestInput = &billingexpr.RequestInput{Body: []byte(original)}
+	bc.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+		BillingMode: "tiered_expr", ExprString: `tier("images", param("n") * 10000)`,
+		GroupRatio: 1, QuotaPerUnit: common.QuotaPerUnit,
+	}
+	task.Data = []byte(`{"data":{"images":[{"url":"https://example.invalid/image.png"},{"url":""}]}}`)
+	require.NoError(t, model.DB.Create(task).Error)
+	SettleImageTaskUsage(context.Background(), task, nil, task.Data)
+	var saved model.Task
+	require.NoError(t, model.DB.First(&saved, task.ID).Error)
+	require.Equal(t, actual, saved.Quota)
+	require.Equal(t, initial-actual, getUserQuota(t, 941))
+	require.Equal(t, initial-actual, getTokenRemainQuota(t, 942))
+	require.Equal(t, original, string(saved.PrivateData.BillingContext.BillingRequestInput.Body))
+	require.Equal(t, actual, getLastLog(t).Quota)
+}
+
+func TestImageTaskExpressionExcludesOrphanPreview(t *testing.T) {
+	task := makeTask(941, 943, 15000, 942, BillingSourceWallet, 0)
+	task.Status = model.TaskStatusFailure
+	bc := task.PrivateData.BillingContext
+	bc.BillingRequestInput = &billingexpr.RequestInput{Body: []byte(`{"n":3}`)}
+	bc.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+		BillingMode: "tiered_expr", ExprString: `tier("images", param("n") * 10000 + p * 2)`,
+		GroupRatio: 1, QuotaPerUnit: 500000,
+	}
+	result := dto.ImageTaskResponse{
+		BillingImageCount: common.GetPointer(0),
+		Usage:             &dto.Usage{PromptTokens: 12, TotalTokens: 12},
+	}
+	plan := imageSettlementPlan(task, result, nil)
+	require.Equal(t, 12, plan.Quota)
+	require.Equal(t, `{"n":3}`, string(bc.BillingRequestInput.Body))
 }
 
 func TestImageTaskMissingUsageKeepsTokenAndExpressionReservations(t *testing.T) {

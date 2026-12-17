@@ -3,6 +3,7 @@ package openai
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,41 +15,63 @@ import (
 	"github.com/QuantumNous/new-api/setting/reasoning"
 )
 
+// A mapping can remove the client's suffix. For GPT-6, prefer that suffix
+// over a mapped suffix, then fall back to the explicit request field.
+func openAIModelAndEffort(origin, target string) (string, string) {
+	effort, model := reasoning.ParseOpenAIReasoningEffortFromModelSuffix(target)
+	if !dto.IsOpenAIGPT6Model(model) {
+		return model, effort
+	}
+	if model_setting.ShouldPreserveThinkingSuffix(origin) || model_setting.ShouldPreserveThinkingSuffix(target) {
+		return target, ""
+	}
+	original, _ := reasoning.ParseOpenAIReasoningEffortFromModelSuffix(origin)
+	if original != "" && (original != "max" || dto.GPT6SupportsMaxEffort(model)) {
+		effort = original
+	}
+	return model, effort
+}
+
+func gpt6Effort(model, effort string, openRouter bool) string {
+	if !openRouter && (effort == "none" || effort == "minimal") && dto.GPT6SupportsMaxEffort(model) {
+		return "low"
+	}
+	return effort
+}
+
 func applyGPT6ChatCompatibility(info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) error {
-	preserveSuffix := model_setting.ShouldPreserveThinkingSuffix(info.OriginModelName) ||
-		model_setting.ShouldPreserveThinkingSuffix(info.UpstreamModelName)
 	candidate := info.UpstreamModelName
-	if info.ChannelType == constant.ChannelTypeOpenRouter && !preserveSuffix {
-		// The existing OpenRouter conversion removes this alias and emits its
-		// nested reasoning object after GPT-6.2 parameter normalization.
+	openRouter := info.ChannelType == constant.ChannelTypeOpenRouter
+	if openRouter && !model_setting.ShouldPreserveThinkingSuffix(info.OriginModelName) && !model_setting.ShouldPreserveThinkingSuffix(candidate) {
+		// The OpenRouter adapter handles a bare -thinking alias after normalization.
 		candidate = strings.TrimSuffix(candidate, "-thinking")
 	}
-	effort, model := reasoning.ParseOpenAIReasoningEffortFromModelSuffix(candidate)
-	if preserveSuffix {
-		effort, model = "", info.UpstreamModelName
-	}
+	model, effort := openAIModelAndEffort(info.OriginModelName, candidate)
 	if !dto.IsOpenAIGPT6Model(model) {
 		return nil
 	}
-	if effort != "" {
-		request.ReasoningEffort = effort
+	if candidate != model {
 		request.Model = model
 		info.UpstreamModelName = model
 	}
-	if !preserveSuffix {
-		// A mapping can remove the client's suffix. Match upstream precedence:
-		// client model suffix, mapped model suffix, explicit request effort.
-		if originEffort, _ := reasoning.ParseOpenAIReasoningEffortFromModelSuffix(info.OriginModelName); originEffort != "" {
-			effort = originEffort
-			request.ReasoningEffort = originEffort
+	if effort != "" {
+		request.ReasoningEffort = effort
+	}
+	request.ReasoningEffort = gpt6Effort(model, request.ReasoningEffort, openRouter)
+	if dto.IsOpenAIGPT63Model(model) {
+		if common.JsonRawMessageToString(request.ServiceTier) == "ultrafast" {
+			request.ServiceTier = nil
+		}
+		if err := removeGPT63ProMode(request); err != nil {
+			return err
 		}
 	}
-	if info.ChannelType == constant.ChannelTypeOpenRouter && effort != "" && len(request.Reasoning) > 0 {
+	if openRouter && effort != "" && len(request.Reasoning) > 0 {
 		if err := mergeGPT62OpenRouterReasoningSuffix(request, effort); err != nil {
 			return kitreasoning.AsClientError(err)
 		}
 	}
-	if info.ChannelType != constant.ChannelTypeOpenRouter {
+	if !openRouter {
 		info.SetReasoningEffort(relaycommon.ReasoningEffortFromRequest(request))
 	}
 	if request.MaxCompletionTokens == nil {
@@ -65,6 +88,50 @@ func applyGPT6ChatCompatibility(info *relaycommon.RelayInfo, request *dto.Genera
 		request.Messages[0].Role = "developer"
 	}
 	return nil
+}
+
+func removeGPT63ProMode(request *dto.GeneralOpenAIRequest) error {
+	if common.GetJsonType(request.Reasoning) != "object" {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := common.Unmarshal(request.Reasoning, &fields); err != nil {
+		return err
+	}
+	if common.JsonRawMessageToString(fields["mode"]) != "pro" {
+		return nil
+	}
+	delete(fields, "mode")
+	if len(fields) == 0 {
+		request.Reasoning = nil
+		return nil
+	}
+	var err error
+	request.Reasoning, err = common.Marshal(fields)
+	return err
+}
+
+func filterGPT6ResponsesSampling(request *dto.OpenAIResponsesRequest) error {
+	request.Temperature = nil
+	request.TopP = nil
+	request.TopLogProbs = nil
+	var include []string
+	if len(request.Include) == 0 || common.Unmarshal(request.Include, &include) != nil {
+		return nil
+	}
+	filtered := slices.DeleteFunc(include, func(item string) bool {
+		return item == "message.output_text.logprobs"
+	})
+	if len(filtered) == len(include) {
+		return nil
+	}
+	if len(filtered) == 0 {
+		request.Include = nil
+		return nil
+	}
+	var err error
+	request.Include, err = common.Marshal(filtered)
+	return err
 }
 
 // A converted Claude request may already carry OpenRouter's richer reasoning

@@ -64,6 +64,9 @@ func appendUsageBillingPathForLog(other map[string]interface{}, isLocalCountToke
 		other["admin_info"] = adminInfo
 	}
 	adminInfo["usage_billing_path"] = usageBillingPathForLog(isLocalCountTokens, usage)
+	if isLocalCountTokens {
+		adminInfo["local_count_tokens"] = true
+	}
 }
 
 func usageFromBillingUsage(usage *dto.Usage) (*dto.Usage, bool) {
@@ -98,6 +101,7 @@ func usageFromBillingUsage(usage *dto.Usage) (*dto.Usage, bool) {
 
 func usageFromOpenAIBillingUsage(billingUsage *dto.BillingUsage) *dto.Usage {
 	usage := *billingUsage.OpenAIUsage
+	usage.ApplyOutputTokenDetails()
 	if usage.PromptTokens == 0 && usage.InputTokens > 0 {
 		usage.PromptTokens = usage.InputTokens
 	}
@@ -174,7 +178,7 @@ func usageFromClaudeBillingUsage(billingUsage *dto.BillingUsage) *dto.Usage {
 }
 
 func usageFromGeminiBillingUsage(billingUsage *dto.BillingUsage) *dto.Usage {
-	metadata := *billingUsage.GeminiUsageMetadata
+	metadata := billingUsage.GeminiUsageMetadata.WithCandidateTokens()
 	promptTokens := metadata.PromptTokenCount + metadata.ToolUsePromptTokenCount
 	usage := &dto.Usage{
 		PromptTokens:     promptTokens,
@@ -210,7 +214,7 @@ func usageFromGeminiBillingUsage(billingUsage *dto.BillingUsage) *dto.Usage {
 		usage.CompletionTokens = usage.TotalTokens - usage.PromptTokens
 	}
 	if usage.PromptTokens > 0 && usage.PromptTokensDetails.TextTokens == 0 && usage.PromptTokensDetails.AudioTokens == 0 {
-		usage.PromptTokensDetails.TextTokens = usage.PromptTokens
+		usage.PromptTokensDetails.TextTokens = max(0, usage.PromptTokens-usage.PromptTokensDetails.ImageTokens)
 	}
 	return usage
 }
