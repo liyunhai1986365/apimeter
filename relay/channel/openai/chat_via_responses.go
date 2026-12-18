@@ -263,6 +263,7 @@ func (s *responsesUsageSnapshot) observeUsage(raw gjson.Result, usage *dto.Usage
 	usage.InputTokens = lo.FromPtr(counts.prompt)
 	usage.OutputTokens = lo.FromPtr(counts.completion)
 	usage.TotalTokens = lo.FromPtr(counts.total)
+	usage.ExplicitZeroCounts = counts.explicitZeroCounts()
 	if counts.total == nil {
 		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
 	}
@@ -457,6 +458,7 @@ func (s *responsesStreamOutcome) nativeUsage(c *gin.Context, canceled bool) *dto
 		}
 	}
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	usage.ExplicitZeroCounts = counts.explicitZeroCounts()
 	if counts.total != nil {
 		usage.TotalTokens = *counts.total
 	}

@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
@@ -174,7 +175,7 @@ func addNanoBananaImageDetail(details *[]dto.GeminiPromptTokensDetails, total, i
 
 // SVG markup is text. Strip embedded binary payloads before estimating it,
 // and only count raster layers we can distinguish from reused inputs.
-func nanoBananaSVGEstimate(data string, inputs map[[32]byte]bool) (int, int) {
+func nanoBananaSVGEstimate(ctx context.Context, data string, inputs map[[32]byte]bool) (int, int) {
 	decoder := xml.NewDecoder(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
 	var markup strings.Builder
 	encoder := xml.NewEncoder(&markup)
@@ -206,7 +207,7 @@ func nanoBananaSVGEstimate(data string, inputs map[[32]byte]bool) (int, int) {
 					continue
 				}
 				seen[key] = true
-				if mime, _, err := service.DecodeGeneratedImageBase64(payload); err == nil && mime != "image/svg+xml" {
+				if mime, _, err := service.DecodeGeneratedImageBase64Context(ctx, payload); err == nil && mime != "image/svg+xml" {
 					layers += nanoBananaImageTokens(payload)
 				}
 			}

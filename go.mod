@@ -1,7 +1,9 @@
 module github.com/QuantumNous/new-api
 
-// +heroku goVersion go1.18
+// +heroku goVersion go1.26.12
 go 1.25.1
+
+toolchain go1.26.12
 
 require (
 	github.com/Calcium-Ion/go-epay v0.0.4

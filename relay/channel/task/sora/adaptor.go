@@ -344,7 +344,7 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
-	resp, err := client.Do(req)
+	resp, err := service.WithoutRedirects(client).Do(req)
 	if err == nil && isNative && resp.StatusCode == http.StatusAccepted && resp.ContentLength == 0 {
 		resp.Body.Close()
 		resp.Body = io.NopCloser(strings.NewReader(`{"status":"pending"}`))

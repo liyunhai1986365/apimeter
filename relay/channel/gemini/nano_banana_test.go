@@ -618,7 +618,7 @@ func TestNanoBananaSVGOverrideAndValidation(t *testing.T) {
 	require.True(t, info.GeminiSVGLayering)
 	count := func(data string) int {
 		doc := `<svg><image href="data:image/png;base64,` + data + `"/></svg>`
-		_, layers := nanoBananaSVGEstimate(base64.StdEncoding.EncodeToString([]byte(doc)), info.GeminiSVGInputs)
+		_, layers := nanoBananaSVGEstimate(t.Context(), base64.StdEncoding.EncodeToString([]byte(doc)), info.GeminiSVGInputs)
 		return layers
 	}
 	require.Equal(t, 1120, count(testBananaPNG))
@@ -822,10 +822,10 @@ func TestNanoBananaSVGReportedTotal(t *testing.T) {
 func TestNanoBananaSVGPreviewInSeparateFrame(t *testing.T) {
 	var estimate geminiImageEstimate
 	preview := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "image/png", Data: testBananaPNG}}
-	estimate.observe("gemini-nano-banana-3", preview)
+	estimate.observe(t.Context(), "gemini-nano-banana-3", preview)
 	require.Equal(t, 1120, estimate.tokens)
-	estimate.observe("gemini-nano-banana-3", dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "image/svg+xml", Data: "PHN2Zy8+"}})
-	estimate.observe("gemini-nano-banana-3", preview)
+	estimate.observe(t.Context(), "gemini-nano-banana-3", dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "image/svg+xml", Data: "PHN2Zy8+"}})
+	estimate.observe(t.Context(), "gemini-nano-banana-3", preview)
 	require.Zero(t, estimate.tokens)
 	_, info := bananaRequestContext()
 	svg := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "image/svg+xml", Data: "PHN2Zy8+"}}
@@ -833,7 +833,8 @@ func TestNanoBananaSVGPreviewInSeparateFrame(t *testing.T) {
 		{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{svg, preview}}},
 		{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{preview}}},
 	}}
-	require.Equal(t, 1120, geminiImageTokenEstimate(info, response))
+	tokens, _ := geminiOutputEstimate(t.Context(), info, response)
+	require.Equal(t, 1120, tokens)
 }
 
 func TestNanoBananaLayeringPreviewUsage(t *testing.T) {

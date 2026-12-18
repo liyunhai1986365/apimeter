@@ -12,9 +12,64 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestRetryImageSettlementWithoutBillingContext(t *testing.T) {
+	for _, tiered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tiered_%t", tiered), func(t *testing.T) {
+			truncate(t)
+			const userID, tokenID, channelID = 941, 942, 943
+			const initial, reserved, actual = 100000, 10000, 6000
+			seedUser(t, userID, initial-reserved)
+			seedToken(t, tokenID, userID, "pending-image", initial-reserved)
+			seedChannel(t, channelID)
+			require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", tokenID).Update("used_quota", reserved).Error)
+			task := makeTask(userID, channelID, reserved, tokenID, BillingSourceWallet, 0)
+			task.PrivateData.AsyncImage = true
+			task.PrivateData.BillingContext = nil
+			task.PrivateData.PendingImageSettlement = &model.ImageSettlement{
+				Quota: actual,
+				Usage: &dto.Usage{InputTokens: 12, OutputTokens: 34},
+				Data:  []byte(`{"state":"succeeded"}`),
+			}
+			if tiered {
+				task.PrivateData.PendingImageSettlement.Tiered = &billingexpr.TieredResult{}
+			}
+			require.NoError(t, model.DB.Create(task).Error)
+			var pending model.Task
+			require.NoError(t, model.DB.First(&pending, task.ID).Error)
+			won, err := RetryImageSettlement(t.Context(), &pending)
+			require.NoError(t, err)
+			require.True(t, won)
+			require.EqualValues(t, model.TaskStatusSuccess, pending.Status)
+			require.Nil(t, pending.PrivateData.PendingImageSettlement)
+
+			// A second worker still holds the original pending revision.
+			won, err = RetryImageSettlement(t.Context(), task)
+			require.NoError(t, err)
+			require.False(t, won)
+			require.Equal(t, actual, getTaskQuota(t, task.ID))
+			require.Equal(t, initial-actual, getUserQuota(t, userID))
+			require.Equal(t, initial-actual, getTokenRemainQuota(t, tokenID))
+			used, requests := getUserUsageAccounting(t, userID)
+			require.Equal(t, actual, used)
+			require.Equal(t, 1, requests)
+			require.EqualValues(t, actual, getChannelUsedQuota(t, channelID))
+			require.EqualValues(t, 1, countLogs(t))
+			log := getLastLog(t)
+			require.Equal(t, actual, log.Quota)
+			require.Equal(t, 12, log.PromptTokens)
+			require.Equal(t, 34, log.CompletionTokens)
+			other, err := common.StrToMap(log.Other)
+			require.NoError(t, err)
+			require.Equal(t, model.TaskCostUnavailable, other["task_cost_state"])
+			require.NotContains(t, other, "cost_quota")
+		})
+	}
+}
 
 func TestScheduledImageSettlementAfterSubscriptionLimit(t *testing.T) {
 	for _, parallel := range []bool{false, true} {
@@ -227,6 +282,23 @@ func TestImageSettlementAtomicRetry(t *testing.T) {
 				require.Equal(t, reserved, pending.Quota)
 				require.NotNil(t, pending.PrivateData.PendingImageSettlement)
 				require.Equal(t, wantFailure, pending.PrivateData.PendingImageSettlement.DeliveryFailure)
+				require.False(t, pending.PrivateData.SubmissionPending)
+				var raw string
+				require.NoError(t, model.DB.Model(&model.Task{}).Where("id = ?", task.ID).Select("private_data").Row().Scan(&raw))
+				// v1.0.36 recognizes only these two fields. Its timeout sweep and
+				// poller must skip failures, while success plans stay readable.
+				var legacy struct {
+					SubmissionPending bool                   `json:"submission_pending"`
+					Settlement        *model.ImageSettlement `json:"pending_image_settlement"`
+				}
+				require.NoError(t, common.UnmarshalJsonStr(raw, &legacy))
+				require.Equal(t, tc.storageFailure, legacy.SubmissionPending)
+				require.Equal(t, tc.storageFailure, legacy.Settlement == nil)
+				queued, err := new(model.TaskPollCursor).Next(t.Context(), 10)
+				require.NoError(t, err)
+				require.Len(t, queued, 1)
+				require.Equal(t, task.ID, queued[0].ID)
+				require.Equal(t, wantFailure, queued[0].PrivateData.PendingImageSettlement.DeliveryFailure)
 				require.Empty(t, pending.Data)
 				require.Empty(t, pending.PrivateData.ResultURL)
 				require.Zero(t, logs())
@@ -261,6 +333,7 @@ func TestImageSettlementAtomicRetry(t *testing.T) {
 				}
 				require.Equal(t, 1, winners)
 				completed := load()
+				require.False(t, completed.PrivateData.SubmissionPending)
 				require.Nil(t, completed.PrivateData.PendingImageSettlement)
 				require.True(t, completed.ImageQuotaSettled())
 				require.EqualValues(t, wantStatus, completed.Status)

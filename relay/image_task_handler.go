@@ -552,7 +552,11 @@ func finishLocalImageAsyncTask(c *gin.Context, info *relaycommon.RelayInfo, task
 	}
 
 	estimated := c != nil && common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens)
-	taskBody, err := localImageTaskResponseFromOpenAIImageBody(task.TaskID, task.Action, now, responseBody, estimated)
+	result, err := localImageTaskResponseFromOpenAIImageBody(task.TaskID, task.Action, now, responseBody, estimated)
+	var taskBody []byte
+	if err == nil {
+		taskBody, err = common.Marshal(result)
+	}
 	if err != nil {
 		finishLocalImageAsyncTask(c, info, task, nil, newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError))
 		return
@@ -560,10 +564,9 @@ func finishLocalImageAsyncTask(c *gin.Context, info *relaycommon.RelayInfo, task
 	task.Status = model.TaskStatusSuccess
 	task.FailReason = ""
 	task.Data = taskBody
-	var taskResponse dto.ImageTaskResponse
-	if common.Unmarshal(taskBody, &taskResponse) == nil {
-		task.PrivateData.ResultURL = firstRelayImageURL(taskResponse.Data.Images)
-	}
+	// Keep wire field presence for billing even when the public JSON omits it.
+	taskResponse := dto.ImageTaskResponse{Data: result.Data, Usage: result.Usage}
+	task.PrivateData.ResultURL = firstRelayImageURL(result.Data.Images)
 	if info != nil {
 		taskResponse.BillingImageCount = info.BillingImageCount
 		if info.BillingRequestInput != nil && len(info.BillingRequestInput.ResponseBody) > 0 {
@@ -650,7 +653,7 @@ func imageTaskStateResponseBytes(task *model.Task, data dto.ImageTaskData, errDa
 	})
 }
 
-func localImageTaskResponseFromOpenAIImageBody(taskID, action string, now time.Time, body []byte, estimated bool) ([]byte, error) {
+func localImageTaskResponseFromOpenAIImageBody(taskID, action string, now time.Time, body []byte, estimated bool) (*imageAsyncTaskResponse, error) {
 	var response dto.ImageResponse
 	if err := common.Unmarshal(body, &response); err != nil {
 		return nil, err
@@ -687,10 +690,10 @@ func localImageTaskResponseFromOpenAIImageBody(taskID, action string, now time.T
 		}
 		usage = &usageCopy
 	}
-	return common.Marshal(imageAsyncTaskResponse{
+	return &imageAsyncTaskResponse{
 		ID: taskID, State: "succeeded", Progress: 100, CreateTime: createdAt,
 		UpdateTime: now.Unix(), Action: action, Data: dto.ImageTaskData{Images: images}, Usage: usage,
-	})
+	}, nil
 }
 
 func waitImageAsyncSubmitResponse(c *gin.Context, info *relaycommon.RelayInfo, responseBody []byte) ([]byte, *types.NewAPIError) {
@@ -869,6 +872,7 @@ func imageTaskCompletionJSON(info *relaycommon.RelayInfo, body []byte) ([]byte, 
 }
 
 type imageResponsePolicy struct {
+	baseURL  string
 	format   string
 	store    string
 	validate bool
@@ -882,6 +886,9 @@ func buildImageResponsePolicy(c *gin.Context, info *relaycommon.RelayInfo) image
 		validate: info != nil && (info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits),
 	}
 	if info != nil {
+		if info.ChannelMeta != nil {
+			policy.baseURL = info.ChannelBaseUrl
+		}
 		settings := info.TokenImageSettings.Normalized()
 		policy.store = settings.Store
 		if info.IsNonStreamingImageRequest() && needsInlineGeminiImages(c, info) {
@@ -915,21 +922,38 @@ var errInvalidGeneratedImage = errors.New("invalid generated image")
 
 func normalizeValidatedImage(c *gin.Context, imageURL, encoded string, policy imageResponsePolicy) (dto.ImageData, error) {
 	forceStore := policy.store == dto.TokenImageStoreForceStoreURLAndBase64
+	if policy.baseURL != "" && !isHTTPImageReference(imageURL) {
+		if resolved, ok := service.ResolveImageResultPath(policy.baseURL, imageURL); ok {
+			imageURL = resolved
+		}
+	}
 	remote := isHTTPImageReference(imageURL) && service.IsGeneratedImageURL(imageURL)
 	if remote && (policy.format == "url" && !forceStore || relaycommon.SyncImageClientCanceled(c)) {
 		return dto.ImageData{Url: imageURL}, nil
 	}
-	mime, clean, err := service.DecodeGeneratedImageBase64(encoded)
+	ctx := imageResponseContext(c)
+	mime, clean, err := service.DecodeGeneratedImageBase64Context(ctx, encoded)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return dto.ImageData{}, err
+	}
 	if err != nil && imageURL != "" {
 		// Providers can supply two representations of one result. Validate
 		// the alternate before dropping the whole image or storing it.
 		if remote {
-			_, imageURL, err = service.GetImageFromUrlContext(imageResponseContext(c), imageURL)
+			_, downloaded, err := service.GetImageFromUrlContext(ctx, imageURL)
 			if err != nil {
+				if errors.Is(err, context.Canceled) && relaycommon.SyncImageClientCanceled(c) {
+					// The upstream result is confirmed. Only delivery was interrupted.
+					return dto.ImageData{Url: imageURL}, nil
+				}
 				return dto.ImageData{}, err
 			}
+			imageURL = downloaded
 		}
-		mime, clean, err = service.DecodeGeneratedImageBase64(imageURL)
+		mime, clean, err = service.DecodeGeneratedImageBase64Context(ctx, imageURL)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return dto.ImageData{}, err
+		}
 	}
 	if err != nil {
 		return dto.ImageData{}, fmt.Errorf("%w: %v", errInvalidGeneratedImage, err)
@@ -950,12 +974,7 @@ func imageTaskImageToOpenAIData(c *gin.Context, image dto.ImageTaskImage, policy
 	imageURL := strings.TrimSpace(image.URL)
 	imageBase64 := strings.TrimSpace(image.B64Json)
 	if policy.validate || imageURL != "" && imageBase64 != "" {
-		data, err := normalizeValidatedImage(c, imageURL, imageBase64, policy)
-		if errors.Is(err, context.Canceled) && relaycommon.SyncImageClientCanceled(c) {
-			// Only delivery was interrupted. The upstream already supplied this result.
-			return dto.ImageData{Url: imageURL, B64Json: imageBase64}, nil
-		}
-		return data, err
+		return normalizeValidatedImage(c, imageURL, imageBase64, policy)
 	}
 	switch policy.store {
 	case dto.TokenImageStoreForceStoreURLAndBase64:
@@ -1553,7 +1572,7 @@ func fetchImageTaskFromUpstream(task *model.Task) ([]byte, int, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
+	resp, err := service.WithoutRedirects(client).Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1597,7 +1616,7 @@ func FetchConfigurableImageTaskForPolling(ch *model.Channel, task *model.Task, u
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
+	resp, err := service.WithoutRedirects(client).Do(req)
 	if err != nil {
 		return nil, 0, true, err
 	}

@@ -255,6 +255,8 @@ func TestStreamDeliverySettlement(t *testing.T) {
 		{"JSON output only", responsesJSON, output + `,"usage":{"output_tokens":7}}`, 200, 3, 7, "local", false},
 		{"JSON reported", responsesJSON, output + `,"usage":{"input_tokens":20,"output_tokens":7}}`, 200, 20, 7, "upstream", false},
 		{"JSON zero", responsesJSON, output + `,"usage":{"input_tokens":0,"output_tokens":0}}`, 200, 0, 0, "upstream", false},
+		{"JSON explicit zeros override total", responsesJSON, output + `,"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":100}}`, 200, 0, 0, "upstream", false},
+		{"chat explicit zeros override total", chat, "data: " + `{"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":100}}` + "\n\ndata: [DONE]\n\n", 200, 0, 0, "upstream", false},
 		{"placeholder", chat, "data: {}\n\ndata: [DONE]\n\n", 502, 0, 0, "", true},
 		{"empty choices", chat, "data: " + `{"choices":[],"usage":{}}` + "\n\ndata: [DONE]\n\n", 502, 0, 0, "", true},
 		{"done only", chat, "data: [DONE]\n\n", 502, 0, 0, "", true},

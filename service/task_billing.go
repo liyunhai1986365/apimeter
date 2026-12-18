@@ -425,6 +425,9 @@ func CompleteImageTask(ctx context.Context, task *model.Task, from model.TaskSta
 	plan.Data, plan.ResultURL = task.Data, task.PrivateData.ResultURL
 	if task.Status == model.TaskStatusFailure {
 		plan.DeliveryFailure = task.FailReason
+		if plan.DeliveryFailure == "" {
+			plan.DeliveryFailure = "image delivery failed"
+		}
 	}
 	// A polling provider can be fetched again, but local workers only have
 	// the result in memory. Persist it privately before relinquishing it.
@@ -771,12 +774,18 @@ func recordImageSettlement(ctx context.Context, task *model.Task, preConsumedQuo
 	other["task_id"] = task.TaskID
 	other["pre_consumed_quota"] = preConsumedQuota
 	other["actual_quota"] = actualQuota
-	if tieredResult != nil && task.PrivateData.BillingContext.TieredBillingSnapshot != nil {
-		InjectTieredBillingSnapshotInfo(other, task.PrivateData.BillingContext.TieredBillingSnapshot, tieredResult)
+	var snapshot *types.AgentBillingSnapshot
+	if bc := task.PrivateData.BillingContext; bc != nil {
+		if tieredResult != nil && bc.TieredBillingSnapshot != nil {
+			InjectTieredBillingSnapshotInfo(other, bc.TieredBillingSnapshot, tieredResult)
+		}
+		appendChannelCostInfo(other, imageTaskSettlementRelayInfo(task, nil), actualQuota)
+		snapshot = bc.AgentBillingSnapshot
+	} else {
+		// The pending plan still carries the committed charge and usage.
+		other["task_cost_state"] = model.TaskCostUnavailable
+		logger.LogWarn(ctx, fmt.Sprintf("图片任务 %s 缺少计费上下文，无法还原成本和代理分账", task.TaskID))
 	}
-	relayInfo := imageTaskSettlementRelayInfo(task, nil)
-	appendChannelCostInfo(other, relayInfo, actualQuota)
-	snapshot := task.PrivateData.BillingContext.AgentBillingSnapshot
 	logID := model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
 		Force:  snapshot != nil,
 		UserId: task.UserId, LogType: model.LogTypeConsume, Content: "image usage",

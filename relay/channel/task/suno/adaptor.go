@@ -211,7 +211,7 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
-	return client.Do(req)
+	return service.WithoutRedirects(client).Do(req)
 }
 
 func fetchStandardSunoTasks(baseUrl, key string, taskIDs []string, proxy string) (*http.Response, error) {
@@ -388,7 +388,7 @@ func fetchStandardSunoTaskItem(baseUrl, key, taskID string, client *http.Client)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := client.Do(req)
+	resp, err := service.WithoutRedirects(client).Do(req)
 	if err != nil {
 		return []dto.SunoDataResponse{fetchFailureItem(taskID, err.Error())}
 	}
@@ -473,7 +473,7 @@ func fetchDuomiTaskItem(baseUrl, key, taskID string, client *http.Client) []dto.
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", key)
-	resp, err := client.Do(req)
+	resp, err := service.WithoutRedirects(client).Do(req)
 	if err != nil {
 		return []dto.SunoDataResponse{fetchFailureItem(taskID, err.Error())}
 	}

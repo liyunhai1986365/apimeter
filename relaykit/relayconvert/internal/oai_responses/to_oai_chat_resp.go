@@ -148,6 +148,7 @@ func UsageFromResponsesUsage(src *dto.Usage) *dto.Usage {
 		return usage
 	}
 	usage.UsageSemantic = src.UsageSemantic
+	usage.ExplicitZeroCounts = src.ExplicitZeroCounts
 	usage.UsageSource = src.UsageSource
 	usage.BillingUsage = dto.CloneBillingUsage(src.BillingUsage)
 	if usage.BillingUsage == nil {

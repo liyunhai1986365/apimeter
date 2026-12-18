@@ -132,37 +132,41 @@ func cacheInitTokenAtEpoch(token Token, epoch string) (int, error) {
 	if token.AllowIps != nil {
 		allowIps = *token.AllowIps
 	}
+	cacheKey := getTokenCacheKey(token.Key)
+	var existing Token
+	fields, readErr := common.RedisHGetObjFields(cacheKey, &existing)
+	repair := readErr != nil || verifyTokenCache(token.Key, &existing, fields) != nil
+	expiresAt := time.Now().Add(time.Duration(tokenCacheTTLSeconds()) * time.Second).UnixMilli()
+	mac, err := token.cacheMAC(expiresAt)
+	if err != nil {
+		return 0, err
+	}
 	const script = quotaCacheHydrationGuardScript + `
 if redis.call('EXISTS', KEYS[2]) == 1 then
   return 0
 end
 local routingVersion = '` + tokenRoutingCacheVersion + `'
-if redis.call('EXISTS', KEYS[1]) == 1 then
-  if redis.call('HGET', KEYS[1], 'Id') == ARGV[1] then
-    if redis.call('HGET', KEYS[1], 'RoutingVersion') ~= routingVersion or
-       redis.call('HEXISTS', KEYS[1], 'GroupPolicy') == 0 then
-      redis.call('HSET', KEYS[1], 'Group', ARGV[12], 'CrossGroupRetry', ARGV[13],
-        'AutoGroups', ARGV[14], 'GroupPolicy', ARGV[17], 'RoutingVersion', routingVersion)
-    end
-    local extraFields = {'BillingSource', 'SubscriptionPlanId', 'UserSubscriptionId', 'WorkspaceId', 'ImageFormat', 'ImageStore'}
-    for i, field in ipairs(extraFields) do
-      redis.call('HSETNX', KEYS[1], field, ARGV[18+i])
-    end
-  end
-  redis.call('EXPIRE', KEYS[1], ARGV[18])
+local exists = redis.call('EXISTS', KEYS[1])
+if exists == 1 and (ARGV[27] ~= 'true' or redis.call('HEXISTS', KEYS[1], 'SubscriptionReset') == 1 or
+   (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[28]) then
   return 2
 end
 redis.call('HSET', KEYS[1],
   'Id', ARGV[1], 'UserId', ARGV[2], 'Status', ARGV[3], 'Name', ARGV[4],
-  'CreatedTime', ARGV[5], 'AccessedTime', ARGV[6], 'ExpiredTime', ARGV[7],
+  'CreatedTime', ARGV[5], 'ExpiredTime', ARGV[7],
   'UnlimitedQuota', ARGV[8], 'ModelLimitsEnabled', ARGV[9], 'ModelLimits', ARGV[10],
   'AllowIps', ARGV[11], 'Group', ARGV[12], 'CrossGroupRetry', ARGV[13],
-  'AutoGroups', ARGV[14], 'RemainQuota', ARGV[15], 'UsedQuota', ARGV[16],
+  'AutoGroups', ARGV[14], 'CacheExpiresAt', ARGV[25], 'CacheMAC', ARGV[26],
   'GroupPolicy', ARGV[17], 'RoutingVersion', routingVersion,
   'BillingSource', ARGV[19], 'SubscriptionPlanId', ARGV[20], 'UserSubscriptionId', ARGV[21],
   'WorkspaceId', ARGV[22], 'ImageFormat', ARGV[23], 'ImageStore', ARGV[24])
+for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'RemainQuota', ARGV[15]}, {'UsedQuota', ARGV[16]}}) do
+  if not string.match(redis.call('HGET', KEYS[1], counter[1]) or '', '^-?%d+$') then
+    redis.call('HSET', KEYS[1], counter[1], counter[2])
+  end
+end
 redis.call('EXPIRE', KEYS[1], ARGV[18])
-return 1`
+return 1 + exists`
 
 	return common.RDB.Eval(context.Background(), script, []string{
 		getTokenCacheKey(token.Key), getTokenCacheFenceKey(token.Key),
@@ -174,7 +178,8 @@ return 1`
 		token.ModelLimits, allowIps, token.Group, strconv.FormatBool(token.CrossGroupRetry),
 		token.AutoGroups, token.RemainQuota, token.UsedQuota,
 		token.GroupPolicy, tokenCacheTTLSeconds(), token.BillingSource, token.SubscriptionPlanId,
-		token.UserSubscriptionId, token.WorkspaceId, token.ImageSettings.Format, token.ImageSettings.Store, epoch,
+		token.UserSubscriptionId, token.WorkspaceId, token.ImageSettings.Format, token.ImageSettings.Store,
+		expiresAt, mac, strconv.FormatBool(repair), fields["CacheMAC"], epoch,
 	).Int()
 }
 
@@ -200,15 +205,30 @@ func cacheGetTokenByKey(key string) (*Token, error) {
 			return nil, err
 		}
 	}
+	if err := verifyTokenCache(key, &token, fields); err != nil {
+		return nil, err
+	}
+	return &token, nil
+}
+
+func verifyTokenCache(key string, token *Token, fields map[string]string) error {
 	if fields["RoutingVersion"] != tokenRoutingCacheVersion || token.Id <= 0 {
-		return nil, fmt.Errorf("token cache is incomplete")
+		return fmt.Errorf("token cache is incomplete")
 	}
 	for _, field := range []string{"GroupPolicy", "BillingSource", "SubscriptionPlanId", "UserSubscriptionId", "WorkspaceId", "ImageFormat", "ImageStore"} {
 		if _, ok := fields[field]; !ok {
-			return nil, fmt.Errorf("token cache is missing %s", field)
+			return fmt.Errorf("token cache is missing %s", field)
 		}
 	}
 	token.ImageSettings = TokenImageSettings{Format: fields["ImageFormat"], Store: fields["ImageStore"]}.Normalized()
 	token.Key = key
-	return &token, nil
+	expiresAt, err := strconv.ParseInt(fields["CacheExpiresAt"], 10, 64)
+	if err != nil {
+		return errAuthCacheIntegrity
+	}
+	mac, err := token.cacheMAC(expiresAt)
+	if err != nil || !validAuthCacheMAC(mac, fields["CacheMAC"], expiresAt) {
+		return errAuthCacheIntegrity
+	}
+	return nil
 }

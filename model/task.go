@@ -350,6 +350,14 @@ func GenerateTaskID() string {
 	return "task_" + key
 }
 
+// v1.0.36 treats every pending_image_settlement as a successful delivery.
+// The submission_pending guard also keeps its poller and timeout sweep away
+// from a failed delivery until a capable worker settles it.
+type imageSettlementStorage struct {
+	TaskPrivateData
+	Failure *ImageSettlement `json:"pending_image_failure,omitempty"`
+}
+
 func (p *TaskPrivateData) Scan(val interface{}) error {
 	var bytesValue []byte
 	switch value := val.(type) {
@@ -362,7 +370,16 @@ func (p *TaskPrivateData) Scan(val interface{}) error {
 		*p = TaskPrivateData{}
 		return nil
 	}
-	return common.Unmarshal(bytesValue, p)
+	var stored imageSettlementStorage
+	if err := common.Unmarshal(bytesValue, &stored); err != nil {
+		return err
+	}
+	*p = stored.TaskPrivateData
+	if stored.Failure != nil {
+		p.SubmissionPending = false
+		p.PendingImageSettlement = stored.Failure
+	}
+	return nil
 }
 
 func (p TaskPrivateData) Value() (driver.Value, error) {
@@ -381,6 +398,11 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 			billing.BillingRequestInput = billing.BillingRequestInput.ForTask(expr)
 		}
 		p.BillingContext = &billing
+	}
+	if plan := p.PendingImageSettlement; plan != nil && plan.DeliveryFailure != "" {
+		p.SubmissionPending = true
+		p.PendingImageSettlement = nil
+		return common.Marshal(imageSettlementStorage{TaskPrivateData: p, Failure: plan})
 	}
 	return common.Marshal(p)
 }
@@ -706,7 +728,7 @@ func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	// including after an explicit address migration. Filter before LIMIT so
 	// unreachable receipts cannot starve the existing timeout sweep.
 	query = query.Where("COALESCE(" + taskJSONText(DB, "private_data", "sand_query_path") + ", '') = ''")
-	for _, field := range []string{"submission_pending", "pending_video_settlement", "pending_image_settlement"} {
+	for _, field := range []string{"submission_pending", "pending_video_settlement", "pending_image_settlement", "pending_image_failure"} {
 		query = query.Where("NOT (" + pendingTaskField(DB, field) + ")")
 	}
 	err := query.
@@ -721,7 +743,7 @@ func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 
 func unfinishedSyncTasks(db *gorm.DB) *gorm.DB {
 	return db.Model(&Task{}).Where("status IS NULL OR status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
-		Where("NOT ("+pendingTaskField(db, "submission_pending")+")").
+		Where("NOT ("+pendingTaskField(db, "submission_pending")+") OR ("+pendingTaskField(db, "pending_image_failure")+")").
 		Where("NOT ("+pendingTaskField(db, "pending_video_settlement")+") OR updated_at IS NULL OR updated_at <= ?", common.GetTimestamp()-VideoSettlementRetrySeconds)
 }
 

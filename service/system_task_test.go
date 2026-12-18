@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,6 +12,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestLeaseHeartbeatExitsOnPanic(t *testing.T) {
+	// synctest fails if a goroutine is left waiting after the handler unwinds.
+	synctest.Test(t, func(t *testing.T) {
+		task := &model.SystemTask{Type: model.SystemTaskTypeLogCleanup}
+		require.PanicsWithValue(t, "handler failed", func() {
+			runWithLeaseHeartbeat(task, "test", func(context.Context) {
+				synctest.Wait()
+				panic("handler failed")
+			})
+		})
+	})
+}
 
 // withSystemTaskRegistry swaps the package registry for the given handlers for
 // the duration of a test and restores the original registry afterward.

@@ -15,6 +15,89 @@ import (
 
 const pollingImagePNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
+func TestImagePollingRejectsDuplicateListsBeforeSettlement(t *testing.T) {
+	truncate(t)
+	seedUser(t, 941, 90000)
+	seedToken(t, 942, 941, "image-poll", 90000)
+	seedChannel(t, 943)
+	task := makeTask(941, 943, 10000, 942, BillingSourceWallet, 0)
+	task.PrivateData.AsyncImage = true
+	task.PrivateData.SubmissionBaseURL = "https://api.test"
+	task.PrivateData.UpstreamTaskID = "image"
+	task.PrivateData.BillingContext.PerCallBilling = true
+	require.NoError(t, model.DB.Create(task).Error)
+	original := task.Snapshot()
+	for _, body := range []string{
+		`{"state":"succeeded","data":{"images":[{"url":"/a.png"}],"images":[null]}}`,
+		`{"state":"succeeded","data":{"images":[{"url":"/a.png"}],"Images":[null]}}`,
+		`{"state":"succeeded","data":{"images":[{"url":"/a.png"}]},"data":{"images":[null]}}`,
+	} {
+		err := ApplyFetchedImageTask(t.Context(), task, []byte(body))
+		require.ErrorContains(t, err, "duplicate image task data.images")
+		require.True(t, original.Equal(task.Snapshot()))
+		require.Equal(t, 90000, getUserQuota(t, 941))
+		require.Equal(t, 90000, getTokenRemainQuota(t, 942))
+		require.Zero(t, countLogs(t))
+	}
+	body := []byte(`{"state":"succeeded","data":{"images":[null,{"url":"/a.png"}]}}`)
+	require.NoError(t, ApplyFetchedImageTask(t.Context(), task, body))
+	require.EqualValues(t, model.TaskStatusSuccess, task.Status)
+	require.Equal(t, "https://api.test/a.png", task.PrivateData.ResultURL)
+	require.EqualValues(t, 1, gjson.GetBytes(task.Data, "data.images.#").Int())
+	require.NoError(t, ApplyFetchedImageTask(t.Context(), task, body))
+	require.Equal(t, 90000, getUserQuota(t, 941))
+	require.Equal(t, 90000, getTokenRemainQuota(t, 942))
+	require.EqualValues(t, 1, countLogs(t))
+}
+
+func TestImageSettlementWithoutOriginalResponse(t *testing.T) {
+	task := makeTask(941, 943, 10000, 942, BillingSourceWallet, 0)
+	task.PrivateData.BillingContext.ModelRatio = 1
+	for _, tc := range []struct {
+		zeros bool
+		want  int
+	}{{true, 0}, {false, 100}} {
+		usage := &dto.Usage{TotalTokens: 100, ExplicitZeroCounts: tc.zeros}
+		plan := imageSettlementPlan(task, dto.ImageTaskResponse{Usage: usage}, nil)
+		require.Equal(t, tc.want, plan.Quota)
+		require.Equal(t, 100, plan.Usage.TotalTokens)
+	}
+}
+
+func TestImagePollingRelativePathAndExplicitZeros(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, wantURL, usage string
+		quota                      int
+	}{
+		{"legacy task", "", "/output/img.png?sig=abc", `{"total_tokens":100}`, 100},
+		{"missing output", "https://api.test/v1", "https://api.test/output/img.png?sig=abc", `{"total_tokens":100,"input_tokens":20}`, 180},
+		{"explicit zeros", "https://api.test", "https://api.test/output/img.png?sig=abc", `{"total_tokens":100,"input_tokens":0,"output_tokens":0}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, 941, 90000)
+			seedToken(t, 942, 941, "image-poll", 90000)
+			seedChannel(t, 943)
+			task := makeTask(941, 943, 10000, 942, BillingSourceWallet, 0)
+			task.PrivateData.AsyncImage = true
+			task.PrivateData.UpstreamTaskID = "image"
+			task.PrivateData.SubmissionBaseURL = tc.base
+			bc := task.PrivateData.BillingContext
+			bc.ModelRatio, bc.CompletionRatio = 1, 2
+			require.NoError(t, model.DB.Create(task).Error)
+			body := []byte(`{"state":"succeeded","data":{"images":[{"url":"/output/img.png?sig=abc","extra":9007199254740993}]},"usage":` + tc.usage + `}`)
+			require.NoError(t, ApplyFetchedImageTask(t.Context(), task, body))
+			require.EqualValues(t, model.TaskStatusSuccess, task.Status)
+			require.Equal(t, tc.wantURL, task.PrivateData.ResultURL)
+			require.Equal(t, tc.wantURL, gjson.GetBytes(task.Data, "data.images.0.url").String())
+			require.Equal(t, "9007199254740993", gjson.GetBytes(task.Data, "data.images.0.extra").Raw)
+			require.Equal(t, tc.quota, task.Quota)
+			require.Equal(t, 100000-tc.quota, getUserQuota(t, 941))
+			require.Equal(t, 100000-tc.quota, getTokenRemainQuota(t, 942))
+		})
+	}
+}
+
 func TestImagePollingValidatesImagesAndUsage(t *testing.T) {
 	const valid = `{"b64_json":"` + pollingImagePNG + `","extension":9007199254740993}`
 	const invalid = `{"b64_json":"%%%bad%%%"}`

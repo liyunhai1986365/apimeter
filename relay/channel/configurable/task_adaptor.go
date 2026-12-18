@@ -507,7 +507,7 @@ func (a *TaskAdaptor) fetchTask(ctx context.Context, baseUrl, key string, body m
 		}
 		return service.DoSandRead(service.WithoutRedirects(client), req, profile.ID, account, operation)
 	}
-	return client.Do(req)
+	return service.WithoutRedirects(client).Do(req)
 }
 
 func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, error) {

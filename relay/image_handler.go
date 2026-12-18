@@ -33,7 +33,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	info.InitChannelMeta(c)
 
 	imageReq, ok := info.Request.(*dto.ImageRequest)
-	if !ok {
+	if !ok || imageReq == nil {
 		return types.NewErrorWithStatusCode(fmt.Errorf("invalid request type, expected dto.ImageRequest, got %T", info.Request), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	// Adapters can add per-image and feature multipliers during conversion.
@@ -179,7 +179,10 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	responseHandledBySplit := false
 	var httpResp *http.Response
 	if resp != nil {
-		httpResp = resp.(*http.Response)
+		httpResp, ok = resp.(*http.Response)
+		if !ok || httpResp == nil || httpResp.Body == nil {
+			return newImageSubmitUncertainError(fmt.Errorf("invalid image response: %T", resp), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
 		contentType := strings.ToLower(httpResp.Header.Get("Content-Type"))
 		if info.IsNonStreamingImageRequest() {
 			info.IsStream = false
@@ -237,6 +240,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		}
 	}
 
+	if responseCapture == nil {
+		return newImageSubmitUncertainError(errors.New("image response was not captured"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
 	if responseCapture.HasBody() {
 		if syncBody, syncErr := waitImageAsyncSubmitResponse(c, info, responseCapture.BodyBytes()); syncErr != nil {
 			return syncErr
@@ -302,7 +308,10 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		}
 	}
 
-	usageData := usage.(*dto.Usage)
+	usageData, ok := usage.(*dto.Usage)
+	if !ok || usageData == nil {
+		return newImageSubmitUncertainError(fmt.Errorf("invalid image usage: %T", usage), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
 	if corrected, err := relaycommon.CorrectImageUsageDetails(responseCapture.BodyBytes(), usageData); err != nil {
 		return newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	} else if !bytes.Equal(corrected, responseCapture.BodyBytes()) {

@@ -346,6 +346,9 @@ func TestImageSettlementWithPartialUsage(t *testing.T) {
 		input, output, quota  int
 	}{
 		{"fixed total only", total, "", false, true, 0, 0, int(common.QuotaPerUnit * 0.01)},
+		{"explicit zeros override total", `{"input_tokens":0,"output_tokens":0,"total_tokens":100}`, "", false, false, 0, 0, 0},
+		{"stream explicit zeros override total", `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":100}`, total, true, false, 0, 0, 0},
+		{"missing output", `{"input_tokens":20,"total_tokens":100}`, "", false, false, 20, 80, 180},
 		{"stream fixed total only", total, total, true, true, 0, 0, int(common.QuotaPerUnit * 0.01)},
 		{"total trailer", full, total, false, false, 10, 20, 64},
 		{"alias trailer", full, `{"completion_tokens":20,"prompt_tokens_details":{"text_tokens":3}}`, false, false, 10, 20, 64},

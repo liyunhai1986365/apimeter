@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 
@@ -67,6 +68,12 @@ func writeUserCacheAtEpoch(user *UserBase, includeQuota bool, epoch string) erro
 		includeQuotaArg = "1"
 	}
 	ttl := userCacheTTLSeconds()
+	user.SubaccountAuthVersion = user.AuthVersion
+	user.CacheExpiresAt = time.Now().Add(time.Duration(ttl) * time.Second).UnixMilli()
+	mac, err := user.cacheMAC()
+	if err != nil {
+		return err
+	}
 	const script = `
 local incoming = tonumber(ARGV[1])
 local pending = tonumber(redis.call('GET', KEYS[2]) or '0')
@@ -91,7 +98,8 @@ redis.call('HSET', KEYS[1],
   'Id', ARGV[2], 'Group', ARGV[3], 'Email', ARGV[4],
   'Status', ARGV[5], 'Role', ARGV[6], 'Username', ARGV[7],
   'Setting', ARGV[8], 'AuthVersion', ARGV[1], 'CacheSchema', ARGV[9],
-  'ParentUserId', ARGV[13], 'MustChangePassword', ARGV[14], 'SubaccountAuthVersion', ARGV[1])
+  'ParentUserId', ARGV[13], 'MustChangePassword', ARGV[14], 'SubaccountAuthVersion', ARGV[1],
+  'CacheExpiresAt', ARGV[15], 'CacheMAC', ARGV[16])
 if ARGV[10] == '1' and redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
   redis.call('HSET', KEYS[1], 'Quota', ARGV[11])
 end
@@ -105,7 +113,7 @@ return 1`
 			quotaCacheEpochKey(getUserCacheKey(user.Id)), quotaCachePendingKey(getUserCacheKey(user.Id))},
 		user.AuthVersion, user.Id, user.Group, user.Email, user.Status, user.Role,
 		user.Username, user.Setting, user.CacheSchema, includeQuotaArg, user.Quota, ttl,
-		user.ParentUserId, user.MustChangePassword, epoch, // hydration guard reads the last argument
+		user.ParentUserId, user.MustChangePassword, user.CacheExpiresAt, mac, epoch, // hydration guard reads the last argument
 	).Result()
 	if err != nil {
 		return err

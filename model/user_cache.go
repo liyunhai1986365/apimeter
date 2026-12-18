@@ -30,6 +30,8 @@ type UserBase struct {
 	CacheSchema           int    `json:"-"`
 	SubaccountAuthVersion int64  `json:"-"`
 	ImageQuotaPending     int    `json:"-"`
+	CacheExpiresAt        int64  `json:"-"`
+	CacheMAC              string `json:"-"`
 }
 
 func (user *UserBase) WriteContext(c *gin.Context) {
@@ -149,6 +151,10 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 		userCache.SubaccountAuthVersion != userCache.AuthVersion {
 		return nil, fmt.Errorf("user cache schema is stale")
 	}
+	mac, err := userCache.cacheMAC()
+	if err != nil || !validAuthCacheMAC(mac, userCache.CacheMAC, userCache.CacheExpiresAt) {
+		return nil, errAuthCacheIntegrity
+	}
 	floor, err := getUserAuthVersionFloor(userId)
 	if err != nil {
 		return nil, err
@@ -229,7 +235,7 @@ func RefreshUserGroupCache(userId int) error {
 		return fmt.Errorf("invalid user id")
 	}
 	var authoritative User
-	if err := DB.Select("id", "auth_version", commonGroupCol).Where("id = ?", userId).First(&authoritative).Error; err != nil {
+	if err := DB.Where("id = ?", userId).First(&authoritative).Error; err != nil {
 		return err
 	}
 	// Group transitions intentionally keep the same authentication version. A
@@ -237,12 +243,12 @@ func RefreshUserGroupCache(userId int) error {
 	// refresh and still pass the auth-version fence. Re-read after every write
 	// and repair the cache when the authoritative group changed in between.
 	for range 3 {
-		if err := updateUserCacheFieldAtVersion(userId, "Group", authoritative.Group, authoritative.AuthVersion); err != nil {
+		if err := updateUserCache(authoritative); err != nil {
 			return err
 		}
 
 		var verified User
-		if err := DB.Select("id", "auth_version", commonGroupCol).Where("id = ?", userId).First(&verified).Error; err != nil {
+		if err := DB.Where("id = ?", userId).First(&verified).Error; err != nil {
 			return err
 		}
 		if verified.AuthVersion == authoritative.AuthVersion && verified.Group == authoritative.Group {
@@ -254,7 +260,7 @@ func RefreshUserGroupCache(userId int) error {
 	// Preserve the freshest snapshot observed even when the row was too busy to
 	// stabilize within the bounded retries. Returning an error lets best-effort
 	// callers emit an operation-specific warning.
-	if err := updateUserCacheFieldAtVersion(userId, "Group", authoritative.Group, authoritative.AuthVersion); err != nil {
+	if err := updateUserCache(authoritative); err != nil {
 		return err
 	}
 	return fmt.Errorf("user group changed repeatedly during cache refresh")

@@ -123,6 +123,7 @@ func TestLocalImageWorkerSettlesNormalizedUsage(t *testing.T) {
 	const alias = `,"usage":{"prompt_tokens":10,"completion_tokens":20,"prompt_tokens_details":{"text_tokens":3,"image_tokens":7},"completion_tokens_details":{"image_tokens":20}}`
 	const details = `,"usage":{"input_tokens_details":{"text_tokens":3,"image_tokens":7,"cached_tokens":2},"output_tokens_details":{"image_tokens":20}}`
 	const total = `,"usage":{"total_tokens":30}`
+	const conflict = `,"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":30}`
 	for _, tc := range []struct {
 		name, report, invalidImage string
 		split, sse, estimated      bool
@@ -131,6 +132,7 @@ func TestLocalImageWorkerSettlesNormalizedUsage(t *testing.T) {
 		want                       int
 	}{
 		{name: "storage failure", report: native, storageFailure: true, want: 30},
+		{name: "storage failure explicit zeros", report: conflict, storageFailure: true},
 		{name: "split storage failure", report: native, split: true, storageFailure: true, want: 60},
 		{name: "mixed split", report: alias, split: true, want: 60},
 		{name: "estimated split", split: true, estimated: true, want: 800},
@@ -145,6 +147,9 @@ func TestLocalImageWorkerSettlesNormalizedUsage(t *testing.T) {
 		{name: "reported", report: native, want: 30},
 		{name: "details only", report: details, want: 30},
 		{name: "total only", report: total, estimated: true, want: 30},
+		{name: "explicit zeros", report: conflict},
+		{name: "SSE explicit zeros", report: conflict, sse: true},
+		{name: "split explicit zeros", report: conflict, split: true, want: 30},
 		{name: "missing", estimated: true, want: 770},
 		{name: "null", report: `,"usage":null`, estimated: true, want: 770},
 		{name: "empty", report: `,"usage":{}`, estimated: true, want: 770},
@@ -239,7 +244,11 @@ func TestLocalImageWorkerSettlesNormalizedUsage(t *testing.T) {
 			} else {
 				require.Equal(t, model.TaskStatus(model.TaskStatusSuccess), saved.Status, saved.FailReason)
 				require.Equal(t, tc.want, saved.Quota)
-				require.EqualValues(t, tc.want, gjson.GetBytes(saved.Data, "usage.total_tokens").Int())
+				total := tc.want
+				if tc.report == conflict {
+					total += 30 // Preserve the reported total for auditing.
+				}
+				require.EqualValues(t, total, gjson.GetBytes(saved.Data, "usage.total_tokens").Int())
 				require.Equal(t, tc.estimated, gjson.GetBytes(saved.Data, "usage.usage_source").String() == "estimated")
 				var log model.Log
 				require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).First(&log).Error)
@@ -248,7 +257,7 @@ func TestLocalImageWorkerSettlesNormalizedUsage(t *testing.T) {
 				require.LessOrEqual(t, gjson.GetBytes(saved.Data, "usage.input_tokens_details.cached_tokens").Int(), int64(log.PromptTokens))
 				require.LessOrEqual(t, gjson.GetBytes(saved.Data, "usage.input_tokens_details.text_tokens").Int(), int64(log.PromptTokens))
 			}
-			if tc.split && !tc.estimated && !tc.storageFailure {
+			if tc.split && !tc.estimated && !tc.storageFailure && tc.report != conflict {
 				require.EqualValues(t, 3, calls.Load())
 				require.EqualValues(t, 6, gjson.GetBytes(saved.Data, "usage.input_tokens_details.text_tokens").Int())
 				require.EqualValues(t, 14, gjson.GetBytes(saved.Data, "usage.input_tokens_details.image_tokens").Int())
@@ -398,7 +407,9 @@ func TestConvertImageAsyncResultPreservesReportedUsage(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(converted, "usage.input_tokens").Exists())
 	require.Equal(t, "9007199254740993", gjson.GetBytes(converted, "usage.provider_detail").Raw)
-	saved, err := localImageTaskResponseFromOpenAIImageBody("converted", "", time.Now(), converted, false)
+	result, err := localImageTaskResponseFromOpenAIImageBody("converted", "", time.Now(), converted, false)
+	require.NoError(t, err)
+	saved, err := common.Marshal(result)
 	require.NoError(t, err)
 	require.EqualValues(t, 30, gjson.GetBytes(saved, "usage.total_tokens").Int())
 	require.EqualValues(t, 7, gjson.GetBytes(saved, "usage.input_tokens_details.image_tokens").Int())

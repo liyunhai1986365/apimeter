@@ -409,6 +409,7 @@ func finishChatJSON(c *gin.Context, info *relaycommon.RelayInfo, body []byte, u 
 	hasPrompt := raw.Get("prompt_tokens").Type == gjson.Number
 	hasCompletion := raw.Get("completion_tokens").Type == gjson.Number
 	hasTotal := raw.Get("total_tokens").Type == gjson.Number
+	u.ExplicitZeroCounts = hasPrompt && hasCompletion && u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens > 0
 	if !hasPrompt || !hasCompletion || !hasTotal {
 		var output chatStreamOutput
 		hasOutput := false

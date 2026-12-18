@@ -96,6 +96,13 @@ func submitSplitImageRequests(
 	for index := 0; index < requestedCount; index++ {
 		go func(index int) {
 			defer waitGroup.Done()
+			defer func() {
+				// A worker panic cannot be recovered by the HTTP middleware.
+				if cause := recover(); cause != nil {
+					results[index] = splitImageAttemptResult{apiErr: newImageSubmitUncertainError(
+						fmt.Errorf("image split worker panicked (%T)", cause), types.ErrorCodeBadResponse, http.StatusBadGateway)}
+				}
+			}()
 			results[index] = submitSingleSplitImageRequest(c, info, request, writer, statusCodeMapping)
 		}(index)
 	}
@@ -221,7 +228,7 @@ func submitSingleSplitImageRequest(
 		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)}
 	}
 	resp, ok := respValue.(*http.Response)
-	if !ok || resp == nil {
+	if !ok || resp == nil || resp.Body == nil {
 		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(fmt.Errorf("image split response is missing"), types.ErrorCodeBadResponse, http.StatusBadGateway)}
 	}
 	if resp.StatusCode == http.StatusCreated && attemptInfo.ApiType == constant.APITypeReplicate {

@@ -11,12 +11,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
+	"runtime"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 
 	"golang.org/x/image/webp"
+	"golang.org/x/sync/semaphore"
 )
 
 // return image.Config, format, clean base64 string, error
@@ -97,12 +100,66 @@ func IsGeneratedImageURL(value string) bool {
 	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() != ""
 }
 
+// Resolve image paths against the configured channel, never against the caller's
+// Host. An old task without a saved base can still pass its original path through.
+func ResolveImageResultPath(base, ref string) (string, bool) {
+	if ref == "" || strings.HasPrefix(ref, "//") || strings.Contains(ref, "\\") {
+		return "", false
+	}
+	u, err := url.Parse(ref)
+	if err != nil || u.IsAbs() || u.Host != "" || u.User != nil || strings.HasPrefix(u.Path, "//") || strings.ContainsAny(u.Path, "\\\r\n\x00") {
+		return "", false
+	}
+	// The URL field also accepts raw base64 (JPEG often starts with /9j/).
+	switch strings.ToLower(path.Ext(u.Path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".heic", ".heif", ".svg", ".bmp":
+	default:
+		return "", false
+	}
+	if base == "" {
+		return ref, true
+	}
+	origin, err := url.Parse(base)
+	if err != nil || (origin.Scheme != "https" && origin.Scheme != "http") || origin.Hostname() == "" || origin.User != nil {
+		return "", false
+	}
+	origin.Path = strings.TrimRight(origin.Path, "/") + "/"
+	origin.RawPath, origin.RawQuery, origin.Fragment = "", "", ""
+	return origin.ResolveReference(u).String(), true
+}
+
+// Bound concurrent base64 buffers and pixel decodes independently. A single
+// maximum-size image can still run without competing with another large decode.
+const maxGeneratedImagePixels = 8192 * 8192
+
+var generatedImageSlots = make(chan struct{}, min(4, runtime.GOMAXPROCS(0)))
+var generatedImagePixels = semaphore.NewWeighted(maxGeneratedImagePixels)
+
 // DecodeGeneratedImageBase64 verifies a completed inline result before it can
 // count toward settlement. A MIME declaration or a readable header is insufficient.
 func DecodeGeneratedImageBase64(encoded string) (string, string, error) {
+	return DecodeGeneratedImageBase64Context(context.Background(), encoded)
+}
+
+// Allow immediate validation of a result received just before disconnect, but
+// never queue behind other decoders after the caller cancels.
+func DecodeGeneratedImageBase64Context(ctx context.Context, encoded string) (string, string, error) {
 	if len(encoded) >= 5 && strings.EqualFold(encoded[:5], "data:") {
 		_, encoded, _ = strings.Cut(encoded, ",")
 	}
+	if encoded == "" {
+		return "", "", errors.New("invalid generated image base64")
+	}
+	select {
+	case generatedImageSlots <- struct{}{}:
+	default:
+		select {
+		case generatedImageSlots <- struct{}{}:
+		case <-ctx.Done():
+			return "", "", ctx.Err()
+		}
+	}
+	defer func() { <-generatedImageSlots }()
 	data, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(data) == 0 {
 		return "", "", errors.New("invalid generated image base64")
@@ -121,10 +178,16 @@ func DecodeGeneratedImageBase64(encoded string) (string, string, error) {
 		return "", "", err
 	}
 	// Bound the decoder's allocation before decoding pixels, including 8K output.
-	const maxPixels = 8192 * 8192
-	if config.Width <= 0 || config.Height <= 0 || config.Width > maxPixels/config.Height {
+	if config.Width <= 0 || config.Height <= 0 || config.Width > maxGeneratedImagePixels/config.Height {
 		return "", "", errors.New("invalid generated image dimensions")
 	}
+	pixels := int64(config.Width * config.Height)
+	if !generatedImagePixels.TryAcquire(pixels) {
+		if err := generatedImagePixels.Acquire(ctx, pixels); err != nil {
+			return "", "", err
+		}
+	}
+	defer generatedImagePixels.Release(pixels)
 	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
 		return "", "", fmt.Errorf("incomplete generated image: %w", err)
 	}

@@ -291,6 +291,8 @@ type CompletionsStreamResponse struct {
 }
 
 type Usage struct {
+	// Distinguish two explicit zero counters from a total-only report during settlement.
+	ExplicitZeroCounts   bool          `json:"-"`
 	PromptTokens         int           `json:"prompt_tokens"`
 	CompletionTokens     int           `json:"completion_tokens"`
 	TotalTokens          int           `json:"total_tokens"`

@@ -640,9 +640,12 @@ func ApplyFetchedImageTask(ctx context.Context, task *model.Task, body []byte) e
 		_, err := RetryImageSettlement(ctx, task)
 		return err
 	}
-	upstream, normalizedBody, err := normalizeImageTaskResponseBody(task, body)
+	upstream, normalizedBody, err := normalizeImageTaskResponseBody(ctx, task, body)
 	if err != nil {
 		return fmt.Errorf("unmarshal image task response failed: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	newStatus, newProgress, failReason, resultURL := normalizeImageTaskResult(upstream)
@@ -717,7 +720,7 @@ func fetchImageTaskResult(baseURL, key, upstreamTaskID, proxy string) ([]byte, i
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
+	resp, err := WithoutRedirects(client).Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -729,11 +732,33 @@ func fetchImageTaskResult(baseURL, key, upstreamTaskID, proxy string) ([]byte, i
 	return body, resp.StatusCode, nil
 }
 
-func normalizeImageTaskResponseBody(task *model.Task, body []byte) (taskdto.ImageTaskResponse, []byte, error) {
-	var upstream taskdto.ImageTaskResponse
-	if err := common.Unmarshal(body, &upstream); err != nil {
-		return upstream, nil, err
+// A repeated array can reuse a previous struct element for a JSON null while
+// the raw map becomes nil. Reject ambiguous reports before pricing any image.
+type polledImageList struct {
+	seen   bool
+	images []taskdto.ImageTaskImage
+}
+
+func (list *polledImageList) UnmarshalJSON(raw []byte) error {
+	if list.seen {
+		return errors.New("duplicate image task data.images")
 	}
+	list.seen = true
+	return common.Unmarshal(raw, &list.images)
+}
+
+func normalizeImageTaskResponseBody(ctx context.Context, task *model.Task, body []byte) (taskdto.ImageTaskResponse, []byte, error) {
+	var report struct {
+		taskdto.ImageTaskResponse
+		Data struct {
+			Images polledImageList `json:"images"`
+		} `json:"data"`
+	}
+	if err := common.Unmarshal(body, &report); err != nil {
+		return taskdto.ImageTaskResponse{}, nil, err
+	}
+	upstream := report.ImageTaskResponse
+	upstream.Data.Images = report.Data.Images.images
 	if err := relaycommon.NormalizeImageUsage(upstream.Usage, body); err != nil {
 		return upstream, nil, err
 	}
@@ -750,14 +775,26 @@ func normalizeImageTaskResponseBody(task *model.Task, body []byte) (taskdto.Imag
 	images := upstream.Data.Images
 	changed := false
 	for i := range images {
+		if err := ctx.Err(); err != nil {
+			return upstream, nil, err
+		}
 		image := &images[i]
 		if ref := strings.TrimSpace(image.URL); ref != "" && !IsGeneratedImageURL(ref) {
-			if _, _, err := DecodeGeneratedImageBase64(ref); err != nil {
+			if resolved, ok := ResolveImageResultPath(task.PrivateData.SubmissionBaseURL, ref); ok {
+				changed = changed || image.URL != resolved
+				image.URL = resolved
+			} else if _, _, err := DecodeGeneratedImageBase64Context(ctx, ref); err != nil {
+				if ctx.Err() != nil {
+					return upstream, nil, ctx.Err()
+				}
 				image.URL, changed = "", true
 			}
 		}
 		if data := strings.TrimSpace(image.B64Json); data != "" {
-			if _, _, err := DecodeGeneratedImageBase64(data); err != nil {
+			if _, _, err := DecodeGeneratedImageBase64Context(ctx, data); err != nil {
+				if ctx.Err() != nil {
+					return upstream, nil, ctx.Err()
+				}
 				image.B64Json, changed = "", true
 			}
 		}
@@ -777,11 +814,22 @@ func normalizeImageTaskResponseBody(task *model.Task, body []byte) (taskdto.Imag
 	if err := common.Unmarshal(body, &wire); err != nil {
 		return upstream, nil, err
 	}
+	if len(wire.Data.Images) != len(images) {
+		return upstream, nil, errors.New("inconsistent image task list length")
+	}
 	kept := wire.Data.Images[:0]
 	for i, image := range images {
 		item := wire.Data.Images[i]
+		if item == nil {
+			continue
+		}
 		if strings.TrimSpace(image.URL) == "" {
 			delete(item, "url")
+		} else {
+			item["url"], err = common.Marshal(image.URL)
+			if err != nil {
+				return upstream, nil, err
+			}
 		}
 		if strings.TrimSpace(image.B64Json) == "" {
 			delete(item, "b64_json")

@@ -102,6 +102,25 @@ func imagePolicyTestUpstream(w http.ResponseWriter, sse bool, image, suffix stri
 	}
 }
 
+func TestImageRelativeResultUsesChannelURL(t *testing.T) {
+	for _, mode := range imageResponsePolicyModes {
+		t.Run(mode.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				imagePolicyTestUpstream(w, mode.sse, `{"url":"/output/result.png?sig=a%2Fb"}`, "data: [DONE]\n\n")
+			}))
+			defer upstream.Close()
+			request := &dto.ImageRequest{Model: "gpt-image-1", Prompt: "cat", ResponseFormat: "url", Stream: common.GetPointer(mode.stream)}
+			ctx, recorder, info := newImageResponsePolicyTestContext(t, constant.ChannelTypeOpenAI, upstream.URL, request)
+			ctx.Request.Host = "client.invalid"
+			require.Nil(t, ImageHelper(ctx, info))
+			require.Contains(t, recorder.Body.String(), upstream.URL+"/output/result.png?sig=a%2Fb")
+			var user model.User
+			require.NoError(t, model.DB.First(&user, 7).Error)
+			require.Equal(t, 30, user.UsedQuota)
+		})
+	}
+}
+
 func TestImageStreamUsesResponseBillingMetadata(t *testing.T) {
 	for _, mode := range imageResponsePolicyModes {
 		t.Run(mode.name, func(t *testing.T) {

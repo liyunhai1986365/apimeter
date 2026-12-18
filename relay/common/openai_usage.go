@@ -121,7 +121,7 @@ func NormalizeImageUsage(usage *dto.Usage, body []byte) error {
 // CompleteStoredImageUsage handles old snapshots whose counters may be placeholders.
 // Fresh wire reports have already been normalized with explicit zeroes preserved.
 func CompleteStoredImageUsage(u *dto.Usage, body []byte) {
-	if u.PromptTokens > 0 && u.CompletionTokens > 0 || gjson.GetBytes(body, "usage").IsObject() {
+	if u.ExplicitZeroCounts || u.PromptTokens > 0 && u.CompletionTokens > 0 || gjson.GetBytes(body, "usage").IsObject() {
 		limitImageUsageDetails(u)
 		return
 	}
@@ -129,6 +129,7 @@ func CompleteStoredImageUsage(u *dto.Usage, body []byte) {
 }
 
 func completeImageCounts(u *dto.Usage, hasInput, hasOutput bool) {
+	u.ExplicitZeroCounts = hasInput && hasOutput && u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens > 0
 	in, out := u.PromptTokensDetails, u.CompletionTokenDetails
 	if !hasInput {
 		u.PromptTokens = max(in.TextTokens+in.ImageTokens+in.AudioTokens, in.CachedTokens)
@@ -246,7 +247,7 @@ func CorrectImageUsageDetails(body []byte, usage *dto.Usage) ([]byte, error) {
 // Bill a total-only report at the base rate. There is no evidence for an
 // output or image multiplier, and no modality breakdown to export.
 func EstimateUnclassifiedUsage(u *dto.Usage) bool {
-	if u.TotalTokens <= 0 || u.PromptTokens != 0 || u.CompletionTokens != 0 || u.InputTokens != 0 || u.OutputTokens != 0 {
+	if u.ExplicitZeroCounts || u.TotalTokens <= 0 || u.PromptTokens != 0 || u.CompletionTokens != 0 || u.InputTokens != 0 || u.OutputTokens != 0 {
 		return false
 	}
 	u.PromptTokens, u.InputTokens = u.TotalTokens, u.TotalTokens

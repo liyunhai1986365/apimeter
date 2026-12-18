@@ -120,14 +120,19 @@ func (g *geminiGroundingCounter) commit(info *relaycommon.RelayInfo) {
 
 func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) dto.Usage {
 	metadata := response.GetUsageMetadata()
+	ctx := context.Background()
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
 	if info.UpstreamModelName == "gemini-nano-banana-3" {
-		images, markup := geminiOutputEstimate(info, response)
+		images, markup := geminiOutputEstimate(ctx, info, response)
 		return nanoBananaUsage(c, info, metadata, geminiResponseUsageText(response), images, markup)
 	}
 	if dto.HasGeminiUsageMetadataTokens(metadata) {
 		usage := buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
 		if usage.CompletionTokens == 0 {
-			patchGeminiZeroCompletionUsage(c, info, &usage, geminiResponseUsageText(response), geminiImageTokenEstimate(info, response))
+			images, _ := geminiOutputEstimate(ctx, info, response)
+			patchGeminiZeroCompletionUsage(c, info, &usage, geminiResponseUsageText(response), images)
 		}
 		return usage
 	}
@@ -144,7 +149,7 @@ type geminiImageEstimate struct {
 	svg          bool
 }
 
-func (estimate *geminiImageEstimate) observe(model string, part dto.GeminiPart) {
+func (estimate *geminiImageEstimate) observe(ctx context.Context, model string, part dto.GeminiPart) {
 	if part.InlineData == nil || part.InlineData.MimeType == "" {
 		return
 	}
@@ -161,7 +166,7 @@ func (estimate *geminiImageEstimate) observe(model string, part dto.GeminiPart) 
 		estimate.svg = true
 		estimate.tokens -= estimate.pngTokens
 		estimate.pngTokens = 0
-		markup, layers := nanoBananaSVGEstimate(part.InlineData.Data, estimate.inputs)
+		markup, layers := nanoBananaSVGEstimate(ctx, part.InlineData.Data, estimate.inputs)
 		estimate.markupTokens += markup
 		estimate.tokens += layers
 	case "image/png":
@@ -175,12 +180,7 @@ func (estimate *geminiImageEstimate) observe(model string, part dto.GeminiPart) 
 	}
 }
 
-func geminiImageTokenEstimate(info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) int {
-	images, _ := geminiOutputEstimate(info, response)
-	return images
-}
-
-func geminiOutputEstimate(info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) (int, int) {
+func geminiOutputEstimate(ctx context.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) (int, int) {
 	if response == nil {
 		return 0, 0
 	}
@@ -188,7 +188,7 @@ func geminiOutputEstimate(info *relaycommon.RelayInfo, response *dto.GeminiChatR
 	for _, candidate := range response.Candidates {
 		estimate := geminiImageEstimate{svg: info.GeminiSVGLayering, inputs: info.GeminiSVGInputs}
 		for _, part := range candidate.Content.Parts {
-			estimate.observe(info.UpstreamModelName, part)
+			estimate.observe(ctx, info.UpstreamModelName, part)
 		}
 		total += estimate.tokens
 		markup += estimate.markupTokens
@@ -277,7 +277,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			estimate.inputs = info.GeminiSVGInputs
 			estimate.svg = estimate.svg || info.GeminiSVGLayering
 			for _, part := range candidate.Content.Parts {
-				estimate.observe(info.UpstreamModelName, part)
+				estimate.observe(sr.Context(), info.UpstreamModelName, part)
 				if part.Text != "" || (part.InlineData != nil && part.InlineData.Data != "") ||
 					(part.FileData != nil && part.FileData.FileUri != "") || part.FunctionCall != nil ||
 					part.FunctionResponse != nil || part.ExecutableCode != nil || part.CodeExecutionResult != nil {

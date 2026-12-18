@@ -28,6 +28,20 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestSplitImageWorkerPanicStopsRetry(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	// Simulate a worker panic while looking up an adaptor without channel metadata.
+	info := &relaycommon.RelayInfo{}
+	request := &dto.ImageRequest{N: common.GetPointer(uint(2))}
+	capture, usage, apiErr := submitSplitImageRequests(c, info, request, c.Writer, "")
+	require.Nil(t, capture)
+	require.Nil(t, usage)
+	require.NotNil(t, apiErr)
+	require.ErrorContains(t, apiErr, "image split worker panicked")
+	require.True(t, types.IsSkipRetryError(apiErr))
+}
+
 func TestShouldSplitImageNAfterError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	n := uint(2)

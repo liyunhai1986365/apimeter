@@ -289,6 +289,10 @@ type chatTokenCounts struct {
 	prompt, completion, total *int
 }
 
+func (n chatTokenCounts) explicitZeroCounts() bool {
+	return n.total != nil && *n.total > 0 && n.prompt != nil && *n.prompt == 0 && n.completion != nil && *n.completion == 0
+}
+
 // A wholly zero trailer must not erase a positive cumulative report.
 // A partial update can still explicitly reset an individual count.
 func (n chatTokenCounts) isZeroTrailer() bool {
@@ -305,6 +309,9 @@ func (n chatTokenCounts) merge(previous chatTokenCounts) chatTokenCounts {
 	switch {
 	case n.prompt == nil && n.completion == nil && n.total == nil:
 		return previous
+	case n.prompt == nil && n.completion == nil && previous.explicitZeroCounts():
+		// A total-only trailer cannot resolve a conflict with two reported zeros.
+		n.prompt, n.completion = previous.prompt, previous.completion
 	case n.prompt == nil && n.completion == nil:
 		// Only the total changed. The prompt of a chat request is normally
 		// fixed; use a known completion instead if there is no usable prompt.
@@ -520,6 +527,7 @@ func (s *chatStreamUsage) reportedUsage(info *relaycommon.RelayInfo) (*dto.Usage
 		return nil, nil, err
 	}
 	usage := &snapshot.Usage
+	usage.ExplicitZeroCounts = s.counts.explicitZeroCounts()
 	if s.counts.allowsCacheHint(gjson.GetBytes(s.fields["prompt_tokens_details"], "cached_tokens")) {
 		applyUsagePostProcessing(info, usage, body)
 		if usage.PromptTokensDetails.CachedTokens == 0 {
