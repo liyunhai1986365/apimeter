@@ -29,15 +29,25 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// Hold all uploads at the upstream until every client has reached it. Small
+// images let this regression test exercise real billing without a large heap.
+func TestImageEditsForwardConcurrentRequests(t *testing.T) {
+	runImageEdits(t, 40, 8, true)
+}
+
 // One isolated process per workload. A deterministic, incompressible PNG exercises
 // multipart upload, real image validation, the upstream mock and SQLite billing.
 func TestImageEditLoad(t *testing.T) {
 	if os.Getenv("IMAGE_EDIT_CLIENTS") == "" {
 		t.Skip("opt-in end-to-end image edit load test")
 	}
-	clients := common.GetEnvOrDefault("IMAGE_EDIT_CLIENTS", 4)
+	runImageEdits(t, common.GetEnvOrDefault("IMAGE_EDIT_CLIENTS", 4), 1024, false)
+}
+
+func runImageEdits(t *testing.T, clients, side int, hold bool) {
+	t.Helper()
 	require.Positive(t, clients)
-	pixels := image.NewNRGBA(image.Rect(0, 0, 1024, 1024))
+	pixels := image.NewNRGBA(image.Rect(0, 0, side, side))
 	_, err := rand.New(rand.NewSource(21)).Read(pixels.Pix)
 	require.NoError(t, err)
 	var file bytes.Buffer
@@ -47,11 +57,17 @@ func TestImageEditLoad(t *testing.T) {
 	const path = "/v1/images/edits"
 	const name = "gpt-image-2"
 	var calls atomic.Int64
+	allArrived, release := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
 		if r.URL.Path != path || r.ParseMultipartForm(16<<20) != nil || r.FormValue("model") != name {
 			w.WriteHeader(400)
 			return
+		}
+		if calls.Add(1) == int64(clients) {
+			close(allArrived)
+		}
+		if hold {
+			<-release
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(payload)
@@ -97,6 +113,14 @@ func TestImageEditLoad(t *testing.T) {
 	runtime.ReadMemStats(&m0)
 	start := time.Now()
 	close(gate)
+	if hold {
+		select {
+		case <-allArrived:
+		case <-time.After(10 * time.Second):
+			t.Errorf("only %d/%d image requests reached upstream together", calls.Load(), clients)
+		}
+		close(release)
+	}
 	wg.Wait()
 	elapsed := time.Since(start)
 	runtime.ReadMemStats(&m1)

@@ -614,11 +614,9 @@ func updateImageTasks(ctx context.Context, channelId int, tasks []*model.Task) e
 }
 
 func updateImageSingleTask(ctx context.Context, ch *model.Channel, task *model.Task) error {
-	work, err := common.WaitImageWork(ctx)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer work.Release()
 	if task.PrivateData.PendingImageSettlement != nil {
 		_, err := RetryImageSettlement(ctx, task)
 		return err
@@ -1461,7 +1459,7 @@ func pollTaskBatch(ctx context.Context, allTasks []*model.Task, channels map[pol
 			continue
 		}
 		if t.PrivateData.PendingImageSettlement != nil {
-			if err := updateImageSingleTask(ctx, nil, t); err != nil {
+			if _, err := RetryImageSettlement(ctx, t); err != nil {
 				logger.LogError(ctx, fmt.Sprintf("retry image task settlement %s: %v", t.TaskID, err))
 			}
 			continue

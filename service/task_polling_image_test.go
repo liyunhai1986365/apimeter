@@ -632,12 +632,12 @@ func TestImagePollBatchChannelIsolationAndRelease(t *testing.T) {
 	require.NotEmpty(t, tasks[0].Data)
 }
 
-func TestImagePollCanceledOrOversizedKeepsOriginal(t *testing.T) {
+func TestImagePollCanceledOrIncompleteKeepsOriginal(t *testing.T) {
 	truncate(t)
 	started := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/tasks/too-large" {
-			w.Header().Set("Content-Length", "99999999999")
+		if r.URL.Path == "/v1/tasks/incomplete" {
+			w.Header().Set("Content-Length", "128")
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -646,7 +646,7 @@ func TestImagePollCanceledOrOversizedKeepsOriginal(t *testing.T) {
 	}))
 	defer upstream.Close()
 	ch := &model.Channel{Id: 19, Type: constant.ChannelTypeOpenAI, Key: "key", BaseURL: &upstream.URL}
-	for _, id := range []string{"too-large", "cancel"} {
+	for _, id := range []string{"incomplete", "cancel"} {
 		task := &model.Task{TaskID: id, ChannelId: 19, Quota: 30, Data: []byte(`{"keep":true}`), Status: model.TaskStatusSubmitted, PrivateData: model.TaskPrivateData{UpstreamTaskID: id, AsyncImage: true}}
 		require.NoError(t, model.DB.Create(task).Error)
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -666,7 +666,7 @@ func TestImagePollCanceledOrOversizedKeepsOriginal(t *testing.T) {
 		if id == "cancel" {
 			require.ErrorIs(t, err, context.Canceled)
 		} else {
-			require.ErrorIs(t, err, common.ErrImageResponseTooLarge)
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 		}
 		var saved model.Task
 		require.NoError(t, model.DB.First(&saved, task.ID).Error)

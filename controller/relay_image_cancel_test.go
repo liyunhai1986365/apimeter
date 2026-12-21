@@ -207,31 +207,3 @@ func TestSyncImageDisconnectSettlement(t *testing.T) {
 		})
 	}
 }
-
-func TestImageBusyBeforeValidationAndBilling(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(500) }))
-	defer server.Close()
-	router := seedanceTestRouter(t, server.URL, "key", "gpt-image-2")
-	old := constant.ErrorLogEnabled
-	constant.ErrorLogEnabled = false
-	t.Cleanup(func() { constant.ErrorLogEnabled = old })
-	work, err := common.TryImageWork(1 << 62)
-	require.NoError(t, err)
-	defer work.Release()
-	for _, path := range []string{"/v1/images/generations", "/v1/images/edits"} {
-		router.POST(path, func(c *gin.Context) {
-			common.SetContextKey(c, constant.ContextKeyUserId, 1)
-			Relay(c, types.RelayFormatOpenAIImage)
-		})
-		// Even a malformed body cannot enter the second multipart/JSON parse.
-		result := seedanceCall(router, http.MethodPost, path, "{", 1)
-		require.Equal(t, http.StatusServiceUnavailable, result.Code, result.Body.String())
-		require.True(t, gjson.GetBytes(result.Body.Bytes(), "error.message").Exists())
-	}
-	require.Zero(t, calls.Load())
-	var user model.User
-	require.NoError(t, model.DB.First(&user, 1).Error)
-	require.Equal(t, 10000000, user.Quota)
-	require.Zero(t, user.UsedQuota)
-}

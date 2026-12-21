@@ -408,14 +408,7 @@ func startLocalImageAsyncTask(c *gin.Context, info *relaycommon.RelayInfo, task 
 	if asyncContext.Request != nil && asyncContext.Request.URL != nil {
 		asyncInfo.RequestURLPath = asyncContext.Request.URL.String()
 	}
-	work := currentImageWork(asyncContext)
-	if work != nil {
-		work.Retain()
-	}
 	gopool.Go(func() {
-		if work != nil {
-			defer work.Release()
-		}
 		runLocalImageAsyncTask(asyncContext, &asyncInfo, task)
 	})
 }
@@ -1382,11 +1375,6 @@ func ImageTaskFetch(c *gin.Context) *dto.TaskError {
 		return service.TaskErrorWrapperLocal(errors.New("task id is required"), "invalid_request", http.StatusBadRequest)
 	}
 
-	work, err := common.TryImageWork(0)
-	if err != nil {
-		return service.TaskErrorWrapperLocal(err, "image_busy", http.StatusServiceUnavailable)
-	}
-	defer work.Release()
 	userID := c.GetInt("id")
 	task, exist, err := model.GetByTaskId(userID, taskID)
 	if err != nil {
@@ -1419,9 +1407,6 @@ func ImageTaskFetch(c *gin.Context) *dto.TaskError {
 	}
 
 	body, statusCode, err := fetchImageTaskFromUpstream(c.Request.Context(), task)
-	if errors.Is(err, common.ErrImageResponseTooLarge) {
-		return service.TaskErrorWrapper(err, "fetch_task_failed", http.StatusBadGateway)
-	}
 	if err != nil {
 		return service.TaskErrorWrapper(err, "fetch_task_failed", http.StatusInternalServerError)
 	}

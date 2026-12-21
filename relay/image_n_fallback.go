@@ -231,10 +231,6 @@ func submitSingleSplitImageRequest(
 	if !ok || resp == nil || resp.Body == nil {
 		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(fmt.Errorf("image split response is missing"), types.ErrorCodeBadResponse, http.StatusBadGateway)}
 	}
-	if err := common.LimitImageResponse(resp); err != nil {
-		return splitImageAttemptResult{apiErr: newImageSubmitUncertainError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway)}
-	}
-	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusCreated && attemptInfo.ApiType == constant.APITypeReplicate {
 		resp.StatusCode = http.StatusOK
 	}

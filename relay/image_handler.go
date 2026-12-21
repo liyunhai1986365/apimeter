@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -60,12 +61,6 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if canceled := info.SyncImageCancellation(c); canceled != nil {
 		return canceled
 	}
-
-	release, busy := BeginImageWork(c)
-	if busy != nil {
-		return busy
-	}
-	defer release()
 
 	request, err := common.DeepCopy(imageReq)
 	if err != nil {
@@ -189,10 +184,6 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		if !ok || httpResp == nil || httpResp.Body == nil {
 			return newImageSubmitUncertainError(fmt.Errorf("invalid image response: %T", resp), types.ErrorCodeBadResponse, http.StatusBadGateway)
 		}
-		if err := common.LimitImageResponse(httpResp); err != nil {
-			return newImageSubmitUncertainError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway)
-		}
-		defer httpResp.Body.Close()
 		contentType := strings.ToLower(httpResp.Header.Get("Content-Type"))
 		if info.IsNonStreamingImageRequest() {
 			info.IsStream = false
@@ -215,9 +206,6 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 			} else {
 				newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 				if shouldSplitImageNAfterError(c, originalRelayMode, info, request, newAPIError) {
-					if err := currentImageWork(c).TrySplit(int(*request.N) - 1); err != nil {
-						return imageBusyError(err)
-					}
 					logger.LogInfo(c, fmt.Sprintf("image upstream rejected n=%d; retrying as concurrent single-image submissions", *request.N))
 					responseCapture, usage, newAPIError = submitSplitImageRequests(c, info, request, c.Writer, statusCodeMappingStr)
 					if newAPIError == nil {
@@ -421,7 +409,23 @@ func imageResultFailure(c *gin.Context, info *relaycommon.RelayInfo, usage any, 
 	return relaycommon.WithStreamUsage(failure, reported)
 }
 
+// Some adapters close the body while others leave it to the caller.
+type imageResponseBody struct {
+	io.ReadCloser
+	once sync.Once
+	err  error
+}
+
+func (b *imageResponseBody) Close() error {
+	b.once.Do(func() { b.err = b.ReadCloser.Close() })
+	return b.err
+}
+
 func handleImageResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, adaptor channel.Adaptor) (any, *types.NewAPIError) {
+	if resp != nil && resp.Body != nil {
+		resp.Body = &imageResponseBody{ReadCloser: resp.Body}
+		defer resp.Body.Close()
+	}
 	if resp != nil && info.IsNonStreamingImageRequest() && strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		return openai.BufferImageStream(c, info, resp)
 	}
