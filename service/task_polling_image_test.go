@@ -89,7 +89,7 @@ func TestUpdateImageTasksUsesConfigurableImageFetcher(t *testing.T) {
 
 	originFetcher := ConfigurableImageTaskFetcher
 	called := false
-	ConfigurableImageTaskFetcher = func(ch *model.Channel, task *model.Task, taskID, key, proxy string) ([]byte, int, bool, error) {
+	ConfigurableImageTaskFetcher = func(_ context.Context, ch *model.Channel, task *model.Task, taskID, key, proxy string) ([]byte, int, bool, error) {
 		called = true
 		require.Equal(t, constant.ChannelTypeConfigurable, ch.Type)
 		require.Equal(t, "apixo-task", taskID)
@@ -587,4 +587,148 @@ func TestUpdateSunoTasksMergesAllSuccessfulChildOutputs(t *testing.T) {
 	require.Len(t, songs, 2)
 	require.Equal(t, "song_1", songs[0].ID)
 	require.Equal(t, "song_2", songs[1].ID)
+}
+
+func TestImagePollBatchChannelIsolationAndRelease(t *testing.T) {
+	truncate(t)
+	oldLimit, oldTimeout, oldFetch := constant.TaskQueryLimit, constant.TaskTimeoutMinutes, ConfigurableImageTaskFetcher
+	constant.TaskQueryLimit, constant.TaskTimeoutMinutes = 100, 0
+	t.Cleanup(func() {
+		constant.TaskQueryLimit, constant.TaskTimeoutMinutes, ConfigurableImageTaskFetcher = oldLimit, oldTimeout, oldFetch
+	})
+	for _, id := range []int{41, 42} {
+		require.NoError(t, model.DB.Create(&model.Channel{Id: id, Type: constant.ChannelTypeConfigurable, Name: fmt.Sprint(id), Key: "channel", Status: common.ChannelStatusEnabled}).Error)
+	}
+	seen := map[string]int{}
+	ConfigurableImageTaskFetcher = func(ctx context.Context, ch *model.Channel, task *model.Task, id, key, proxy string) ([]byte, int, bool, error) {
+		require.Equal(t, "same-id", id)
+		require.Equal(t, task.ChannelId, ch.Id)
+		require.Equal(t, "key-"+task.TaskID, key)
+		seen[task.TaskID]++
+		return []byte(fmt.Sprintf(`{"state":"succeeded","data":{"images":[{"url":"https://example.org/%s.png"}]}}`, task.TaskID)), 200, true, nil
+	}
+	const n = 67
+	for i := range n {
+		id := fmt.Sprint(i)
+		require.NoError(t, model.DB.Create(&model.Task{TaskID: id, Status: model.TaskStatusSubmitted, ChannelId: 41 + i%2, PrivateData: model.TaskPrivateData{AsyncImage: true, UpstreamTaskID: "same-id", Key: "key-" + id}}).Error)
+	}
+	progress := 0
+	result := RunTaskPollingOnce(t.Context(), func(done, total int) { require.Greater(t, done, progress); require.Equal(t, n, total); progress = done })
+	require.Equal(t, n, progress)
+	require.Equal(t, 2, result["total_channels"])
+	require.Equal(t, 2, result["processed_channels"])
+	var tasks []*model.Task
+	require.NoError(t, model.DB.Find(&tasks).Error)
+	require.Len(t, tasks, n)
+	for _, task := range tasks {
+		require.Equal(t, 1, seen[task.TaskID])
+		require.EqualValues(t, model.TaskStatusSuccess, task.Status)
+		require.Equal(t, "https://example.org/"+task.TaskID+".png", task.PrivateData.ResultURL)
+	}
+	// The poller must release only its own references after a completed CAS.
+	group := []*model.Task{tasks[0]}
+	require.NoError(t, updateImageTasks(t.Context(), group[0].ChannelId, group))
+	require.Nil(t, group[0])
+	require.NotEmpty(t, tasks[0].Data)
+}
+
+func TestImagePollCanceledOrOversizedKeepsOriginal(t *testing.T) {
+	truncate(t)
+	started := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/tasks/too-large" {
+			w.Header().Set("Content-Length", "99999999999")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+	ch := &model.Channel{Id: 19, Type: constant.ChannelTypeOpenAI, Key: "key", BaseURL: &upstream.URL}
+	for _, id := range []string{"too-large", "cancel"} {
+		task := &model.Task{TaskID: id, ChannelId: 19, Quota: 30, Data: []byte(`{"keep":true}`), Status: model.TaskStatusSubmitted, PrivateData: model.TaskPrivateData{UpstreamTaskID: id, AsyncImage: true}}
+		require.NoError(t, model.DB.Create(task).Error)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		done := make(chan error, 1)
+		go func() { done <- updateImageSingleTask(ctx, ch, task) }()
+		if id == "cancel" {
+			select {
+			case <-started:
+			case <-ctx.Done():
+				cancel()
+				t.Fatal("no poll request")
+			}
+			cancel()
+		}
+		err := <-done
+		cancel()
+		if id == "cancel" {
+			require.ErrorIs(t, err, context.Canceled)
+		} else {
+			require.ErrorIs(t, err, common.ErrImageResponseTooLarge)
+		}
+		var saved model.Task
+		require.NoError(t, model.DB.First(&saved, task.ID).Error)
+		require.Equal(t, id, saved.PrivateData.UpstreamTaskID)
+		require.JSONEq(t, `{"keep":true}`, string(saved.Data))
+		require.EqualValues(t, model.TaskStatusSubmitted, saved.Status)
+		require.Equal(t, 30, saved.Quota)
+	}
+	require.Zero(t, countLogs(t))
+}
+
+func TestImagePollCompetingSettlement(t *testing.T) {
+	truncate(t)
+	const user, token, channel = 711, 712, 713
+	seedUser(t, user, 90000)
+	seedToken(t, token, user, "poll-competition", 90000)
+	seedChannel(t, channel)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", token).Update("used_quota", 10000).Error)
+	task := makeTask(user, channel, 10000, token, BillingSourceWallet, 0)
+	task.PrivateData.AsyncImage = true
+	task.PrivateData.BillingContext = nil
+	task.PrivateData.PendingImageSettlement = &model.ImageSettlement{Quota: 6000, Usage: &dto.Usage{InputTokens: 20, OutputTokens: 40}, Data: []byte(`{"state":"succeeded","receipt":"preserve"}`)}
+	require.NoError(t, model.DB.Create(task).Error)
+	// Two independent readers see the same version before they compete.
+	page, err := new(model.TaskPollCursor).NextPage(t.Context(), 5)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	arrived, release, done := make(chan bool, 2), make(chan struct{}), make(chan error, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for range 2 {
+		go func() {
+			done <- page.Walk(ctx, func(rows []*model.Task) {
+				arrived <- len(rows) == 1
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return
+				}
+				pollTaskBatch(ctx, rows, map[pollChannel]bool{})
+			})
+		}()
+	}
+	for range 2 {
+		select {
+		case valid := <-arrived:
+			require.True(t, valid)
+		case <-ctx.Done():
+			t.Fatal("pollers stalled")
+		}
+	}
+	close(release)
+	for range 2 {
+		require.NoError(t, <-done)
+	}
+	var saved model.Task
+	require.NoError(t, model.DB.First(&saved, task.ID).Error)
+	require.JSONEq(t, `{"state":"succeeded","receipt":"preserve"}`, string(saved.Data))
+	require.Nil(t, saved.PrivateData.PendingImageSettlement)
+	require.EqualValues(t, model.TaskStatusSuccess, saved.Status)
+	require.Equal(t, 6000, saved.Quota)
+	require.Equal(t, 94000, getUserQuota(t, user))
+	require.Equal(t, 94000, getTokenRemainQuota(t, token))
+	require.EqualValues(t, 1, countLogs(t))
 }

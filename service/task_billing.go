@@ -648,7 +648,9 @@ func imageTaskSettlementRelayInfo(task *model.Task, responseBody []byte) *relayc
 		requestInput.Headers = cloneTaskBillingHeaders(bc.BillingRequestInput.Headers)
 		requestInput.Body = append([]byte(nil), bc.BillingRequestInput.Body...)
 	}
-	requestInput.ResponseBody = append([]byte(nil), responseBody...)
+	// Expression evaluation is synchronous and read-only. The durable plan
+	// still owns the original result in task.Data until its CAS commits.
+	requestInput.ResponseBody = responseBody[:len(responseBody):len(responseBody)]
 	return &relaycommon.RelayInfo{
 		UserId:                task.UserId,
 		UserGroup:             bc.UserGroup,

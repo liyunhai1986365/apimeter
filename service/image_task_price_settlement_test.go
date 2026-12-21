@@ -245,7 +245,7 @@ func TestImageTaskPricePollingWithIncompleteUsage(t *testing.T) {
 					body := []byte(`{"state":"succeeded","data":{"images":` + tc.images + `}` + usageCase.field + `}`)
 					originalFetch := ConfigurableImageTaskFetcher
 					t.Cleanup(func() { ConfigurableImageTaskFetcher = originalFetch })
-					ConfigurableImageTaskFetcher = func(_ *model.Channel, _ *model.Task, _, _, _ string) ([]byte, int, bool, error) {
+					ConfigurableImageTaskFetcher = func(_ context.Context, _ *model.Channel, _ *model.Task, _, _, _ string) ([]byte, int, bool, error) {
 						return body, http.StatusOK, true, nil
 					}
 					ch := &model.Channel{Id: 943, Type: 1, Key: "dummy"}

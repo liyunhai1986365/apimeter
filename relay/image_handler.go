@@ -61,6 +61,12 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		return canceled
 	}
 
+	release, busy := BeginImageWork(c)
+	if busy != nil {
+		return busy
+	}
+	defer release()
+
 	request, err := common.DeepCopy(imageReq)
 	if err != nil {
 		return types.NewError(fmt.Errorf("failed to copy request to ImageRequest: %w", err), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
@@ -183,6 +189,10 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		if !ok || httpResp == nil || httpResp.Body == nil {
 			return newImageSubmitUncertainError(fmt.Errorf("invalid image response: %T", resp), types.ErrorCodeBadResponse, http.StatusBadGateway)
 		}
+		if err := common.LimitImageResponse(httpResp); err != nil {
+			return newImageSubmitUncertainError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway)
+		}
+		defer httpResp.Body.Close()
 		contentType := strings.ToLower(httpResp.Header.Get("Content-Type"))
 		if info.IsNonStreamingImageRequest() {
 			info.IsStream = false
@@ -205,6 +215,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 			} else {
 				newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 				if shouldSplitImageNAfterError(c, originalRelayMode, info, request, newAPIError) {
+					if err := currentImageWork(c).TrySplit(int(*request.N) - 1); err != nil {
+						return imageBusyError(err)
+					}
 					logger.LogInfo(c, fmt.Sprintf("image upstream rejected n=%d; retrying as concurrent single-image submissions", *request.N))
 					responseCapture, usage, newAPIError = submitSplitImageRequests(c, info, request, c.Writer, statusCodeMappingStr)
 					if newAPIError == nil {
@@ -358,6 +371,17 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	} else if wrapped {
 		return nil
 	}
+	// A local worker owns this recorder. Hand off the completed buffer instead
+	// of copying it through Gin just to parse it again in the same goroutine.
+	if isLocalImageAsyncWorker(c) {
+		if recorder, ok := c.Get(localImageAsyncRecorderKey); ok {
+			if r, ok := recorder.(*localImageAsyncResponseRecorder); ok && r.body.Len() == 0 {
+				r.body = responseCapture.body
+				r.code = responseCapture.Status()
+				return nil
+			}
+		}
+	}
 	logImageCapturedResponse(c, responseCapture)
 	if err := responseCapture.WriteCaptured(); err != nil {
 		logger.LogError(c, fmt.Sprintf("image response write failed: %s", err.Error()))
@@ -493,9 +517,9 @@ func logImageCapturedResponse(c *gin.Context, responseCapture *imageResponseCapt
 		return
 	}
 	body := responseCapture.BodyBytes()
-	preview := string(body)
-	if len(preview) > 2048 {
-		preview = preview[:2048] + "...[TRUNCATED]"
+	preview := string(body[:min(len(body), 2048)])
+	if len(body) > 2048 {
+		preview += "...[TRUNCATED]"
 	}
 	logger.LogDebug(c, "image response captured: status=%d body_size=%d body=%s", responseCapture.Status(), len(body), common.MaskSensitiveInfo(preview))
 }

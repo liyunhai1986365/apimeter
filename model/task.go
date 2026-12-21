@@ -720,22 +720,22 @@ func taskJSONText(db *gorm.DB, column string, path ...string) string {
 	}
 }
 
-func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
-	var tasks []*Task
-	query := DB.Where("status NOT IN ? AND submit_time < ? AND (platform IS NULL OR platform <> ?)", []string{TaskStatusFailure, TaskStatusSuccess}, cutoffUnix, SandBatchPlatform)
+func timedOutTasks(db *gorm.DB, cutoffUnix int64) *gorm.DB {
+	query := db.Model(&Task{}).Where("status NOT IN ? AND submit_time < ? AND (platform IS NULL OR platform <> ?)", []string{TaskStatusFailure, TaskStatusSuccess}, cutoffUnix, SandBatchPlatform)
 	// A submitted Sand generation can outlive its original endpoint. Its saved
 	// query path identifies receipts that must await the provider's outcome,
 	// including after an explicit address migration. Filter before LIMIT so
 	// unreachable receipts cannot starve the existing timeout sweep.
-	query = query.Where("COALESCE(" + taskJSONText(DB, "private_data", "sand_query_path") + ", '') = ''")
+	query = query.Where("COALESCE(" + taskJSONText(db, "private_data", "sand_query_path") + ", '') = ''")
 	for _, field := range []string{"submission_pending", "pending_video_settlement", "pending_image_settlement", "pending_image_failure"} {
-		query = query.Where("NOT (" + pendingTaskField(DB, field) + ")")
+		query = query.Where("NOT (" + pendingTaskField(db, field) + ")")
 	}
-	err := query.
-		Order("submit_time").
-		Limit(limit).
-		Find(&tasks).Error
-	if err != nil {
+	return query
+}
+
+func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
+	var tasks []*Task
+	if err := timedOutTasks(DB, cutoffUnix).Order("submit_time").Limit(limit).Find(&tasks).Error; err != nil {
 		return nil
 	}
 	return tasks
@@ -767,30 +767,54 @@ type TaskPollCursor struct {
 	after, end int64
 }
 
+func (cursor *TaskPollCursor) NextPage(ctx context.Context, limit int) (TaskPollPage, error) {
+	var page TaskPollPage
+	err := cursor.next(ctx, limit, func(db, ids *gorm.DB) (int, int64, error) {
+		var err error
+		page, err = taskPollPage(db, ids, "tasks.id", true)
+		if err != nil || len(page) == 0 {
+			return 0, 0, err
+		}
+		return len(page), page[len(page)-1].ID, nil
+	})
+	return page, err
+}
+
 func (cursor *TaskPollCursor) Next(ctx context.Context, limit int) ([]*Task, error) {
+	var tasks []*Task
+	err := cursor.next(ctx, limit, func(db, ids *gorm.DB) (int, int64, error) {
+		err := db.Model(&Task{}).Select("tasks.*").Joins("JOIN (?) AS page ON page.id = tasks.id", ids).Order("tasks.id").Find(&tasks).Error
+		if err != nil || len(tasks) == 0 {
+			return 0, 0, err
+		}
+		return len(tasks), tasks[len(tasks)-1].ID, nil
+	})
+	return tasks, err
+}
+
+func (cursor *TaskPollCursor) next(ctx context.Context, limit int, read func(*gorm.DB, *gorm.DB) (int, int64, error)) error {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	if limit <= 0 {
-		return nil, nil
+		return nil
 	}
 	db := DB.WithContext(ctx)
 	if cursor.db != DB || cursor.after == cursor.end {
 		if err := db.Model(&Task{}).Select("COALESCE(MAX(id), 0)").Scan(&cursor.end).Error; err != nil {
-			return nil, err
+			return err
 		}
 		cursor.db, cursor.after = DB, 0
 	}
-	var tasks []*Task
 	page := unfinishedSyncTasks(db).Select("id").Where("id > ? AND id <= ?", cursor.after, cursor.end).Order("id").Limit(limit)
-	err := db.Model(&Task{}).Select("tasks.*").Joins("JOIN (?) AS page ON page.id = tasks.id", page).Order("tasks.id").Find(&tasks).Error
+	count, last, err := read(db, page)
 	if err == nil {
-		if len(tasks) < limit {
+		if count < limit {
 			cursor.after = cursor.end
 		} else {
-			cursor.after = tasks[len(tasks)-1].ID
+			cursor.after = last
 		}
 	}
-	return tasks, err
+	return err
 }
 
 // ClaimVideoSettlementRetry also spaces failed attempts across workers and

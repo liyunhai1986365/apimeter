@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -25,9 +24,10 @@ import (
 // OpenaiImageHandler handles non-streaming OpenAI image responses
 // (generations/edits), returning the parsed usage for billing.
 func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
-	defer service.CloseResponseBodyGracefully(resp)
-
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := common.ReadImageResponse(resp)
+	if errors.Is(err, common.ErrImageResponseTooLarge) {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
@@ -36,7 +36,7 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	if apiErr != nil {
 		return nil, apiErr
 	}
-	service.IOCopyBytesGracefully(c, resp, responseBody)
+	service.WriteImageResponse(c, resp, responseBody)
 	return usage, nil
 }
 
@@ -322,7 +322,7 @@ func handleOpenaiImageStream(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		info.UpdateImageCount(completedImages)
 		info.ImageResponseNormalized = true
 		resp.Header.Set("Content-Type", "application/json")
-		service.IOCopyBytesGracefully(c, resp, body)
+		service.WriteImageResponse(c, resp, body)
 		return usage, nil
 	}
 	// A failed client write may race with the scanner reaching EOF/[DONE].
@@ -462,9 +462,10 @@ func openaiImageResponseError(response *dto.SimpleResponse, status int) *types.N
 }
 
 func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
-	defer service.CloseResponseBodyGracefully(resp)
-
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := common.ReadImageResponse(resp)
+	if errors.Is(err, common.ErrImageResponseTooLarge) {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}

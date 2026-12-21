@@ -131,7 +131,9 @@ func (info *RelayInfo) SetImageBillingResponse(body []byte) {
 	if info.BillingRequestInput == nil {
 		info.BillingRequestInput = &billingexpr.RequestInput{}
 	}
-	info.BillingRequestInput.ResponseBody = append(info.BillingRequestInput.ResponseBody[:0], body...)
+	// All callers hand off immutable response bytes. Cap the slice so a
+	// subsequent append cannot modify another view of the response.
+	info.BillingRequestInput.ResponseBody = body[:len(body):len(body)]
 }
 
 // Use the confirmed quantity for param("n") on the settlement copy. Editing

@@ -122,59 +122,62 @@ var GetTaskAdaptorFunc func(platform constant.TaskPlatform) TaskPollingAdaptor
 
 // ConfigurableImageTaskFetcher is injected by relay at startup so service can
 // poll configurable image profiles without importing relay/channel/configurable.
-var ConfigurableImageTaskFetcher func(ch *model.Channel, task *model.Task, taskID, key, proxy string) ([]byte, int, bool, error)
+var ConfigurableImageTaskFetcher func(ctx context.Context, ch *model.Channel, task *model.Task, taskID, key, proxy string) ([]byte, int, bool, error)
 
-// sweepTimedOutTasks 在主轮询之前独立清理超时任务。
+// sweepTimedOutTasks 在主轮询之后独立清理超时任务。
 // 每次最多处理 100 条，剩余的下个周期继续处理。
 // 使用 per-task CAS (UpdateWithStatus) 防止覆盖被正常轮询已推进的任务。
 func sweepTimedOutTasks(ctx context.Context) {
-	if constant.TaskTimeoutMinutes <= 0 {
+	if constant.TaskTimeoutMinutes <= 0 || ctx.Err() != nil {
 		return
 	}
 	cutoff := time.Now().Unix() - int64(constant.TaskTimeoutMinutes)*60
-	tasks := model.GetTimedOutUnfinishedTasks(cutoff, 100)
-	if len(tasks) == 0 {
-		return
-	}
 
 	reason := fmt.Sprintf("任务超时（%d分钟）", constant.TaskTimeoutMinutes)
 	legacyReason := "任务超时（旧系统遗留任务，不进行退款，请联系管理员）"
 	now := time.Now().Unix()
 	timedOutCount := 0
+	err := model.WalkTimedOutTasks(ctx, cutoff, 100, func(tasks []*model.Task) {
+		for _, task := range tasks {
+			if ctx.Err() != nil {
+				return
+			}
+			if task.PrivateData.PendingImageSettlement != nil {
+				// The upstream already delivered this task. Its result must be
+				// settled, never replaced by a timeout refund.
+				continue
+			}
+			isLegacy := task.SubmitTime > 0 && task.SubmitTime < model.TaskRefundLegacyCutoff
 
-	for _, task := range tasks {
-		if task.PrivateData.PendingImageSettlement != nil {
-			// The upstream already delivered this task. Its result must be
-			// settled, never replaced by a timeout refund.
-			continue
-		}
-		isLegacy := task.SubmitTime > 0 && task.SubmitTime < model.TaskRefundLegacyCutoff
+			oldStatus := task.Status
+			task.Status = model.TaskStatusFailure
+			task.Progress = "100%"
+			task.FinishTime = now
+			if isLegacy {
+				task.FailReason = legacyReason
+				// 旧系统任务明确不退款，随终态 CAS 一并清掉 quota，
+				// 避免留下可再次退款的计费状态。
+				task.Quota = 0
+			} else {
+				task.FailReason = reason
+			}
 
-		oldStatus := task.Status
-		task.Status = model.TaskStatusFailure
-		task.Progress = "100%"
-		task.FinishTime = now
-		if isLegacy {
-			task.FailReason = legacyReason
-			// 旧系统任务明确不退款，随终态 CAS 一并清掉 quota，
-			// 避免留下可再次退款的计费状态。
-			task.Quota = 0
-		} else {
-			task.FailReason = reason
+			won, err := PersistPolledTask(ctx, task, oldStatus)
+			if err != nil {
+				logger.LogError(ctx, fmt.Sprintf("sweepTimedOutTasks CAS update error for task %s: %v", task.TaskID, err))
+				continue
+			}
+			if !won {
+				logger.LogInfo(ctx, fmt.Sprintf("sweepTimedOutTasks: task %s already transitioned, skip", task.TaskID))
+				continue
+			}
+			timedOutCount++
 		}
 
-		won, err := PersistPolledTask(ctx, task, oldStatus)
-		if err != nil {
-			logger.LogError(ctx, fmt.Sprintf("sweepTimedOutTasks CAS update error for task %s: %v", task.TaskID, err))
-			continue
-		}
-		if !won {
-			logger.LogInfo(ctx, fmt.Sprintf("sweepTimedOutTasks: task %s already transitioned, skip", task.TaskID))
-			continue
-		}
-		timedOutCount++
+	})
+	if err != nil {
+		logger.LogError(ctx, fmt.Sprintf("load timed out tasks: %v", err))
 	}
-
 	if timedOutCount > 0 {
 		logger.LogInfo(ctx, fmt.Sprintf("sweepTimedOutTasks: timed out %d tasks", timedOutCount))
 	}
@@ -596,7 +599,13 @@ func updateImageTasks(ctx context.Context, channelId int, tasks []*model.Task) e
 		}
 		return fmt.Errorf("CacheGetChannel failed: %w", err)
 	}
-	for _, task := range tasks {
+	for i, task := range tasks {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// This group is owned by the poller. No completed response needs to
+		// remain reachable through it while the next task is in flight.
+		tasks[i] = nil
 		if err := updateImageSingleTask(ctx, cacheGetChannel, task); err != nil {
 			logger.LogError(ctx, fmt.Sprintf("Failed to update image task %s: %s", task.TaskID, err.Error()))
 		}
@@ -605,6 +614,11 @@ func updateImageTasks(ctx context.Context, channelId int, tasks []*model.Task) e
 }
 
 func updateImageSingleTask(ctx context.Context, ch *model.Channel, task *model.Task) error {
+	work, err := common.WaitImageWork(ctx)
+	if err != nil {
+		return err
+	}
+	defer work.Release()
 	if task.PrivateData.PendingImageSettlement != nil {
 		_, err := RetryImageSettlement(ctx, task)
 		return err
@@ -620,12 +634,12 @@ func updateImageSingleTask(ctx context.Context, ch *model.Channel, task *model.T
 		return err
 	}
 
-	body, statusCode, err := fetchImageTaskResultForChannel(ch, task, task.GetUpstreamTaskID(), key, proxy, task.VideoBaseURL(baseURL))
+	body, statusCode, err := fetchImageTaskResultForChannel(ctx, ch, task, task.GetUpstreamTaskID(), key, proxy, task.VideoBaseURL(baseURL))
 	if err != nil {
 		return fmt.Errorf("fetch image task failed for task %s: %w", task.TaskID, err)
 	}
 	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("fetch image task status code: %d, body: %s", statusCode, string(body))
+		return fmt.Errorf("fetch image task status code: %d, body: %s", statusCode, body[:min(len(body), 2048)])
 	}
 	return ApplyFetchedImageTask(ctx, task, body)
 }
@@ -693,20 +707,20 @@ func ApplyFetchedImageTask(ctx context.Context, task *model.Task, body []byte) e
 	return nil
 }
 
-func fetchImageTaskResultForChannel(ch *model.Channel, task *model.Task, upstreamTaskID, key, proxy, baseURL string) ([]byte, int, error) {
+func fetchImageTaskResultForChannel(ctx context.Context, ch *model.Channel, task *model.Task, upstreamTaskID, key, proxy, baseURL string) ([]byte, int, error) {
 	if ConfigurableImageTaskFetcher != nil {
-		body, statusCode, handled, err := ConfigurableImageTaskFetcher(ch, task, upstreamTaskID, key, proxy)
+		body, statusCode, handled, err := ConfigurableImageTaskFetcher(ctx, ch, task, upstreamTaskID, key, proxy)
 		if handled {
 			return body, statusCode, err
 		}
 	}
-	return fetchImageTaskResult(baseURL, key, upstreamTaskID, proxy)
+	return fetchImageTaskResult(ctx, baseURL, key, upstreamTaskID, proxy)
 }
 
-func fetchImageTaskResult(baseURL, key, upstreamTaskID, proxy string) ([]byte, int, error) {
+func fetchImageTaskResult(ctx context.Context, baseURL, key, upstreamTaskID, proxy string) ([]byte, int, error) {
 	taskPath := "/v1/tasks/" + upstreamTaskID
 	requestURL := relaycommon.GetFullRequestURL(baseURL, taskPath, constant.ChannelTypeOpenAI)
-	req, err := http.NewRequest(http.MethodGet, requestURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -724,8 +738,7 @@ func fetchImageTaskResult(baseURL, key, upstreamTaskID, proxy string) ([]byte, i
 	if err != nil {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := common.ReadImageResponse(resp)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1392,32 +1405,55 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 	if err := RetryTaskSubmissionAccounting(ctx, 100); err != nil {
 		logger.LogError(ctx, fmt.Sprintf("retry task submission accounting: %v", err))
 	}
-	allTasks, err := taskPollCursor.Next(ctx, constant.TaskQueryLimit)
+	page, err := taskPollCursor.NextPage(ctx, constant.TaskQueryLimit)
+	defer sweepTimedOutTasks(ctx)
 	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("load task polling page: %v", err))
+		return map[string]interface{}{"total_tasks": 0, "processed": 0}
 	}
-	defer sweepTimedOutTasks(ctx)
-	totalTasks := len(allTasks)
-
-	if totalTasks == 0 {
-		return map[string]interface{}{
-			"total_tasks": 0,
-			"processed":   0,
+	if len(page) == 0 {
+		return map[string]interface{}{"total_tasks": 0, "processed": 0}
+	}
+	channels := make(map[pollChannel]bool)
+	processed := 0
+	err = page.Walk(ctx, func(tasks []*model.Task) {
+		pollTaskBatch(ctx, tasks, channels)
+		processed += len(tasks)
+		if ctx.Err() == nil && len(tasks) > 0 {
+			reportProgress(processed, len(page))
+		}
+	})
+	if err != nil {
+		logger.LogError(ctx, fmt.Sprintf("walk task polling page: %v", err))
+		return map[string]interface{}{"total_tasks": len(page), "processed": processed, "cancelled": ctx.Err() != nil}
+	}
+	if processed < len(page) {
+		reportProgress(len(page), len(page))
+	}
+	processedChannels := 0
+	for _, dispatched := range channels {
+		if dispatched {
+			processedChannels++
 		}
 	}
+	return map[string]interface{}{"total_tasks": len(page), "processed_channels": processedChannels, "total_channels": len(channels)}
+}
 
+type pollChannel struct {
+	platform constant.TaskPlatform
+	channel  int
+	image    bool
+}
+
+func pollTaskBatch(ctx context.Context, allTasks []*model.Task, channels map[pollChannel]bool) {
 	platformTask := make(map[constant.TaskPlatform][]*model.Task)
 	imageTasks := make(map[int][]*model.Task)
 
-	for _, t := range allTasks {
+	for i, t := range allTasks {
 		if ctx.Err() != nil {
-			return map[string]interface{}{
-				"total_tasks": totalTasks,
-				"processed":   0,
-				"cancelled":   true,
-			}
+			return
 		}
-
+		allTasks[i] = nil
 		if t.PrivateData.PendingVideoSettlement != nil {
 			if _, err := RetryPendingVideoSettlement(ctx, t); err != nil {
 				logger.LogError(ctx, fmt.Sprintf("retry video task settlement %s: %v", t.TaskID, err))
@@ -1425,7 +1461,7 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 			continue
 		}
 		if t.PrivateData.PendingImageSettlement != nil {
-			if _, err := RetryImageSettlement(ctx, t); err != nil {
+			if err := updateImageSingleTask(ctx, nil, t); err != nil {
 				logger.LogError(ctx, fmt.Sprintf("retry image task settlement %s: %v", t.TaskID, err))
 			}
 			continue
@@ -1447,27 +1483,23 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 		platformTask[t.Platform] = append(platformTask[t.Platform], t)
 	}
 
-	processedChannels := 0
-	totalChannels := 0
-	for _, tasks := range platformTask {
-		for channelId := range groupTasksByChannel(tasks) {
-			totalChannels++
-			_ = channelId
-		}
-	}
-	totalChannels += len(imageTasks)
-
 	for platform, tasks := range platformTask {
 		if len(tasks) == 0 {
 			continue
 		}
-		reportedChannels := make(map[int]bool)
 		for _, tasks := range groupTasksForPolling(tasks) {
 			taskChannelM := make(map[int][]string)
 			taskM := make(map[string]*model.Task)
 			nullTaskIds := make([]int64, 0)
 
+			if ctx.Err() != nil {
+				return
+			}
 			for _, task := range tasks {
+				key := pollChannel{platform: platform, channel: task.ChannelId}
+				if _, seen := channels[key]; !seen {
+					channels[key] = false
+				}
 				upstreamID := task.GetUpstreamTaskID()
 				if upstreamID == "" {
 					nullTaskIds = append(nullTaskIds, task.ID)
@@ -1494,17 +1526,8 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 			}
 
 			for channelID := range taskChannelM {
-				if reportedChannels[channelID] {
-					continue
-				}
-				reportedChannels[channelID] = true
-				if ctx.Err() != nil {
-					break
-				}
-				processedChannels++
-				reportProgress(processedChannels, totalChannels)
+				channels[pollChannel{platform: platform, channel: channelID}] = true
 			}
-
 			DispatchPlatformUpdate(platform, taskChannelM, taskM)
 		}
 	}
@@ -1513,17 +1536,10 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 		if ctx.Err() != nil {
 			break
 		}
-		processedChannels++
-		reportProgress(processedChannels, totalChannels)
+		channels[pollChannel{channel: channelID, image: true}] = true
 		if err := updateImageTasks(ctx, channelID, tasks); err != nil {
 			logger.LogError(ctx, fmt.Sprintf("Channel #%d failed to update image async tasks: %s", channelID, err))
 		}
-	}
-
-	return map[string]interface{}{
-		"total_tasks":        totalTasks,
-		"processed_channels": processedChannels,
-		"total_channels":     totalChannels,
 	}
 }
 

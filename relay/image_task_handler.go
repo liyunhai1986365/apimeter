@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -90,8 +89,9 @@ func (w *imageResponseCapture) BodyBytes() []byte {
 
 func (w *imageResponseCapture) ReplaceBody(status int, body []byte) {
 	w.status = status
-	w.body.Reset()
-	_, _ = w.body.Write(body)
+	// The caller hands over immutable, request-owned data. Detach the old
+	// backing array so a retained pricing snapshot cannot be overwritten.
+	w.body = *bytes.NewBuffer(body[:len(body):len(body)])
 }
 
 func (w *imageResponseCapture) Flush() {
@@ -408,7 +408,14 @@ func startLocalImageAsyncTask(c *gin.Context, info *relaycommon.RelayInfo, task 
 	if asyncContext.Request != nil && asyncContext.Request.URL != nil {
 		asyncInfo.RequestURLPath = asyncContext.Request.URL.String()
 	}
+	work := currentImageWork(asyncContext)
+	if work != nil {
+		work.Retain()
+	}
 	gopool.Go(func() {
+		if work != nil {
+			defer work.Release()
+		}
 		runLocalImageAsyncTask(asyncContext, &asyncInfo, task)
 	})
 }
@@ -494,7 +501,9 @@ func runLocalImageAsyncTask(c *gin.Context, info *relaycommon.RelayInfo, task *m
 	}
 	recorderValue, _ := c.Get(localImageAsyncRecorderKey)
 	recorder, _ := recorderValue.(*localImageAsyncResponseRecorder)
-	if apiErr == nil && recorder != nil && isImageAsyncSubmitBody(recorder.body.Bytes()) {
+	// A provider may return a task ID instead of an immediate image. Once
+	// bound, the poller owns completion and the local recorder can be empty.
+	if apiErr == nil && (task.PrivateData.UpstreamTaskID != "" || (recorder != nil && isImageAsyncSubmitBody(recorder.body.Bytes()))) {
 		return
 	}
 	if apiErr != nil {
@@ -757,7 +766,7 @@ func waitImageTaskSucceeded(c *gin.Context, baseURL, key, upstreamTaskID string,
 			return nil, waitError(err)
 		}
 		if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
-			return nil, fmt.Errorf("fetch image task status code: %d, body: %s", statusCode, string(body))
+			return nil, fmt.Errorf("fetch image task status code: %d, body: %s", statusCode, body[:min(len(body), 2048)])
 		}
 
 		upstream, normalizedBody, err := normalizeImageTaskResponseForRelay(upstreamTaskID, body, configurableImageProfileFromSettings(settings))
@@ -1311,8 +1320,7 @@ func fetchImageTaskResultOnce(ctx context.Context, baseURL, key, upstreamTaskID 
 	if err != nil {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := common.ReadImageResponse(resp)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1374,6 +1382,11 @@ func ImageTaskFetch(c *gin.Context) *dto.TaskError {
 		return service.TaskErrorWrapperLocal(errors.New("task id is required"), "invalid_request", http.StatusBadRequest)
 	}
 
+	work, err := common.TryImageWork(0)
+	if err != nil {
+		return service.TaskErrorWrapperLocal(err, "image_busy", http.StatusServiceUnavailable)
+	}
+	defer work.Release()
 	userID := c.GetInt("id")
 	task, exist, err := model.GetByTaskId(userID, taskID)
 	if err != nil {
@@ -1405,12 +1418,15 @@ func ImageTaskFetch(c *gin.Context) *dto.TaskError {
 		return nil
 	}
 
-	body, statusCode, err := fetchImageTaskFromUpstream(task)
+	body, statusCode, err := fetchImageTaskFromUpstream(c.Request.Context(), task)
+	if errors.Is(err, common.ErrImageResponseTooLarge) {
+		return service.TaskErrorWrapper(err, "fetch_task_failed", http.StatusBadGateway)
+	}
 	if err != nil {
 		return service.TaskErrorWrapper(err, "fetch_task_failed", http.StatusInternalServerError)
 	}
 	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
-		return service.TaskErrorWrapper(fmt.Errorf("%s", string(body)), "fetch_task_failed", statusCode)
+		return service.TaskErrorWrapper(fmt.Errorf("%s", body[:min(len(body), 2048)]), "fetch_task_failed", statusCode)
 	}
 
 	// Upstream latency can cross the deadline. Check again before URL uploads.
@@ -1536,7 +1552,7 @@ func convertLocalImageTaskResponse(task *model.Task) ([]byte, error) {
 	return imageTaskStateResponseBytes(task, dto.ImageTaskData{}, nil)
 }
 
-func fetchImageTaskFromUpstream(task *model.Task) ([]byte, int, error) {
+func fetchImageTaskFromUpstream(ctx context.Context, task *model.Task) ([]byte, int, error) {
 	channelModel, err := model.RequirePlatformChannel(model.GetChannelById(task.ChannelId, true))
 	if err != nil {
 		return nil, 0, err
@@ -1572,19 +1588,18 @@ func fetchImageTaskFromUpstream(task *model.Task) ([]byte, int, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := service.WithoutRedirects(client).Do(req)
+	resp, err := service.WithoutRedirects(client).Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := common.ReadImageResponse(resp)
 	if err != nil {
 		return nil, 0, err
 	}
 	return body, resp.StatusCode, nil
 }
 
-func FetchConfigurableImageTaskForPolling(ch *model.Channel, task *model.Task, upstreamTaskID, key, proxy string) ([]byte, int, bool, error) {
+func FetchConfigurableImageTaskForPolling(ctx context.Context, ch *model.Channel, task *model.Task, upstreamTaskID, key, proxy string) ([]byte, int, bool, error) {
 	if ch == nil || ch.Type != constant.ChannelTypeConfigurable {
 		return nil, 0, false, nil
 	}
@@ -1616,12 +1631,11 @@ func FetchConfigurableImageTaskForPolling(ch *model.Channel, task *model.Task, u
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := service.WithoutRedirects(client).Do(req)
+	resp, err := service.WithoutRedirects(client).Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, 0, true, err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := common.ReadImageResponse(resp)
 	if err != nil {
 		return nil, 0, true, err
 	}

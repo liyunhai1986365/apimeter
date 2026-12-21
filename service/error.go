@@ -93,6 +93,9 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 func ReadRelayError(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (*types.NewAPIError, []byte) {
 	defer CloseResponseBodyGracefully(resp)
 	responseBody, err := io.ReadAll(resp.Body)
+	if errors.Is(err, common.ErrImageResponseTooLarge) {
+		return types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway, types.ErrOptionWithSkipRetry()), nil
+	}
 	if err != nil {
 		return types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode), nil
 	}

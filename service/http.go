@@ -52,6 +52,16 @@ func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
 }
 
 func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
+	copyResponseBytes(c, src, data, false)
+}
+
+// WriteImageResponse transfers ownership of an immutable, completed image
+// response to the capture writer. Ordinary io.Writer calls still copy.
+func WriteImageResponse(c *gin.Context, src *http.Response, data []byte) {
+	copyResponseBytes(c, src, data, true)
+}
+
+func copyResponseBytes(c *gin.Context, src *http.Response, data []byte, image bool) {
 	if c.Writer == nil {
 		return
 	}
@@ -60,8 +70,6 @@ func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
 	if writer, ok := c.Writer.(interface{ StopStreamKeepAlive() }); ok {
 		writer.StopStreamKeepAlive()
 	}
-
-	body := io.NopCloser(bytes.NewBuffer(data))
 
 	// We shouldn't set the header before we parse the response body, because the parse part may fail.
 	// And then we will have to send an error response, but in this case, the header has already been set.
@@ -86,7 +94,13 @@ func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
 		c.Writer.WriteHeader(http.StatusOK)
 	}
 
-	_, err := io.Copy(c.Writer, body)
+	if image {
+		if capture, ok := c.Writer.(interface{ ReplaceBody(int, []byte) }); ok && c.Writer.Size() == 0 {
+			capture.ReplaceBody(c.Writer.Status(), data)
+			return
+		}
+	}
+	_, err := io.Copy(c.Writer, bytes.NewReader(data))
 	if err != nil {
 		logger.LogError(c, fmt.Sprintf("failed to copy response body: %s", err.Error()))
 	}

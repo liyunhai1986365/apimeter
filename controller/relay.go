@@ -137,6 +137,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
+	// Native image edits can materialize multipart files during validation.
+	// Reserve before that step. Converted requests are identified below.
+	if relayFormat == types.RelayFormatOpenAIImage {
+		release, busy := relay.BeginImageWork(c)
+		if busy != nil {
+			newAPIError = busy
+			return
+		}
+		defer release()
+	}
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
 		// Map "request body too large" to 413 so clients can handle it correctly
@@ -164,6 +174,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	if err != nil {
 		newAPIError = types.NewError(err, types.ErrorCodeGenRelayInfoFailed)
 		return
+	}
+	if relayFormat != types.RelayFormatOpenAIImage && (relayInfo.RelayMode == relayconstant.RelayModeImagesGenerations || relayInfo.RelayMode == relayconstant.RelayModeImagesEdits) {
+		release, busy := relay.BeginImageWork(c)
+		if busy != nil {
+			newAPIError = busy
+			return
+		}
+		defer release()
 	}
 	if relayInfo.IsAsyncImageRequest && relayInfo.RelayMode == relayconstant.RelayModeImagesGenerations {
 		relayInfo.ForcePreConsume = true

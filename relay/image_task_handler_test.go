@@ -2285,7 +2285,7 @@ func TestFetchConfigurableImageTaskForPollingUsesProfile(t *testing.T) {
 		},
 	}
 
-	body, statusCode, handled, err := FetchConfigurableImageTaskForPolling(&channel, task, taskID, "apixo-key", "")
+	body, statusCode, handled, err := FetchConfigurableImageTaskForPolling(t.Context(), &channel, task, taskID, "apixo-key", "")
 	require.NoError(t, err)
 	require.True(t, handled)
 	require.Equal(t, http.StatusOK, statusCode)
@@ -2343,7 +2343,7 @@ func TestFetchConfigurableImageTaskForPollingUsesDuomiProfile(t *testing.T) {
 		},
 	}
 
-	body, statusCode, handled, err := FetchConfigurableImageTaskForPolling(&channel, task, taskID, "duomi-key", "")
+	body, statusCode, handled, err := FetchConfigurableImageTaskForPolling(t.Context(), &channel, task, taskID, "duomi-key", "")
 	require.NoError(t, err)
 	require.True(t, handled)
 	require.Equal(t, http.StatusOK, statusCode)

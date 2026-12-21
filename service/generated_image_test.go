@@ -26,7 +26,7 @@ func TestImagePollingDoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
 	}))
 	defer server.Close()
-	_, status, err := fetchImageTaskResult(server.URL, "test", "image", "")
+	_, status, err := fetchImageTaskResult(t.Context(), server.URL, "test", "image", "")
 	require.NoError(t, err)
 	require.Equal(t, http.StatusTemporaryRedirect, status)
 	require.False(t, redirected.Load())
