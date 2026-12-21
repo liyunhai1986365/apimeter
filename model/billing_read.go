@@ -1,11 +1,29 @@
 package model
 
 import (
+	"database/sql"
 	"sort"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
+
+// A projection can be inserted between reading posted events and scanning
+// unmatched raw logs, or between two refund batches. Keep every source on
+// one snapshot. PostgreSQL's default READ COMMITTED is per statement.
+func readBillingSnapshot[T any](db *gorm.DB, read func(*gorm.DB) (T, error)) (result T, err error) {
+	opts := &sql.TxOptions{}
+	switch db.Dialector.Name() {
+	case "postgres", "mysql":
+		opts.Isolation, opts.ReadOnly = sql.LevelRepeatableRead, true
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var readErr error
+		result, readErr = read(tx)
+		return readErr
+	}, opts)
+	return
+}
 
 // Limits only the working set for lookups that must release the connection
 // before a second query. At 8 KiB per snapshot this is about 2 MiB per batch.
@@ -178,7 +196,7 @@ type breakdownGroup struct {
 	mode  string
 }
 
-func collectBillingBreakdown(tx *gorm.DB, query BillingBreakdownQuery, period string) ([]BillingBreakdownRow, error) {
+func collectBillingBreakdown(db, tx *gorm.DB, query BillingBreakdownQuery, period string) ([]BillingBreakdownRow, error) {
 	groups := make(map[billingDetailKey]*breakdownGroup)
 	var order []*breakdownGroup
 	add := func(item *readBillingUsage) {
@@ -219,7 +237,7 @@ func collectBillingBreakdown(tx *gorm.DB, query BillingBreakdownQuery, period st
 	}
 	hasExtra := false
 	filter := BillingUsageItemQuery{UserId: query.UserId, BillingMonth: query.Month, ModelName: query.ModelName, Group: query.Group, RequestId: query.RequestId}
-	err := walkUnprojectedBillingUsage(LOG_DB.WithContext(tx.Statement.Context), filter, func(item readBillingUsage) {
+	err := walkUnprojectedBillingUsage(db, filter, func(item readBillingUsage) {
 		hasExtra = true
 		date := item.BillingMonth
 		if period != BillingStatementPeriodMonth {

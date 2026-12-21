@@ -7,7 +7,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// Each source releases its DB connection after a bounded read. In particular
+// Each source closes its cursor after a bounded read. In particular
 // a legacy task lookup must not wait for a cursor on the same connection.
 type billingUsageCursor struct {
 	items []BillingUsageItem
@@ -67,8 +67,8 @@ func usageCursor[T any](q *gorm.DB, stamp string, synthetic bool, key func(*T) (
 	}}
 }
 
-func billingUsagePage(posted *gorm.DB, filter BillingUsageItemQuery, offset, limit int) ([]BillingUsageItem, error) {
-	logs, ledger := unprojectedBillingQueries(LOG_DB, filter)
+func billingUsagePage(db, posted *gorm.DB, filter BillingUsageItemQuery, offset, limit int) ([]BillingUsageItem, error) {
+	logs, ledger := unprojectedBillingQueries(db, filter)
 	// fillBillingUsagePeriod assigns the current time to legacy undated logs.
 	// Freeze that value for this read so a second boundary cannot move a row.
 	now := time.Now().Unix()
@@ -79,7 +79,7 @@ func billingUsagePage(posted *gorm.DB, filter BillingUsageItemQuery, offset, lim
 		}
 		return row.CreatedAt, row.Id
 	}, func(batch []billingLogRow) ([]BillingUsageItem, error) {
-		if err := classifyBillingBatch(LOG_DB, batch); err != nil {
+		if err := classifyBillingBatch(db, batch); err != nil {
 			return nil, err
 		}
 		items := make([]BillingUsageItem, 0, len(batch))

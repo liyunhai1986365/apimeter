@@ -774,11 +774,15 @@ func billingUsageItemFromLog(log *Log, other map[string]interface{}) BillingUsag
 }
 
 func GetBillingUsageItems(query BillingUsageItemQuery) ([]BillingUsageItem, error) {
+	return readBillingSnapshot(LOG_DB, func(db *gorm.DB) ([]BillingUsageItem, error) { return readBillingUsageItems(db, query) })
+}
+
+func readBillingUsageItems(db *gorm.DB, query BillingUsageItemQuery) ([]BillingUsageItem, error) {
 	limit := query.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	tx := LOG_DB.Model(&BillingUsageItem{})
+	tx := db.Model(&BillingUsageItem{})
 	if query.UserId > 0 {
 		tx = tx.Where("user_id = ?", query.UserId)
 	}
@@ -804,7 +808,7 @@ func GetBillingUsageItems(query BillingUsageItemQuery) ([]BillingUsageItem, erro
 	if strings.TrimSpace(query.RequestId) != "" {
 		tx = tx.Where(billingRequestID(tx, "request_id")+" = ?", strings.TrimSpace(query.RequestId))
 	}
-	return billingUsagePage(tx, query, max(query.Offset, 0), limit)
+	return billingUsagePage(db, tx, query, max(query.Offset, 0), limit)
 }
 
 // Separate video adjustments share the submit request. The image settlement
@@ -857,7 +861,11 @@ func billingUsageRequestSQL(tx *gorm.DB) string {
 }
 
 func GetBillingUsageTotals(query BillingUsageItemQuery) (BillingUsageTotals, error) {
-	tx := LOG_DB.Model(&BillingUsageItem{})
+	return readBillingSnapshot(LOG_DB, func(db *gorm.DB) (BillingUsageTotals, error) { return readBillingUsageTotals(db, query) })
+}
+
+func readBillingUsageTotals(db *gorm.DB, query BillingUsageItemQuery) (BillingUsageTotals, error) {
+	tx := db.Model(&BillingUsageItem{})
 	if query.UserId > 0 {
 		tx = tx.Where("user_id = ?", query.UserId)
 	}
@@ -889,7 +897,7 @@ func GetBillingUsageTotals(query BillingUsageItemQuery) (BillingUsageTotals, err
 	if err != nil {
 		return totals, err
 	}
-	err = walkUnprojectedBillingUsage(LOG_DB, query, func(row readBillingUsage) {
+	err = walkUnprojectedBillingUsage(db, query, func(row readBillingUsage) {
 		totals.RequestCount += row.Requests
 		totals.InputTokens += row.InputTokens
 		totals.OutputTokens += row.OutputTokens
@@ -953,11 +961,15 @@ func GetBillingBreakdownRows(query BillingBreakdownQuery) ([]BillingBreakdownRow
 }
 
 func GetBillingBreakdownRowsContext(ctx context.Context, query BillingBreakdownQuery) ([]BillingBreakdownRow, error) {
+	return readBillingSnapshot(LOG_DB.WithContext(ctx), func(db *gorm.DB) ([]BillingBreakdownRow, error) { return readBillingBreakdownRows(db, query) })
+}
+
+func readBillingBreakdownRows(db *gorm.DB, query BillingBreakdownQuery) ([]BillingBreakdownRow, error) {
 	period := strings.TrimSpace(query.Period)
 	if period == "" {
 		period = BillingStatementPeriodMonth
 	}
-	tx := LOG_DB.WithContext(ctx).Model(&BillingUsageItem{})
+	tx := db.Model(&BillingUsageItem{})
 	if query.UserId > 0 {
 		tx = tx.Where("user_id = ?", query.UserId)
 	}
@@ -995,12 +1007,18 @@ func GetBillingBreakdownRowsContext(ctx context.Context, query BillingBreakdownQ
 		tx = tx.Where("billing_mode = ?", strings.TrimSpace(query.BillingMode))
 	}
 
-	return collectBillingBreakdown(tx, query, period)
+	return collectBillingBreakdown(db, tx, query, period)
 }
 
 func GetDailyBillingReconciliations(query BillingStatementQuery) ([]DailyBillingReconciliation, error) {
-	usage := LOG_DB.Model(&BillingUsageItem{})
-	ledger := LOG_DB.Model(&AccountLedgerEntry{})
+	return readBillingSnapshot(LOG_DB, func(db *gorm.DB) ([]DailyBillingReconciliation, error) {
+		return readDailyBillingReconciliations(db, query)
+	})
+}
+
+func readDailyBillingReconciliations(db *gorm.DB, query BillingStatementQuery) ([]DailyBillingReconciliation, error) {
+	usage := db.Model(&BillingUsageItem{})
+	ledger := db.Model(&AccountLedgerEntry{})
 	if query.UserId > 0 {
 		usage = usage.Where("user_id = ?", query.UserId)
 		ledger = ledger.Where("user_id = ?", query.UserId)
@@ -1043,7 +1061,7 @@ func GetDailyBillingReconciliations(query BillingStatementQuery) ([]DailyBilling
 			RequestCount:          row.Count,
 		}
 	}
-	err := walkUnprojectedBillingUsage(LOG_DB, BillingUsageItemQuery{UserId: query.UserId}, func(row readBillingUsage) {
+	err := walkUnprojectedBillingUsage(db, BillingUsageItemQuery{UserId: query.UserId}, func(row readBillingUsage) {
 		if (query.StartMonth != "" && row.BillingMonth < query.StartMonth) || (query.EndMonth != "" && row.BillingMonth > query.EndMonth) {
 			return
 		}
