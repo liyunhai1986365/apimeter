@@ -22,8 +22,29 @@ func ReadImageResponse(resp *http.Response) ([]byte, error) {
 		}
 		return data, nil
 	}
+	// Size each stage from bytes already received. Work back from the
+	// declared length so the final allocation normally fits exactly. With
+	// 8x growth the intermediate copies total about 1/7 of the body.
+	size := int(resp.ContentLength)
+	target := size
+	for target > 32<<10 {
+		target = (target + 7) / 8
+	}
 	var data bytes.Buffer
-	data.Grow(int(resp.ContentLength) + bytes.MinRead)
+	for target < size {
+		data.Grow(target - data.Len() + bytes.MinRead)
+		need := int64(target - data.Len())
+		n, err := data.ReadFrom(io.LimitReader(resp.Body, need))
+		if err != nil {
+			return nil, err
+		}
+		if n < need {
+			return data.Bytes(), nil
+		}
+		target = min(size, data.Len()*8)
+	}
+	// A short or understated Content-Length must never truncate the body.
+	data.Grow(size - data.Len() + bytes.MinRead)
 	if _, err := data.ReadFrom(resp.Body); err != nil {
 		return nil, err
 	}
