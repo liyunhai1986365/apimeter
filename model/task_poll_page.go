@@ -13,6 +13,7 @@ import (
 // private_data may contain a full image, including private settlement receipts.
 type TaskPollCandidate struct {
 	LocalOnly    bool
+	Settlement   bool
 	ID           int64
 	SubmitTime   int64
 	PayloadBytes int64
@@ -55,18 +56,37 @@ func taskPollPage(db, ids *gorm.DB, order string, skipLocal bool) (TaskPollPage,
 			truth = "1"
 		}
 		local := flag + " = " + truth + " AND COALESCE(" + taskJSONText(db, "private_data", "upstream_task_id") + ", '') = '' AND (platform IS NULL OR platform <> ?)"
-		for _, field := range []string{"pending_image_settlement", "pending_image_failure", "pending_video_settlement"} {
-			local += " AND NOT (" + pendingTaskField(db, field) + ")"
-		}
+		pending := pendingTaskField(db, "pending_image_settlement") + " OR " + pendingTaskField(db, "pending_image_failure") + " OR " + pendingTaskField(db, "pending_video_settlement")
+		columns += ", CASE WHEN " + pending + " THEN 1 ELSE 0 END AS settlement"
 		columns += ", CASE WHEN " + local + " THEN 1 ELSE 0 END AS local_only"
 		args = append(args, SandBatchPlatform)
 	}
 	err := db.Model(&Task{}).Select(columns, args...).Joins("JOIN (?) AS page ON page.id = tasks.id", ids).Order(order).Scan(&page).Error
+	for i := range page {
+		if page[i].Settlement {
+			page[i].LocalOnly = false
+		}
+	}
 	return page, err
 }
 
 func (page TaskPollPage) Walk(ctx context.Context, visit func([]*Task)) error {
 	return page.walk(ctx, unfinishedSyncTasks, "id", visit)
+}
+
+// WalkSettlementsFirst partitions only metadata. Keep the two walks separate:
+// ordering full rows by ID in a mixed batch could dispatch a slow request
+// before the last batch of receipts. Each ID is loaded at most once.
+func (page TaskPollPage) WalkSettlementsFirst(ctx context.Context, visit func([]*Task)) error {
+	var receipts, ordinary TaskPollPage
+	for _, ref := range page {
+		if ref.Settlement {
+			receipts = append(receipts, ref)
+		} else {
+			ordinary = append(ordinary, ref)
+		}
+	}
+	return errors.Join(receipts.Walk(ctx, visit), ordinary.Walk(ctx, visit))
 }
 
 func WalkTimedOutTasks(ctx context.Context, cutoff int64, limit int, visit func([]*Task)) error {

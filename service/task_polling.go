@@ -1489,7 +1489,7 @@ func runTaskPollPage(ctx context.Context, cursor *model.TaskPollCursor, reportPr
 	ctx = context.WithValue(ctx, pollCheckKey{}, checked)
 	err := cursor.VisitPage(ctx, constant.TaskQueryLimit, func(page model.TaskPollPage) error {
 		total = len(page)
-		readErr := page.Walk(ctx, func(tasks []*model.Task) {
+		readErr := page.WalkSettlementsFirst(ctx, func(tasks []*model.Task) {
 			pollTaskBatch(ctx, tasks, channels)
 			processed += len(tasks)
 			if ctx.Err() == nil && len(tasks) > 0 {

@@ -53,6 +53,14 @@ func TestImagePollPageReceiptsAndTimeout(t *testing.T) {
 		require.False(t, candidate.LocalOnly)
 	}
 	require.GreaterOrEqual(t, page[2].PayloadBytes, int64(len(payload)))
+	var prioritized []string
+	require.NoError(t, page.WalkSettlementsFirst(ctx, func(batch []*Task) {
+		require.LessOrEqual(t, len(batch), 2)
+		for _, row := range batch {
+			prioritized = append(prioritized, row.TaskID)
+		}
+	}))
+	require.Equal(t, []string{"staged", "declined", "video", "upstream", "legacy", "changed", "large", "sand"}, prioritized)
 	require.NoError(t, DB.Model(&records[6]).UpdateColumn("status", TaskStatusSuccess).Error)
 	var got []string
 	require.NoError(t, page.Walk(ctx, func(tasks []*Task) {

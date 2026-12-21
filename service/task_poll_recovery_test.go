@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/require"
@@ -170,4 +171,58 @@ func TestPollTimeoutIndependentWorkers(t *testing.T) {
 	require.Equal(t, 10000, getUserQuota(t, 12))
 	require.Equal(t, 10000, getTokenRemainQuota(t, 42))
 	require.EqualValues(t, 1, countLogs(t))
+}
+
+func TestPollPendingReceiptPriority(t *testing.T) {
+	for _, withUsage := range []bool{false, true} {
+		t.Run(fmt.Sprintf("usage=%t", withUsage), func(t *testing.T) {
+			pollRecoveryFixture(t)
+			task := seedPollBatch(t)
+			task.SubmitTime = time.Now().Unix()
+			task.PrivateData.PendingImageSettlement = &model.ImageSettlement{Quota: 60, Data: []byte(`{"state":"succeeded","receipt":"preserve"}`)}
+			if withUsage {
+				task.PrivateData.PendingImageSettlement.Usage = &dto.Usage{InputTokens: 20, OutputTokens: 40, TotalTokens: 60}
+			}
+			require.NoError(t, model.DB.Create(task).Error)
+			observed, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			ConfigurableImageTaskFetcher = func(_ context.Context, _ *model.Channel, _ *model.Task, id, _, _ string) ([]byte, int, bool, error) {
+				if id == "pending-0" {
+					close(observed)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return nil, 0, true, ctx.Err()
+					}
+				}
+				return []byte(`{"state":"running"}`), 200, true, nil
+			}
+			go func() { _, err := runTaskPollPage(ctx, new(model.TaskPollCursor), nil); done <- err }()
+			select {
+			case <-observed:
+			case err := <-done:
+				t.Fatalf("no upstream call: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			var got model.Task
+			err := model.DB.First(&got, task.ID).Error
+			before := getUserQuota(t, 12)
+			close(release)
+			require.NoError(t, <-done)
+			require.NoError(t, err)
+			require.EqualValues(t, model.TaskStatusSuccess, got.Status)
+			require.Nil(t, got.PrivateData.PendingImageSettlement)
+			require.JSONEq(t, string(task.PrivateData.PendingImageSettlement.Data), string(got.Data))
+			require.Equal(t, 9940, before)
+			require.Equal(t, 9940, getUserQuota(t, 12))
+			require.Equal(t, 9940, getTokenRemainQuota(t, 42))
+			if withUsage {
+				require.EqualValues(t, 1, countLogs(t))
+			} else {
+				require.Zero(t, countLogs(t))
+			}
+		})
+	}
 }
