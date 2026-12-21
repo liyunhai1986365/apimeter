@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -124,27 +125,58 @@ var GetTaskAdaptorFunc func(platform constant.TaskPlatform) TaskPollingAdaptor
 // poll configurable image profiles without importing relay/channel/configurable.
 var ConfigurableImageTaskFetcher func(ctx context.Context, ch *model.Channel, task *model.Task, taskID, key, proxy string) ([]byte, int, bool, error)
 
-// sweepTimedOutTasks 在主轮询之后独立清理超时任务。
-// 每次最多处理 100 条，剩余的下个周期继续处理。
-// 使用 per-task CAS (UpdateWithStatus) 防止覆盖被正常轮询已推进的任务。
-func sweepTimedOutTasks(ctx context.Context) {
-	if constant.TaskTimeoutMinutes <= 0 || ctx.Err() != nil {
+// Only the synchronous background poll records timeout evidence. Keep IDs
+// and versions, never task payloads, and never reuse evidence across runs.
+type pollCheckKey struct{}
+type checkedPoll struct {
+	version int64
+	status  model.TaskStatus
+}
+
+func recordRunningPoll(ctx context.Context, task *model.Task) {
+	checked, _ := ctx.Value(pollCheckKey{}).(map[int64]checkedPoll)
+	if checked == nil {
 		return
 	}
+	switch task.Status {
+	case model.TaskStatusNotStart, model.TaskStatusSubmitted, model.TaskStatusQueued, model.TaskStatusInProgress:
+		checked[task.ID] = checkedPoll{task.ImageBase64Version, task.Status}
+	}
+}
+
+func sweepTimedOutTasks(ctx context.Context, page model.TaskPollPage, checked map[int64]checkedPoll) error {
+	if constant.TaskTimeoutMinutes <= 0 || ctx.Err() != nil {
+		return ctx.Err()
+	}
 	cutoff := time.Now().Unix() - int64(constant.TaskTimeoutMinutes)*60
+	var candidates model.TaskPollPage
+	for _, ref := range page {
+		if ref.SubmitTime >= cutoff {
+			continue
+		}
+		if _, ok := checked[ref.ID]; !ok && !ref.LocalOnly {
+			continue
+		}
+		ref.LocalOnly = false // load local jobs only when actually expired
+		candidates = append(candidates, ref)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].SubmitTime < candidates[j].SubmitTime })
 
 	reason := fmt.Sprintf("任务超时（%d分钟）", constant.TaskTimeoutMinutes)
 	legacyReason := "任务超时（旧系统遗留任务，不进行退款，请联系管理员）"
 	now := time.Now().Unix()
 	timedOutCount := 0
-	err := model.WalkTimedOutTasks(ctx, cutoff, 100, func(tasks []*model.Task) {
+	visit := func(tasks []*model.Task) {
 		for _, task := range tasks {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || timedOutCount >= 100 {
 				return
 			}
-			if task.PrivateData.PendingImageSettlement != nil {
-				// The upstream already delivered this task. Its result must be
-				// settled, never replaced by a timeout refund.
+			if evidence, ok := checked[task.ID]; ok {
+				if task.ImageBase64Version != evidence.version || task.Status != evidence.status {
+					continue
+				}
+			} else if !task.PrivateData.AsyncImage || task.PrivateData.UpstreamTaskID != "" {
+				// A local worker may have published an upstream ID since the scan.
 				continue
 			}
 			isLegacy := task.SubmitTime > 0 && task.SubmitTime < model.TaskRefundLegacyCutoff
@@ -174,13 +206,23 @@ func sweepTimedOutTasks(ctx context.Context) {
 			timedOutCount++
 		}
 
-	})
+	}
+	var err error
+	for chunk := range slices.Chunk(candidates, 100) {
+		if timedOutCount >= 100 || ctx.Err() != nil {
+			break
+		}
+		if loadErr := chunk.WalkCheckedTimeouts(ctx, cutoff, visit); err == nil {
+			err = loadErr
+		}
+	}
 	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("load timed out tasks: %v", err))
 	}
 	if timedOutCount > 0 {
 		logger.LogInfo(ctx, fmt.Sprintf("sweepTimedOutTasks: timed out %d tasks", timedOutCount))
 	}
+	return err
 }
 
 // TaskPollingLoop 主轮询循环，每 15 秒检查一次未完成的任务
@@ -215,13 +257,17 @@ func taskPollingIDs(task *model.Task) []string {
 
 // DispatchPlatformUpdate 按平台分发轮询更新
 func DispatchPlatformUpdate(platform constant.TaskPlatform, taskChannelM map[int][]string, taskM map[string]*model.Task) {
+	dispatchPlatformUpdate(context.Background(), platform, taskChannelM, taskM)
+}
+
+func dispatchPlatformUpdate(ctx context.Context, platform constant.TaskPlatform, taskChannelM map[int][]string, taskM map[string]*model.Task) {
 	switch platform {
 	case constant.TaskPlatformMidjourney:
 		// MJ 轮询由其自身处理，这里预留入口
 	case constant.TaskPlatformSuno:
-		_ = UpdateSunoTasks(context.Background(), taskChannelM, taskM)
+		_ = UpdateSunoTasks(ctx, taskChannelM, taskM)
 	default:
-		if err := UpdateVideoTasks(context.Background(), platform, taskChannelM, taskM); err != nil {
+		if err := UpdateVideoTasks(ctx, platform, taskChannelM, taskM); err != nil {
 			common.SysLog(fmt.Sprintf("UpdateVideoTasks fail: %s", err))
 		}
 	}
@@ -340,11 +386,25 @@ func fetchSunoTaskBatch(ctx context.Context, ch *model.Channel, baseURL, key str
 		return err
 	}
 
+	seen := make(map[string]bool, len(responseItems.Data))
+	for _, item := range responseItems.Data {
+		switch model.TaskStatus(item.Status) {
+		case model.TaskStatusNotStart, model.TaskStatusSubmitted, model.TaskStatusQueued, model.TaskStatusInProgress, model.TaskStatusSuccess, model.TaskStatusFailure:
+			seen[item.TaskID] = true
+		}
+	}
 	for task, responseItem := range aggregateSunoTaskResponses(taskM, responseItems.Data) {
 		if task == nil {
 			continue
 		}
+		complete := true
+		for _, id := range taskPollingIDs(task) {
+			complete = complete && seen[id]
+		}
 		if !taskNeedsUpdate(task, responseItem) {
+			if complete {
+				recordRunningPoll(ctx, task)
+			}
 			continue
 		}
 
@@ -375,6 +435,8 @@ func fetchSunoTaskBatch(ctx context.Context, ch *model.Channel, baseURL, key str
 			logger.LogError(ctx, fmt.Sprintf("UpdateSunoTask task %s error: %v", task.TaskID, err))
 		} else if !won {
 			logger.LogWarn(ctx, fmt.Sprintf("Task %s CAS lost or no-op update, skip billing", task.TaskID))
+		} else if complete {
+			recordRunningPoll(ctx, task)
 		}
 	}
 	return nil
@@ -681,7 +743,14 @@ func ApplyFetchedImageTask(ctx context.Context, task *model.Task, body []byte) e
 		task.UpdatedAt = upstream.UpdateTime
 	}
 
+	markRunning := func() {
+		switch strings.ToLower(strings.TrimSpace(upstream.State)) {
+		case "running", "processing", "queued", "submitted", "pending":
+			recordRunningPoll(ctx, task)
+		}
+	}
 	if snap.Equal(task.Snapshot()) {
+		markRunning()
 		logger.LogDebug(ctx, fmt.Sprintf("No image task update needed for %s", task.TaskID))
 		return nil
 	}
@@ -702,6 +771,7 @@ func ApplyFetchedImageTask(ctx context.Context, task *model.Task, body []byte) e
 		return nil
 	}
 	*original = *task
+	markRunning()
 	return nil
 }
 
@@ -1192,14 +1262,15 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 			logger.LogWarn(ctx, fmt.Sprintf("Task %s CAS lost or no-op update, skip billing", task.TaskID))
 		}
 	} else if !snap.Equal(task.Snapshot()) {
-		if _, err := task.UpdateWithStatus(snap.Status); err != nil {
-			logger.LogError(ctx, fmt.Sprintf("Failed to update task %s: %s", task.TaskID, err.Error()))
+		if won, err := task.UpdateWithStatus(snap.Status); err != nil || !won {
+			return err
 		}
 	} else {
 		// No changes, skip update
 		logger.LogDebug(ctx, "No update needed for task %s", task.TaskID)
 	}
 
+	recordRunningPoll(ctx, task)
 	return nil
 }
 
@@ -1397,36 +1468,45 @@ var taskPollCursor model.TaskPollCursor
 
 // RunTaskPollingOnce runs one iteration of async task polling with context and progress reporting
 func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, total int)) map[string]interface{} {
+	summary, _ := RunTaskPollingOnceWithError(ctx, reportProgress)
+	return summary
+}
+
+func RunTaskPollingOnceWithError(ctx context.Context, reportProgress func(processed, total int)) (map[string]interface{}, error) {
+	return runTaskPollPage(ctx, &taskPollCursor, reportProgress)
+}
+
+func runTaskPollPage(ctx context.Context, cursor *model.TaskPollCursor, reportProgress func(processed, total int)) (map[string]interface{}, error) {
 	if reportProgress == nil {
 		reportProgress = func(int, int) {}
 	}
 	if err := RetryTaskSubmissionAccounting(ctx, 100); err != nil {
 		logger.LogError(ctx, fmt.Sprintf("retry task submission accounting: %v", err))
 	}
-	page, err := taskPollCursor.NextPage(ctx, constant.TaskQueryLimit)
-	defer sweepTimedOutTasks(ctx)
-	if err != nil {
-		logger.LogError(ctx, fmt.Sprintf("load task polling page: %v", err))
-		return map[string]interface{}{"total_tasks": 0, "processed": 0}
-	}
-	if len(page) == 0 {
-		return map[string]interface{}{"total_tasks": 0, "processed": 0}
-	}
 	channels := make(map[pollChannel]bool)
-	processed := 0
-	err = page.Walk(ctx, func(tasks []*model.Task) {
-		pollTaskBatch(ctx, tasks, channels)
-		processed += len(tasks)
-		if ctx.Err() == nil && len(tasks) > 0 {
-			reportProgress(processed, len(page))
-		}
+	processed, total := 0, 0
+	checked := make(map[int64]checkedPoll)
+	ctx = context.WithValue(ctx, pollCheckKey{}, checked)
+	err := cursor.VisitPage(ctx, constant.TaskQueryLimit, func(page model.TaskPollPage) error {
+		total = len(page)
+		readErr := page.Walk(ctx, func(tasks []*model.Task) {
+			pollTaskBatch(ctx, tasks, channels)
+			processed += len(tasks)
+			if ctx.Err() == nil && len(tasks) > 0 {
+				reportProgress(processed, total)
+			}
+		})
+		return errors.Join(readErr, sweepTimedOutTasks(ctx, page, checked))
 	})
 	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("walk task polling page: %v", err))
-		return map[string]interface{}{"total_tasks": len(page), "processed": processed, "cancelled": ctx.Err() != nil}
+		return map[string]interface{}{"total_tasks": total, "processed": processed, "cancelled": ctx.Err() != nil}, err
 	}
-	if processed < len(page) {
-		reportProgress(len(page), len(page))
+	if total == 0 {
+		return map[string]interface{}{"total_tasks": 0, "processed": 0}, nil
+	}
+	if processed < total {
+		reportProgress(total, total)
 	}
 	processedChannels := 0
 	for _, dispatched := range channels {
@@ -1434,7 +1514,7 @@ func RunTaskPollingOnce(ctx context.Context, reportProgress func(processed, tota
 			processedChannels++
 		}
 	}
-	return map[string]interface{}{"total_tasks": len(page), "processed_channels": processedChannels, "total_channels": len(channels)}
+	return map[string]interface{}{"total_tasks": total, "processed_channels": processedChannels, "total_channels": len(channels)}, nil
 }
 
 type pollChannel struct {
@@ -1526,7 +1606,7 @@ func pollTaskBatch(ctx context.Context, allTasks []*model.Task, channels map[pol
 			for channelID := range taskChannelM {
 				channels[pollChannel{platform: platform, channel: channelID}] = true
 			}
-			DispatchPlatformUpdate(platform, taskChannelM, taskM)
+			dispatchPlatformUpdate(ctx, platform, taskChannelM, taskM)
 		}
 	}
 

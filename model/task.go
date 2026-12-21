@@ -765,6 +765,39 @@ type TaskPollCursor struct {
 	mu         sync.Mutex
 	db         *gorm.DB
 	after, end int64
+	retrying   bool
+	generation uint64
+}
+
+// VisitPage checkpoints only after the full-row reads. Do not hold the cursor
+// mutex across HTTP or settlement. Two overlapping visitors may see the same
+// rows, but a late visitor cannot rewind a newer committed checkpoint.
+func (cursor *TaskPollCursor) VisitPage(ctx context.Context, limit int, visit func(TaskPollPage) error) error {
+	cursor.mu.Lock()
+	generation := cursor.generation
+	next := &TaskPollCursor{db: cursor.db, after: cursor.after, end: cursor.end}
+	cursor.mu.Unlock()
+
+	page, err := next.NextPage(ctx, limit)
+	if err != nil {
+		return err
+	}
+	err = visit(page)
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	if cursor.generation != generation || ctx.Err() != nil {
+		return err
+	}
+	cursor.generation++
+	// Retry the range on the next pass. A persistently broken batch must
+	// not starve later pages. It remains eligible on every bounded wrap.
+	if err != nil && !cursor.retrying {
+		cursor.retrying = true
+		return err
+	}
+	cursor.db, cursor.after, cursor.end = next.db, next.after, next.end
+	cursor.retrying = false
+	return err
 }
 
 func (cursor *TaskPollCursor) NextPage(ctx context.Context, limit int) (TaskPollPage, error) {

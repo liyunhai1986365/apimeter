@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,6 +14,7 @@ import (
 type TaskPollCandidate struct {
 	LocalOnly    bool
 	ID           int64
+	SubmitTime   int64
 	PayloadBytes int64
 }
 
@@ -42,7 +44,7 @@ func taskPollPage(db, ids *gorm.DB, order string, skipLocal bool) (TaskPollPage,
 		}
 	}
 	var page TaskPollPage
-	columns := "tasks.id, " + length("data") + " + " + length("private_data") + " + " + length("properties") + " AS payload_bytes"
+	columns := "tasks.id, tasks.submit_time, " + length("data") + " + " + length("private_data") + " + " + length("properties") + " AS payload_bytes"
 	var args []any
 	if skipLocal {
 		// The local worker owns these jobs. They count towards cursor progress
@@ -78,8 +80,15 @@ func WalkTimedOutTasks(ctx context.Context, cutoff int64, limit int, visit func(
 	return page.walk(ctx, expired, "submit_time, id", visit)
 }
 
+// WalkCheckedTimeouts only revisits this poller's own candidates. A different
+// worker, a restart or a failed page cannot authorize a blind global refund.
+func (page TaskPollPage) WalkCheckedTimeouts(ctx context.Context, cutoff int64, visit func([]*Task)) error {
+	return page.walk(ctx, func(db *gorm.DB) *gorm.DB { return timedOutTasks(db, cutoff) }, "submit_time, id", visit)
+}
+
 func (page TaskPollPage) walk(ctx context.Context, eligible func(*gorm.DB) *gorm.DB, order string, visit func([]*Task)) error {
 	rows, byteLimit := taskPollBatchLimits()
+	var readErr error
 	for len(page) > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -109,9 +118,14 @@ func (page TaskPollPage) walk(ctx context.Context, eligible func(*gorm.DB) *gorm
 		// before any downstream HTTP call or settlement transaction.
 		var tasks []*Task
 		if err := eligible(DB.WithContext(ctx)).Where("id IN ?", ids).Order(order).Find(&tasks).Error; err != nil {
-			return err
+			// Never use partially scanned records. Continue with independent
+			// batches, retaining only the first error even during an outage.
+			if readErr == nil {
+				readErr = err
+			}
+			continue
 		}
 		visit(tasks)
 	}
-	return ctx.Err()
+	return errors.Join(readErr, ctx.Err())
 }

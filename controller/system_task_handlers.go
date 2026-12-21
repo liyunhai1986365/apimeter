@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -177,10 +178,10 @@ func (asyncTaskPollHandler) Interval() time.Duration { return 15 * time.Second }
 func (asyncTaskPollHandler) NewPayload() any { return nil }
 
 func (asyncTaskPollHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
-	summary := service.RunTaskPollingOnce(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
+	summary, pollErr := service.RunTaskPollingOnceWithError(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
 	recovered, err := model.RecoverAssetCreationReceipts(ctx, 100)
 	summary["asset_receipts_recovered"] = recovered
-	if err != nil {
+	if err = errors.Join(pollErr, err); err != nil {
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, summary, err)
 		return
 	}
