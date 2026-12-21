@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +58,10 @@ type Log struct {
 //
 // The second return value reports whether a token-id filter must be applied at all.
 func resolveTokenIDsForFilters(userId int, tokenName string, workspaceName string, allowedWorkspaceIds []int) ([]int, bool, error) {
+	return resolveTokenIDsForFiltersContext(context.Background(), userId, tokenName, workspaceName, allowedWorkspaceIds)
+}
+
+func resolveTokenIDsForFiltersContext(ctx context.Context, userId int, tokenName string, workspaceName string, allowedWorkspaceIds []int) ([]int, bool, error) {
 	tokenName = strings.TrimSpace(tokenName)
 	workspaceName = strings.TrimSpace(workspaceName)
 	if workspaceName == "" && allowedWorkspaceIds == nil {
@@ -69,7 +72,7 @@ func resolveTokenIDsForFilters(userId int, tokenName string, workspaceName strin
 	}
 	// Deliberately unscoped on tokens: a deleted token's history must stay visible to
 	// the workspace account exactly as it stays visible to the owner.
-	query := DB.Table("tokens").
+	query := DB.WithContext(ctx).Table("tokens").
 		Select("tokens.id").
 		Joins("JOIN workspaces ON workspaces.id = tokens.workspace_id")
 	if workspaceName != "" {
@@ -1026,198 +1029,6 @@ func usageStatSign(logType int) int {
 		return -1
 	}
 	return 1
-}
-
-func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, workspace string, allowedWorkspaceIds []int) (stat Stat, err error) {
-	return sumUsedQuota(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, workspace, 0, allowedWorkspaceIds)
-}
-
-func SumUsedQuotaByUser(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, channel int, group string, workspace string, allowedWorkspaceIds []int) (stat Stat, err error) {
-	return sumUsedQuota(logType, startTimestamp, endTimestamp, modelName, "", tokenName, channel, group, workspace, userId, allowedWorkspaceIds)
-}
-
-func sumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, workspace string, userId int, allowedWorkspaceIds []int) (stat Stat, err error) {
-	statTypes := usageStatLogTypes(logType)
-	if len(statTypes) == 0 {
-		return stat, nil
-	}
-
-	// 为rpm和tpm创建单独的查询
-	rpmTpmQuery := LOG_DB.Table("logs").Select(
-		"sum(CASE WHEN other LIKE ? AND other LIKE ? THEN 0 ELSE 1 END) rpm, sum(prompt_tokens) + sum(completion_tokens) tpm",
-		`%"task_cost_state"%`, `%"actual_quota"%`,
-	)
-	costQuery := LOG_DB.Table("logs").Select("type, quota, other")
-	tokenIDs, tokenIDsResolved, err := resolveTokenIDsForFilters(userId, tokenName, workspace, allowedWorkspaceIds)
-	if err != nil {
-		return stat, err
-	}
-	rpmTpmQuery = applyTokenIDFilter(rpmTpmQuery, "", tokenIDs, tokenIDsResolved)
-	costQuery = applyTokenIDFilter(costQuery, "", tokenIDs, tokenIDsResolved)
-
-	if username != "" {
-		rpmTpmQuery = rpmTpmQuery.Where("username = ?", username)
-		costQuery = costQuery.Where("username = ?", username)
-	}
-	if userId > 0 {
-		rpmTpmQuery = rpmTpmQuery.Where("user_id = ?", userId)
-		costQuery = costQuery.Where("user_id = ?", userId)
-	}
-	if tokenName != "" {
-		rpmTpmQuery = rpmTpmQuery.Where("token_name = ?", tokenName)
-		costQuery = costQuery.Where("token_name = ?", tokenName)
-	}
-	if startTimestamp != 0 {
-		rpmTpmQuery = rpmTpmQuery.Where("created_at >= ?", startTimestamp)
-		costQuery = costQuery.Where("created_at >= ?", startTimestamp)
-	}
-	if endTimestamp != 0 {
-		rpmTpmQuery = rpmTpmQuery.Where("created_at <= ?", endTimestamp)
-		costQuery = costQuery.Where("created_at <= ?", endTimestamp)
-	}
-	if modelName != "" {
-		modelNamePattern, err := sanitizeLikePattern(modelName)
-		if err != nil {
-			return stat, err
-		}
-		rpmTpmQuery = rpmTpmQuery.Where("model_name LIKE ? ESCAPE '!'", modelNamePattern)
-		costQuery = costQuery.Where("model_name LIKE ? ESCAPE '!'", modelNamePattern)
-	}
-	if channel != 0 {
-		rpmTpmQuery = rpmTpmQuery.Where("channel_id = ?", channel)
-		costQuery = costQuery.Where("channel_id = ?", channel)
-	}
-	if group != "" {
-		rpmTpmQuery = rpmTpmQuery.Where(logGroupCol+" = ?", group)
-		costQuery = costQuery.Where(logGroupCol+" = ?", group)
-	}
-
-	rpmTpmQuery = rpmTpmQuery.Where("type = ?", LogTypeConsume)
-	costQuery = costQuery.Where("type IN ?", statTypes)
-
-	// 只统计最近60秒的rpm和tpm
-	rpmTpmQuery = rpmTpmQuery.Where("created_at >= ?", time.Now().Add(-60*time.Second).Unix())
-
-	// 执行查询
-	if logType == LogTypeUnknown || logType == LogTypeConsume {
-		if err := rpmTpmQuery.Scan(&stat).Error; err != nil {
-			common.SysError("failed to query rpm/tpm stat: " + err.Error())
-			return stat, errors.New("查询统计数据失败")
-		}
-	}
-	var costRows []struct {
-		Type  int
-		Quota int
-		Other string
-	}
-	if err := costQuery.Scan(&costRows).Error; err != nil {
-		common.SysError("failed to query cost stat: " + err.Error())
-		return stat, errors.New("查询统计数据失败")
-	}
-	for _, row := range costRows {
-		quota, other := platformLogAmount(row.Quota, row.Other)
-		_, baseQuota, costQuota, profitQuota, _ := logProfitContribution(row.Type, quota, other)
-		stat.Quota += usageStatSign(row.Type) * quota
-		stat.BaseQuota += baseQuota
-		stat.CostQuota += costQuota
-		stat.ProfitQuota += profitQuota
-	}
-
-	return stat, nil
-}
-
-func SumModelProfitStats(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, workspaceName ...string) (summary ModelProfitStatsSummary, err error) {
-	statTypes := usageStatLogTypes(logType)
-	if len(statTypes) == 0 {
-		return summary, nil
-	}
-	query := LOG_DB.Table("logs").Select("type, model_name, quota, other")
-	workspace := ""
-	if len(workspaceName) > 0 {
-		workspace = workspaceName[0]
-	}
-	tokenIDs, tokenIDsResolved, err := resolveTokenIDsForFilters(0, tokenName, workspace, nil)
-	if err != nil {
-		return summary, err
-	}
-	query = applyTokenIDFilter(query, "", tokenIDs, tokenIDsResolved)
-
-	if username != "" {
-		query = query.Where("username = ?", username)
-	}
-	if tokenName != "" {
-		query = query.Where("token_name = ?", tokenName)
-	}
-	if startTimestamp != 0 {
-		query = query.Where("created_at >= ?", startTimestamp)
-	}
-	if endTimestamp != 0 {
-		query = query.Where("created_at <= ?", endTimestamp)
-	}
-	if modelName != "" {
-		modelNamePattern, err := sanitizeLikePattern(modelName)
-		if err != nil {
-			return summary, err
-		}
-		query = query.Where("model_name LIKE ? ESCAPE '!'", modelNamePattern)
-	}
-	if channel != 0 {
-		query = query.Where("channel_id = ?", channel)
-	}
-	if group != "" {
-		query = query.Where(logGroupCol+" = ?", group)
-	}
-	query = query.Where("type IN ?", statTypes)
-
-	var rows []struct {
-		Type      int
-		ModelName string
-		Quota     int
-		Other     string
-	}
-	if err := query.Scan(&rows).Error; err != nil {
-		common.SysError("failed to query model profit stats: " + err.Error())
-		return summary, errors.New("查询统计数据失败")
-	}
-
-	itemByModel := make(map[string]*ModelProfitStat)
-	for _, row := range rows {
-		quota, other := platformLogAmount(row.Quota, row.Other)
-		revenue, baseQuota, costQuota, profitQuota, requests := logProfitContribution(row.Type, quota, other)
-		if revenue == 0 && baseQuota == 0 && costQuota == 0 && profitQuota == 0 && requests == 0 {
-			continue
-		}
-		model := strings.TrimSpace(row.ModelName)
-		if model == "" {
-			model = "unknown"
-		}
-		item := itemByModel[model]
-		if item == nil {
-			item = &ModelProfitStat{ModelName: model}
-			itemByModel[model] = item
-		}
-		item.RequestCount += requests
-		item.Quota += revenue
-		item.BaseQuota += baseQuota
-		item.CostQuota += costQuota
-		item.ProfitQuota += profitQuota
-		summary.Quota += revenue
-		summary.BaseQuota += baseQuota
-		summary.CostQuota += costQuota
-		summary.ProfitQuota += profitQuota
-	}
-
-	summary.Items = make([]ModelProfitStat, 0, len(itemByModel))
-	for _, item := range itemByModel {
-		summary.Items = append(summary.Items, *item)
-	}
-	sort.Slice(summary.Items, func(i, j int) bool {
-		if summary.Items[i].ProfitQuota == summary.Items[j].ProfitQuota {
-			return summary.Items[i].Quota > summary.Items[j].Quota
-		}
-		return summary.Items[i].ProfitQuota > summary.Items[j].ProfitQuota
-	})
-	return summary, nil
 }
 
 func GetQuotaDatesFromLogs(startTime int64, endTime int64, username string, tokenName string, workspaceName string, userId int, allowedWorkspaceIds []int) (quotaData []*QuotaData, err error) {

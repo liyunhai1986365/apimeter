@@ -24,8 +24,10 @@ import { cn } from '@/lib/utils'
 import { useIsAdmin, useIsRoot } from '@/hooks/use-admin'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getLogStats, getUserLogStats } from '../api'
-import { DEFAULT_LOG_STATS } from '../constants'
-import { usageLogsManualRefreshQueryOptions } from '../lib/query-options'
+import {
+  logStatFilters,
+  usageLogsManualRefreshQueryOptions,
+} from '../lib/query-options'
 import { buildApiParams } from '../lib/utils'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -56,8 +58,14 @@ export function CommonLogsStats() {
 
   const { data: stats, isLoading } = useQuery({
     ...usageLogsManualRefreshQueryOptions,
-    queryKey: ['usage-logs-stats', isAdmin, isRoot, searchParams],
-    queryFn: async () => {
+    queryKey: [
+      'usage-logs-stats',
+      isAdmin,
+      isRoot,
+      logStatFilters(searchParams),
+    ],
+    retry: false,
+    queryFn: async ({ signal }) => {
       const params = buildApiParams({
         page: 1,
         pageSize: 1,
@@ -66,15 +74,14 @@ export function CommonLogsStats() {
         isAdmin,
       })
 
+      delete params.p
+      delete params.page_size
       const result = isAdmin
-        ? await getLogStats(params)
-        : await getUserLogStats(params)
+        ? await getLogStats(params, signal)
+        : await getUserLogStats(params, signal)
 
-      return result.success
-        ? result.data || DEFAULT_LOG_STATS
-        : DEFAULT_LOG_STATS
+      return result.success && result.data ? result.data : null
     },
-    placeholderData: (previousData) => previousData,
   })
 
   const profitAccent =
@@ -96,6 +103,8 @@ export function CommonLogsStats() {
     )
   }
 
+  if (!stats) return <span>{t('Failed to load logs')}</span>
+
   return (
     <div className='flex flex-wrap items-center gap-2'>
       <StatBadge
@@ -116,9 +125,7 @@ export function CommonLogsStats() {
         <StatBadge
           label={t('Profit')}
           value={
-            sensitiveVisible
-              ? formatLogQuota(stats?.profit_quota || 0)
-              : '••••'
+            sensitiveVisible ? formatLogQuota(stats?.profit_quota || 0) : '••••'
           }
           accent={profitAccent}
         />

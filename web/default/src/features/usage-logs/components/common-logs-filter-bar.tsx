@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import { useQueryClient, useIsFetching } from '@tanstack/react-query'
 import { useNavigate, getRouteApi } from '@tanstack/react-router'
 import { type Table } from '@tanstack/react-table'
@@ -49,6 +49,7 @@ import {
 import { LOG_TYPES } from '../constants'
 import { useLogFilterOptions } from '../hooks/use-log-filter-options'
 import { buildSearchParams } from '../lib/filter'
+import { logStatRefetchType } from '../lib/query-options'
 import { getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
 import { CommonLogsStats } from './common-logs-stats'
@@ -87,48 +88,35 @@ export function CommonLogsFilterBar<TData>(
   } = useUsageLogsContext()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
 
-  const [filters, setFilters] = useState<CommonLogFilters>(() => {
+  const readFilters = (): CommonLogFilters => {
     const { start, end } = getDefaultTimeRange()
-    return { startTime: start, endTime: end }
-  })
-  const [logType, setLogType] = useState<LogTypeValue | ''>('')
-
-  useEffect(() => {
-    const next: Partial<CommonLogFilters> = {}
-    if (searchParams.startTime)
-      next.startTime = new Date(searchParams.startTime)
-    if (searchParams.endTime) next.endTime = new Date(searchParams.endTime)
-    if (searchParams.channel) next.channel = String(searchParams.channel)
-    if (searchParams.model) next.model = searchParams.model
-    if (searchParams.token) next.token = searchParams.token
-    if (searchParams.workspace) next.workspace = searchParams.workspace
-    if (searchParams.group) next.group = searchParams.group
-    if (searchParams.username) next.username = searchParams.username
-    if (searchParams.requestId) next.requestId = searchParams.requestId
-    if (searchParams.upstreamRequestId)
-      next.upstreamRequestId = searchParams.upstreamRequestId
-
-    if (Object.keys(next).length > 0) {
-      setFilters((prev) => ({ ...prev, ...next }))
+    return {
+      startTime: searchParams.startTime
+        ? new Date(searchParams.startTime)
+        : start,
+      endTime: searchParams.endTime ? new Date(searchParams.endTime) : end,
+      channel: searchParams.channel,
+      model: searchParams.model,
+      token: searchParams.token,
+      workspace: searchParams.workspace,
+      group: searchParams.group,
+      username: searchParams.username,
+      requestId: searchParams.requestId,
+      upstreamRequestId: searchParams.upstreamRequestId,
     }
-
-    const typeArr = searchParams.type
-    if (Array.isArray(typeArr) && typeArr.length === 1) {
-      setLogType(typeArr[0])
-    }
-  }, [
-    searchParams.startTime,
-    searchParams.endTime,
-    searchParams.channel,
-    searchParams.model,
-    searchParams.token,
-    searchParams.workspace,
-    searchParams.group,
-    searchParams.username,
-    searchParams.requestId,
-    searchParams.upstreamRequestId,
-    searchParams.type,
-  ])
+  }
+  const appliedType =
+    searchParams.type?.length === 1 ? searchParams.type[0] : ''
+  const [filters, setFilters] = useState(readFilters)
+  const [logType, setLogType] = useState<LogTypeValue | ''>(appliedType)
+  const [applied, setApplied] = useState(searchParams)
+  // Replace the whole draft on navigation so a cleared request ID cannot
+  // survive a reset or browser history change. Keep drafts when paging.
+  if (logStatRefetchType(applied, searchParams) === 'none') {
+    setApplied(searchParams)
+    setFilters(readFilters())
+    setLogType(appliedType)
+  }
 
   const handleChange = useCallback(
     (field: keyof CommonLogFilters, value: Date | string | undefined) => {
@@ -137,39 +125,37 @@ export function CommonLogsFilterBar<TData>(
     []
   )
 
+  const applySearch = useCallback(
+    (search: Record<string, unknown>) => {
+      const refetchType = logStatRefetchType(searchParams, search)
+      void queryClient.invalidateQueries(
+        { queryKey: ['usage-logs-stats'], refetchType },
+        { cancelRefetch: false }
+      )
+      void queryClient.invalidateQueries({ queryKey: ['logs'], refetchType })
+      void navigate({
+        to: '/usage-logs/$section',
+        params: { section: 'common' },
+        search,
+      })
+    },
+    [navigate, queryClient, searchParams]
+  )
+
   const handleApply = useCallback(() => {
-    const filterParams = buildSearchParams(filters, 'common')
-    navigate({
-      to: '/usage-logs/$section',
-      params: { section: 'common' },
-      search: {
-        ...filterParams,
-        ...(logType ? { type: [logType] } : {}),
-        page: 1,
-      },
+    applySearch({
+      ...buildSearchParams(filters, 'common'),
+      ...(logType ? { type: [logType] } : {}),
+      page: 1,
     })
-    queryClient.invalidateQueries({ queryKey: ['logs'] })
-    queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
-  }, [filters, logType, navigate, queryClient])
+  }, [filters, logType, applySearch])
 
   const handleReset = useCallback(() => {
     const { start, end } = getDefaultTimeRange()
-    const resetFilters: CommonLogFilters = { startTime: start, endTime: end }
-    setFilters(resetFilters)
+    setFilters({ startTime: start, endTime: end })
     setLogType('')
-
-    navigate({
-      to: '/usage-logs/$section',
-      params: { section: 'common' },
-      search: {
-        page: 1,
-        startTime: start.getTime(),
-        endTime: end.getTime(),
-      },
-    })
-    queryClient.invalidateQueries({ queryKey: ['logs'] })
-    queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
-  }, [navigate, queryClient])
+    applySearch({ page: 1, startTime: start.getTime(), endTime: end.getTime() })
+  }, [applySearch])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

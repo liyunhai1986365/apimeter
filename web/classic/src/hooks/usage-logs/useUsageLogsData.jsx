@@ -270,6 +270,7 @@ export const useLogsData = () => {
       start_timestamp,
       end_timestamp,
       group,
+      request_id,
       logType: formLogType,
     } = getFormValues();
     const currentLogType = formLogType !== undefined ? formLogType : logType;
@@ -277,6 +278,7 @@ export const useLogsData = () => {
     let localEndTimestamp = Date.parse(end_timestamp) / 1000;
     let url = `/api/log/self/stat?type=${currentLogType}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&group=${group}`;
     url = encodeURI(url);
+    if (request_id) url += `&request_id=${encodeURIComponent(request_id)}`;
     let res = await API.get(url);
     const { success, message, data } = res.data;
     if (success) {
@@ -295,6 +297,7 @@ export const useLogsData = () => {
       end_timestamp,
       channel,
       group,
+      request_id,
       logType: formLogType,
     } = getFormValues();
     const currentLogType = formLogType !== undefined ? formLogType : logType;
@@ -302,6 +305,7 @@ export const useLogsData = () => {
     let localEndTimestamp = Date.parse(end_timestamp) / 1000;
     let url = `/api/log/stat?type=${currentLogType}&username=${username}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&channel=${channel}&group=${group}`;
     url = encodeURI(url);
+    if (request_id) url += `&request_id=${encodeURIComponent(request_id)}`;
     let res = await API.get(url);
     const { success, message, data } = res.data;
     if (success) {

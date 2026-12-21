@@ -16,6 +16,26 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { hashKey } from '@tanstack/react-query'
+
+export function logStatFilters(search: Record<string, unknown>) {
+  const filters = { ...search }
+  delete filters.page
+  delete filters.pageSize
+  return filters
+}
+
+// A new key fetches on navigation. Refetching the active key here would
+// concurrently run the previous (possibly very broad) statistics query.
+export function logStatRefetchType(
+  current: Record<string, unknown>,
+  next: Record<string, unknown>
+) {
+  return hashKey([logStatFilters(current)]) === hashKey([logStatFilters(next)])
+    ? 'active'
+    : 'none'
+}
+
 export const usageLogsManualRefreshQueryOptions = {
   refetchInterval: false,
   refetchOnMount: false,
