@@ -77,6 +77,7 @@ var RequestLogMaxRequestBytes = 256 * 1024
 var RequestLogMaxResponseBytes = 512 * 1024
 var RequestLogQueueSize = 1000
 var RequestLogBatchSize = 100
+var RequestLogBatchBytes = 8 << 20
 var RequestLogFlushIntervalSeconds = 1
 var RequestLogRetentionDays = 7
 
@@ -207,6 +208,7 @@ var RelayTimeout int // unit is second
 
 var RelayIdleConnTimeout int // unit is second
 
+var RelayHTTPClientCacheSize = 512
 var RelayMaxIdleConns int
 var RelayMaxIdleConnsPerHost int
 

@@ -322,3 +322,38 @@ func TestEnqueueRequestLogNeverBlocksWhenQueueIsFull(t *testing.T) {
 	ok := EnqueueRequestLog(RequestLogRecord{RequestId: "drop-me"})
 	require.False(t, ok)
 }
+
+type retryRequestLogStore struct {
+	sizes     []int
+	delivered []RequestLogRecord
+}
+
+func (s *retryRequestLogStore) WriteBatch(records []RequestLogRecord) error {
+	s.sizes = append(s.sizes, len(records))
+	if len(s.sizes) == 1 {
+		return http.ErrHandlerTimeout
+	}
+	s.delivered = append(s.delivered, records...)
+	return nil
+}
+
+func TestRequestLogBatchSplitRetryAndRelease(t *testing.T) {
+	store := &retryRequestLogStore{}
+	batch := newRequestLogBatch(store, 3, 10)
+	for i, body := range []string{"abc", "def", "ghijk", "oversized body", "x", "y", "z", "end"} {
+		batch.add(RequestLogRecord{LogId: i + 1, ResponseBody: body})
+	}
+	batch.flush()
+	batch.flush()
+	require.Equal(t, []int{2, 1, 1, 1, 1, 3, 1}, store.sizes)
+	require.Len(t, store.delivered, 8)
+	for i, row := range store.delivered {
+		require.Equal(t, i+1, row.LogId)
+		require.Equal(t, hashContent(row.ResponseBody), row.ResponseHash)
+	}
+	require.Equal(t, "oversized body", store.delivered[3].ResponseBody)
+	require.Zero(t, batch.bytes)
+	for _, row := range batch.records[:cap(batch.records)] {
+		require.Zero(t, row)
+	}
+}

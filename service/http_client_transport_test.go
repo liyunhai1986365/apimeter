@@ -489,3 +489,81 @@ func TestNormalizeHTTPTransportPolicyClampsWithoutPanic(t *testing.T) {
 	assert.Equal(t, HTTPTransportPolicy{Protocol: dto.HTTPProtocolAuto, Shards: 1}, NormalizeHTTPTransportPolicy(dto.ChannelSettings{HTTP2ConnectionShards: -3}))
 	assert.Equal(t, HTTPTransportPolicy{Protocol: dto.HTTPProtocolAuto, Shards: 8}, NormalizeHTTPTransportPolicy(dto.ChannelSettings{HTTP2ConnectionShards: 99}))
 }
+
+func TestHTTPClientCacheEvictsOnlyIdleConnections(t *testing.T) {
+	cache := proxyHTTPClientCache{}
+	old := common.RelayHTTPClientCacheSize
+	common.RelayHTTPClientCacheSize = 2
+	t.Cleanup(func() { common.RelayHTTPClientCacheSize = old })
+	policy := defaultHTTPTransportPolicy()
+	load := func(key string) *http.Client {
+		c, err := cache.getOrCreate(key, policy, func() (*http.Client, error) {
+			return &http.Client{Transport: &closeCountingRoundTripper{}}, nil
+		})
+		require.NoError(t, err)
+		return c
+	}
+	a, b := load("a"), load("b")
+	require.Same(t, a, load("a"))
+	load("c")
+	require.Equal(t, 2, cache.clients.Len())
+	require.EqualValues(t, 1, b.Transport.(*closeCountingRoundTripper).closes.Load())
+	require.Zero(t, a.Transport.(*closeCountingRoundTripper).closes.Load())
+	_, found := cache.get("b", policy)
+	require.False(t, found)
+	require.NotSame(t, b, load("b"))
+	// Eviction leaves a reference held by an existing request usable.
+	resp, err := b.Get("https://example.invalid")
+	require.NoError(t, err)
+	drainClose(t, resp)
+	s := &shardedRoundTripper{n: 2}
+	for i := range 20 {
+		s.pickShard(fmt.Sprint(i))
+	}
+	require.Equal(t, 2, s.counters.Len())
+}
+
+func TestHTTPClientCacheConcurrentChurn(t *testing.T) {
+	cache := proxyHTTPClientCache{}
+	policy := defaultHTTPTransportPolicy()
+	var created, closed atomic.Int64
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			for j := range 200 {
+				key := fmt.Sprintf("proxy-%d", (i*200+j)%900)
+				c, err := cache.getOrCreate(key, policy, func() (*http.Client, error) {
+					created.Add(1)
+					return &http.Client{Transport: &cacheCloseTracker{closed: &closed}}, nil
+				})
+				if err != nil || c == nil {
+					t.Errorf("cache failed to return a client: %v", err)
+					return
+				}
+				cache.get(key, policy)
+				if j%23 == 0 {
+					for _, client := range cache.removeProxy(key) {
+						client.CloseIdleConnections()
+					}
+				}
+				if j%153 == 0 {
+					for _, client := range cache.reset() {
+						client.CloseIdleConnections()
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for _, client := range cache.reset() {
+		client.CloseIdleConnections()
+	}
+	require.Equal(t, created.Load(), closed.Load())
+}
+
+type cacheCloseTracker struct {
+	closeCountingRoundTripper
+	closed *atomic.Int64
+}
+
+func (c *cacheCloseTracker) CloseIdleConnections() { c.closed.Add(1) }

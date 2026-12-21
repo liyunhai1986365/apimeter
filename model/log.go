@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/types"
-	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/gin-gonic/gin"
 
@@ -473,22 +472,22 @@ func ConsumeLogCommitted(c *gin.Context, log *Log) {
 		c.Set(lastConsumeLogIDKey, log.Id)
 	}
 	if common.DataExportEnabled {
-		gopool.Go(func() {
-			quota, _ := platformLogAmount(log.Quota, log.Other)
-			LogQuotaData(QuotaDataLogParams{
-				UserID:           log.UserId,
-				Username:         log.Username,
-				ModelName:        log.ModelName,
-				Quota:            quota,
-				CreatedAt:        log.CreatedAt,
-				TokenUsed:        log.InputTokens + log.CompletionTokens,
-				CacheReadTokens:  log.CacheReadTokens,
-				CacheWriteTokens: log.CacheWriteTokens,
-				TokenID:          log.TokenId,
-				UseGroup:         log.Group,
-				ChannelID:        log.ChannelId,
-				NodeName:         common.NodeName,
-			})
+		// The cache lock never covers SQL. Publish the small delta now so a
+		// delayed flush cannot strand a goroutine retaining the entire log.
+		quota, _ := platformLogAmount(log.Quota, log.Other)
+		LogQuotaData(QuotaDataLogParams{
+			UserID:           log.UserId,
+			Username:         log.Username,
+			ModelName:        log.ModelName,
+			Quota:            quota,
+			CreatedAt:        log.CreatedAt,
+			TokenUsed:        log.InputTokens + log.CompletionTokens,
+			CacheReadTokens:  log.CacheReadTokens,
+			CacheWriteTokens: log.CacheWriteTokens,
+			TokenID:          log.TokenId,
+			UseGroup:         log.Group,
+			ChannelID:        log.ChannelId,
+			NodeName:         common.NodeName,
 		})
 	}
 }

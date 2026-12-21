@@ -1,6 +1,7 @@
 package model
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -70,6 +71,9 @@ func InitChannelCache() {
 	}
 	for _, channel := range channels {
 		newChannelId2channel[channel.Id] = channel
+		if channel.ChannelInfo.IsMultiKey {
+			channel.Keys = channel.GetKeys()
+		}
 		if channel.Type == constant.ChannelTypeAdvancedCustom {
 			if config := channel.GetOtherSettings().AdvancedCustom; config != nil {
 				newChannel2advancedCustomConfig[channel.Id] = config
@@ -80,15 +84,28 @@ func InitChannelCache() {
 		Group, Model string
 		ChannelId    int
 	}
-	var abilities []route
-	if err := sharedRoutingAbilities().Select("abilities." + commonGroupCol + ", abilities.model, abilities.channel_id").
-		Find(&abilities).Error; err != nil {
+	// Build the index directly. Do not retain a second copy of every
+	// ability while the previous routing snapshot is serving requests.
+	enabled := make(map[route]struct{})
+	loadRoutes := func() error {
+		rows, err := sharedRoutingAbilities().Select("abilities." + commonGroupCol + ", abilities.model, abilities.channel_id").Rows()
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var group, model sql.NullString
+		var id sql.Null[int]
+		for rows.Next() {
+			if err := rows.Scan(&group, &model, &id); err != nil {
+				return err
+			}
+			enabled[route{group.String, model.String, id.V}] = struct{}{}
+		}
+		return rows.Err()
+	}
+	if err := loadRoutes(); err != nil {
 		common.SysError("refresh channel abilities: " + err.Error())
 		return
-	}
-	enabled := make(map[route]struct{}, len(abilities))
-	for _, a := range abilities {
-		enabled[a] = struct{}{}
 	}
 	newGroup2model2channels := make(map[string]map[string][]int)
 	for _, ch := range channels {
@@ -127,10 +144,8 @@ func InitChannelCache() {
 		return
 	}
 	group2model2channels = newGroup2model2channels
-	//channelsIDM = newChannelId2channel
 	for i, channel := range newChannelId2channel {
 		if channel.ChannelInfo.IsMultiKey {
-			channel.Keys = channel.GetKeys()
 			if channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
 				if oldChannel, ok := channelsIDM[i]; ok {
 					// 存在旧的渠道，如果是多key且轮询，保留轮询索引信息

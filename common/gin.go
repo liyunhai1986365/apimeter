@@ -1,7 +1,6 @@
 package common
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"mime"
@@ -134,19 +133,19 @@ func UnmarshalBodyReusable(c *gin.Context, v any) error {
 		return nil
 	}
 
-	requestBody, err := storage.Bytes()
-	if err != nil {
-		return err
-	}
-	if strings.HasPrefix(contentType, "application/json") {
-		err = Unmarshal(requestBody, v)
-	} else if strings.Contains(contentType, gin.MIMEPOSTForm) {
-		err = parseFormData(requestBody, v)
-	} else if strings.Contains(contentType, gin.MIMEMultipartPOSTForm) {
-		err = parseMultipartFormData(c, requestBody, v)
-	} else {
-		// skip for now
-		// TODO: someday non json request have variant model, we will need to implementation this
+	switch {
+	case strings.HasPrefix(contentType, "application/json"), strings.Contains(contentType, gin.MIMEPOSTForm):
+		requestBody, readErr := storage.Bytes()
+		if readErr != nil {
+			return readErr
+		}
+		if strings.HasPrefix(contentType, "application/json") {
+			err = Unmarshal(requestBody, v)
+		} else {
+			err = parseFormData(requestBody, v)
+		}
+	case strings.Contains(contentType, gin.MIMEMultipartPOSTForm):
+		err = parseMultipartFormData(c, storage, v)
 	}
 	if err != nil {
 		return err
@@ -257,38 +256,21 @@ func init() {
 	}
 }
 
+// ParseMultipartFormReusable returns an independent form. The caller owns
+// its temporary files and must call RemoveAll after closing all open files.
 func ParseMultipartFormReusable(c *gin.Context) (*multipart.Form, error) {
 	storage, err := GetBodyStorage(c)
 	if err != nil {
 		return nil, err
 	}
-	requestBody, err := storage.Bytes()
-	if err != nil {
-		return nil, err
-	}
-
-	// Use the original Content-Type saved on first call to avoid boundary
-	// mismatch when callers overwrite c.Request.Header after multipart rebuild.
-	var contentType string
-	if saved, ok := c.Get("_original_multipart_ct"); ok {
-		contentType = saved.(string)
-	} else {
-		contentType = c.Request.Header.Get("Content-Type")
-		c.Set("_original_multipart_ct", contentType)
-	}
-	boundary, err := parseBoundary(contentType)
-	if err != nil {
-		return nil, err
-	}
-
-	reader := multipart.NewReader(bytes.NewReader(requestBody), boundary)
-	form, err := reader.ReadForm(multipartMemoryLimit())
+	form, err := readMultipartForm(c, storage)
 	if err != nil {
 		return nil, err
 	}
 
 	// Reset request body
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
+		_ = form.RemoveAll()
 		return nil, seekErr
 	}
 	c.Request.Body = io.NopCloser(storage)
@@ -326,7 +308,16 @@ func parseFormData(data []byte, v any) error {
 	return processFormMap(formMap, v)
 }
 
-func parseMultipartFormData(c *gin.Context, data []byte, v any) error {
+func readMultipartForm(c *gin.Context, storage BodyStorage) (*multipart.Form, error) {
+	requestBody, err := storage.NewReader()
+	if err != nil {
+		return nil, err
+	}
+
+	defer requestBody.Close()
+
+	// Use the original Content-Type saved on first call to avoid boundary
+	// mismatch when callers overwrite c.Request.Header after multipart rebuild.
 	var contentType string
 	if saved, ok := c.Get("_original_multipart_ct"); ok {
 		contentType = saved.(string)
@@ -336,14 +327,23 @@ func parseMultipartFormData(c *gin.Context, data []byte, v any) error {
 	}
 	boundary, err := parseBoundary(contentType)
 	if err != nil {
-		if errors.Is(err, errBoundaryNotFound) {
-			return Unmarshal(data, v) // Fallback to JSON
-		}
-		return err
+		return nil, err
 	}
 
-	reader := multipart.NewReader(bytes.NewReader(data), boundary)
-	form, err := reader.ReadForm(multipartMemoryLimit())
+	reader := multipart.NewReader(requestBody, boundary)
+	return reader.ReadForm(multipartMemoryLimit())
+}
+
+func parseMultipartFormData(c *gin.Context, storage BodyStorage, v any) error {
+	form, err := readMultipartForm(c, storage)
+	if errors.Is(err, errBoundaryNotFound) {
+		// Some clients send JSON with a multipart content type.
+		data, readErr := storage.Bytes()
+		if readErr != nil {
+			return readErr
+		}
+		return Unmarshal(data, v)
+	}
 	if err != nil {
 		return err
 	}

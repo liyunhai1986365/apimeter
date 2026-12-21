@@ -1,11 +1,9 @@
 package model
 
 import (
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
 
@@ -61,13 +59,13 @@ func matchingBillingItem(db *gorm.DB) *gorm.DB {
 
 // These rows are computed from the source on read. Both owners retain their
 // original request IDs and posting amounts, even after the database restarts.
-func readUnprojectedBillingUsage(query BillingUsageItemQuery) ([]readBillingUsage, error) {
-	tx := LOG_DB.Model(&Log{}).Where("user_id > 0 AND type IN ? AND NOT EXISTS (?)", []int{LogTypeConsume, LogTypeRefund}, matchingBillingItem(LOG_DB))
+func unprojectedBillingQueries(db *gorm.DB, query BillingUsageItemQuery) (*gorm.DB, *gorm.DB) {
+	tx := db.Model(&Log{}).Where("user_id > 0 AND type IN ? AND NOT EXISTS (?)", []int{LogTypeConsume, LogTypeRefund}, matchingBillingItem(db))
 	if query.UserId > 0 {
 		tx = tx.Where("user_id = ?", query.UserId)
 	}
 	if q := strings.TrimSpace(query.RequestId); q != "" {
-		tx = tx.Where(billingRequestID(LOG_DB, "request_id")+" = ?", q)
+		tx = tx.Where(billingRequestID(db, "request_id")+" = ?", q)
 	}
 	if q := strings.TrimSpace(query.ModelName); q != "" {
 		tx = tx.Where("model_name = ?", q)
@@ -91,33 +89,14 @@ func readUnprojectedBillingUsage(query BillingUsageItemQuery) ([]readBillingUsag
 		}
 		tx = tx.Where("created_at >= ? AND created_at < ?", first.Unix(), first.AddDate(0, 1, 0).Unix())
 	}
-	var logs []*Log
-	if err := tx.Order("id").Find(&logs).Error; err != nil {
-		return nil, err
-	}
-	if err := classifyLegacyImageReleases(LOG_DB, logs); err != nil {
-		return nil, err
-	}
-	rows := make([]readBillingUsage, 0, len(logs))
-	for i := range logs {
-		log := logs[i]
-		other, _ := common.StrToMap(log.Other)
-		if (log.Type == LogTypeRefund && !isTaskBillingAdjustment(log)) || shouldSkipPlatformBillingSource(billingSourceFromLogOther(other)) {
-			continue
-		}
-		item, requests := monthlyBillingLogItem(log, other)
-		fillBillingUsagePeriod(&item)
-		// Persisted IDs are positive. Give a read-only row a stable pagination key.
-		item.Id = -log.Id * 2
-		rows = append(rows, readBillingUsage{item, requests})
-	}
+	tx = tx.Select(billingLogColumns(db))
 	if strings.TrimSpace(query.Group) == "" {
-		ledger := ledgerOnlyRefunds(LOG_DB).Where("model_name <> ''")
+		ledger := ledgerOnlyRefunds(db).Where("model_name <> ''")
 		if query.UserId > 0 {
 			ledger = ledger.Where("user_id = ?", query.UserId)
 		}
 		if q := strings.TrimSpace(query.RequestId); q != "" {
-			ledger = ledger.Where(billingRequestID(LOG_DB, "request_id")+" = ?", q)
+			ledger = ledger.Where(billingRequestID(db, "request_id")+" = ?", q)
 		}
 		if q := strings.TrimSpace(query.ModelName); q != "" {
 			ledger = ledger.Where("model_name = ?", q)
@@ -134,27 +113,7 @@ func readUnprojectedBillingUsage(query BillingUsageItemQuery) ([]readBillingUsag
 		if query.EndTime > 0 {
 			ledger = ledger.Where("occurred_at <= ?", query.EndTime)
 		}
-		var refunds []AccountLedgerEntry
-		if err := ledger.Order("id").Find(&refunds).Error; err != nil {
-			return nil, err
-		}
-		for i := range refunds {
-			rows = append(rows, readBillingUsage{BillingUsageItem: usageFromRefundLedger(&refunds[i])})
-		}
+		return tx, ledger.Select(refundUsageColumns)
 	}
-	return rows, nil
-}
-
-func mergeBillingUsagePage(stored []BillingUsageItem, extra []readBillingUsage, offset, limit int) []BillingUsageItem {
-	for _, row := range extra {
-		stored = append(stored, row.BillingUsageItem)
-	}
-	sort.Slice(stored, func(i, j int) bool {
-		if stored[i].BilledAt != stored[j].BilledAt {
-			return stored[i].BilledAt > stored[j].BilledAt
-		}
-		return stored[i].Id > stored[j].Id
-	})
-	offset = min(len(stored), max(offset, 0))
-	return stored[offset : offset+min(limit, len(stored)-offset)]
+	return tx, nil
 }

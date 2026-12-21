@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -17,23 +18,33 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
+	"github.com/samber/hot/pkg/lru"
 	"golang.org/x/net/proxy"
 )
 
 var (
 	httpClient              *http.Client
 	ssrfProtectedHTTPClient = newProtectedFetchHTTPClient()
-	proxyClients            = proxyHTTPClientCache{
-		clients: make(map[string]*http.Client),
-		aliases: make(map[string]string),
-	}
-	legacyProxyURLWarnings sync.Map
+	proxyClients            proxyHTTPClientCache
+	transportWarnings       = lru.NewLRUCache[[32]byte, struct{}](512)
+	transportWarningMu      sync.Mutex
 )
 
+// Do not retain proxy credentials or arbitrary legacy values for deduplication.
+func firstTransportWarning(key string) bool {
+	digest := sha256.Sum256([]byte(key))
+	transportWarningMu.Lock()
+	defer transportWarningMu.Unlock()
+	if _, found := transportWarnings.Get(digest); found {
+		return false
+	}
+	transportWarnings.Set(digest, struct{}{})
+	return true
+}
+
 type proxyHTTPClientCache struct {
-	mutex   sync.RWMutex
-	clients map[string]*http.Client
-	aliases map[string]string // rawProxyURL -> canonicalProxyURL
+	mutex   sync.Mutex
+	clients *lru.LRUCache[string, *http.Client]
 }
 
 type proxyURLConfig struct {
@@ -149,7 +160,6 @@ func clientCacheKey(proxyCacheKey string, policy HTTPTransportPolicy) string {
 func InitHttpClient() {
 	policy := defaultHTTPTransportPolicy()
 	httpClient = newDirectHTTPClient(policy, nil)
-	proxyClients.store(clientCacheKey("", policy), httpClient)
 	ssrfProtectedHTTPClient = newProtectedFetchHTTPClient()
 }
 
@@ -178,7 +188,7 @@ func newProxyURLConfig(parsedURL *url.URL) *proxyURLConfig {
 }
 
 func warnLegacyProxyURLOnce(config *proxyURLConfig) {
-	if _, loaded := legacyProxyURLWarnings.LoadOrStore(config.cacheKey, struct{}{}); loaded {
+	if !firstTransportWarning("proxy:" + config.cacheKey) {
 		return
 	}
 	logger.LogWarn(
@@ -213,81 +223,73 @@ func ValidateProxyURL(rawProxyURL string) error {
 	return err
 }
 
-func (cache *proxyHTTPClientCache) store(fullKey string, client *http.Client) {
+// Cache only canonical URLs: arbitrary ignored proxy suffixes must not grow
+// an unbounded alias table. The default direct client never enters this LRU.
+func (cache *proxyHTTPClientCache) get(proxyKey string, policy HTTPTransportPolicy) (*http.Client, bool) {
+	key := clientCacheKey(proxyKey, policy)
 	cache.mutex.Lock()
 	defer cache.mutex.Unlock()
-	cache.clients[fullKey] = client
-}
-
-func (cache *proxyHTTPClientCache) resolveProxyKey(rawProxyURL string) string {
-	if canonicalKey, ok := cache.aliases[rawProxyURL]; ok {
-		return canonicalKey
+	if cache.clients == nil {
+		return nil, false
 	}
-	return rawProxyURL
-}
-
-func (cache *proxyHTTPClientCache) get(rawProxyURL string, policy HTTPTransportPolicy) (*http.Client, bool) {
-	cache.mutex.RLock()
-	defer cache.mutex.RUnlock()
-	proxyKey := cache.resolveProxyKey(rawProxyURL)
-	client, ok := cache.clients[clientCacheKey(proxyKey, policy)]
-	return client, ok
+	return cache.clients.Get(key)
 }
 
 func (cache *proxyHTTPClientCache) getOrCreate(
-	rawProxyURL string,
-	config *proxyURLConfig,
-	policy HTTPTransportPolicy,
-	factory func() (*http.Client, error),
+	proxyKey string, policy HTTPTransportPolicy, factory func() (*http.Client, error),
 ) (*http.Client, error) {
+	key := clientCacheKey(proxyKey, policy)
+	var evicted *http.Client
 	cache.mutex.Lock()
-	defer cache.mutex.Unlock()
-
-	proxyKey := ""
-	if config != nil {
-		proxyKey = config.cacheKey
-		cache.aliases[rawProxyURL] = proxyKey
-	} else if rawProxyURL != "" {
-		proxyKey = cache.resolveProxyKey(rawProxyURL)
+	defer func() {
+		cache.mutex.Unlock()
+		if evicted != nil {
+			evicted.CloseIdleConnections()
+		}
+	}()
+	if cache.clients == nil {
+		cache.clients = lru.NewLRUCache[string, *http.Client](max(1, common.RelayHTTPClientCacheSize))
 	}
-	fullKey := clientCacheKey(proxyKey, policy)
-	if client, ok := cache.clients[fullKey]; ok {
+	if client, ok := cache.clients.Get(key); ok {
 		return client, nil
 	}
-
 	client, err := factory()
 	if err != nil {
 		return nil, err
 	}
-	cache.clients[fullKey] = client
+	if cache.clients.Len() == cache.clients.Capacity() {
+		_, evicted, _ = cache.clients.DeleteOldest()
+	}
+	cache.clients.Set(key, client)
 	return client, nil
 }
 
 func (cache *proxyHTTPClientCache) removeProxy(proxyCacheKey string) []*http.Client {
 	cache.mutex.Lock()
 	defer cache.mutex.Unlock()
-	removed := make([]*http.Client, 0)
-	prefix := proxyCacheKey + "\x00"
-	for key, client := range cache.clients {
-		if strings.HasPrefix(key, prefix) {
-			removed = append(removed, client)
-			delete(cache.clients, key)
-		}
+	if cache.clients == nil {
+		return nil
 	}
-	for alias, canonicalKey := range cache.aliases {
-		if canonicalKey == proxyCacheKey {
-			delete(cache.aliases, alias)
+	var removed []*http.Client
+	prefix := proxyCacheKey + "\x00"
+	for _, key := range cache.clients.Keys() {
+		if strings.HasPrefix(key, prefix) {
+			client, _ := cache.clients.Peek(key)
+			removed = append(removed, client)
+			cache.clients.Delete(key)
 		}
 	}
 	return removed
 }
 
-func (cache *proxyHTTPClientCache) reset() map[string]*http.Client {
+func (cache *proxyHTTPClientCache) reset() []*http.Client {
 	cache.mutex.Lock()
 	defer cache.mutex.Unlock()
-	oldClients := cache.clients
-	cache.clients = make(map[string]*http.Client)
-	cache.aliases = make(map[string]string)
+	if cache.clients == nil {
+		return nil
+	}
+	oldClients := cache.clients.Values()
+	cache.clients = nil
 	return oldClients
 }
 
@@ -420,7 +422,7 @@ func GetHttpClientWithProxySettings(rawProxyURL string, settings dto.ChannelSett
 	if legacySuffixStripped {
 		warnLegacyProxyURLOnce(config)
 	}
-	return proxyClients.getOrCreate(trimmedProxyURL, config, policy, func() (*http.Client, error) {
+	return proxyClients.getOrCreate(config.cacheKey, policy, func() (*http.Client, error) {
 		return newHTTPClientFromPolicy(policy, config.parsedURL, nil)
 	})
 }
@@ -438,7 +440,7 @@ func getOrCreateDirectClient(policy HTTPTransportPolicy) (*http.Client, error) {
 	if client, ok := proxyClients.get("", policy); ok {
 		return client, nil
 	}
-	return proxyClients.getOrCreate("", nil, policy, func() (*http.Client, error) {
+	return proxyClients.getOrCreate("", policy, func() (*http.Client, error) {
 		return newDirectHTTPClient(policy, nil), nil
 	})
 }
@@ -461,9 +463,7 @@ func InvalidateProxyClient(rawProxyURL string) {
 
 // ResetProxyClientCache clears cached proxy and non-default direct policy clients
 // and closes idle connections on every transport/shard. The package-level default
-// httpClient pointer stays stable after InitHttpClient; it is only closed and
-// re-registered in the policy cache so concurrent GetHttpClient readers never race
-// a pointer replacement.
+// httpClient pointer stays stable after InitHttpClient.
 func ResetProxyClientCache() {
 	defaultClient := httpClient
 	for _, client := range proxyClients.reset() {
@@ -473,7 +473,6 @@ func ResetProxyClientCache() {
 		return
 	}
 	defaultClient.CloseIdleConnections()
-	proxyClients.store(clientCacheKey("", defaultHTTPTransportPolicy()), defaultClient)
 }
 
 // NewProxyHttpClient is kept for compatibility.

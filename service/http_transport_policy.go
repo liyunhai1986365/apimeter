@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -16,8 +15,6 @@ type HTTPTransportPolicy struct {
 	Protocol string // dto.HTTPProtocolAuto or dto.HTTPProtocolHTTP1
 	Shards   int    // 1..dto.MaxHTTP2ConnectionShards
 }
-
-var httpTransportPolicyWarnings sync.Map
 
 func defaultHTTPTransportPolicy() HTTPTransportPolicy {
 	return HTTPTransportPolicy{
@@ -73,7 +70,7 @@ func NormalizeHTTPTransportPolicy(settings dto.ChannelSettings) HTTPTransportPol
 
 func warnHTTPTransportPolicyOnce(field, value string) {
 	key := field + "=" + value
-	if _, loaded := httpTransportPolicyWarnings.LoadOrStore(key, struct{}{}); loaded {
+	if !firstTransportWarning(key) {
 		return
 	}
 	logger.LogWarn(

@@ -120,7 +120,11 @@ func MultipartImageURLs(c *gin.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse image edit form failed: %w", err)
 	}
-	if form == nil || form.File == nil {
+	if form == nil {
+		return nil, fmt.Errorf("image is required")
+	}
+	defer form.RemoveAll()
+	if form.File == nil {
 		return nil, fmt.Errorf("image is required")
 	}
 	files := MultipartImageFiles(form.File)

@@ -78,7 +78,7 @@ func ListBillingMonthlyStatements(c *gin.Context) {
 }
 
 func ListBillingBreakdowns(c *gin.Context) {
-	items, err := model.GetBillingBreakdownRows(billingV2BreakdownQuery(c, c.GetInt("id")))
+	items, err := model.GetBillingBreakdownRowsContext(c.Request.Context(), billingV2BreakdownQuery(c, c.GetInt("id")))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -89,7 +89,7 @@ func ListBillingBreakdowns(c *gin.Context) {
 func ExportBillingBreakdowns(c *gin.Context) {
 	query := billingV2BreakdownQuery(c, c.GetInt("id"))
 	query.NoPagination = true
-	rows, err := model.GetBillingBreakdownRows(query)
+	rows, err := model.GetBillingBreakdownRowsContext(c.Request.Context(), query)
 	if err != nil {
 		common.ApiError(c, err)
 		return

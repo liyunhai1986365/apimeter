@@ -70,111 +70,86 @@ type QuotaDataLogParams struct {
 var CacheQuotaData = make(map[string]*QuotaData)
 var CacheQuotaDataLock = sync.Mutex{}
 
-func logQuotaDataCache(params QuotaDataLogParams) {
-	key := fmt.Sprintf("%d-%s-%s-%d-%d-%s-%d-%s",
-		params.UserID,
-		params.Username,
-		params.ModelName,
-		params.CreatedAt,
-		params.TokenID,
-		params.UseGroup,
-		params.ChannelID,
-		params.NodeName,
-	)
-	quotaData, ok := CacheQuotaData[key]
-	if ok {
-		quotaData.Count += 1
-		quotaData.Quota += params.Quota
-		quotaData.TokenUsed += params.TokenUsed
-		quotaData.CacheReadTokens += params.CacheReadTokens
-		quotaData.CacheWriteTokens += params.CacheWriteTokens
-		quotaData.CacheTokenUsed += params.CacheReadTokens + params.CacheWriteTokens
+// Shutdown and timer flushes may overlap. Serialize them without blocking
+// new deltas on the database. No caller takes these locks in reverse order.
+var quotaFlushLock sync.Mutex
+
+func mergeQuotaDelta(key string, delta *QuotaData) {
+	CacheQuotaDataLock.Lock()
+	defer CacheQuotaDataLock.Unlock()
+	if current := CacheQuotaData[key]; current != nil {
+		current.Count += delta.Count
+		current.Quota += delta.Quota
+		current.TokenUsed += delta.TokenUsed
+		current.CacheReadTokens += delta.CacheReadTokens
+		current.CacheWriteTokens += delta.CacheWriteTokens
+		current.CacheTokenUsed += delta.CacheTokenUsed
 	} else {
-		quotaData = &QuotaData{
-			UserID:           params.UserID,
-			Username:         params.Username,
-			NodeName:         params.NodeName,
-			TokenID:          params.TokenID,
-			UseGroup:         params.UseGroup,
-			ChannelID:        params.ChannelID,
-			ModelName:        params.ModelName,
-			CreatedAt:        params.CreatedAt,
-			Count:            1,
-			Quota:            params.Quota,
-			TokenUsed:        params.TokenUsed,
-			CacheReadTokens:  params.CacheReadTokens,
-			CacheWriteTokens: params.CacheWriteTokens,
-			CacheTokenUsed:   params.CacheReadTokens + params.CacheWriteTokens,
-		}
+		CacheQuotaData[key] = delta
 	}
-	CacheQuotaData[key] = quotaData
 }
 
 func LogQuotaData(params QuotaDataLogParams) {
-	// 只精确到小时
-	params.CreatedAt = params.CreatedAt - (params.CreatedAt % 3600)
-
-	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
-	logQuotaDataCache(params)
+	params.CreatedAt -= params.CreatedAt % 3600
+	key := fmt.Sprintf("%d-%q-%q-%d-%d-%q-%d-%q", params.UserID, params.Username, params.ModelName, params.CreatedAt, params.TokenID, params.UseGroup, params.ChannelID, params.NodeName)
+	mergeQuotaDelta(key, &QuotaData{
+		UserID: params.UserID, Username: params.Username, NodeName: params.NodeName, TokenID: params.TokenID, UseGroup: params.UseGroup,
+		ChannelID: params.ChannelID, ModelName: params.ModelName, CreatedAt: params.CreatedAt,
+		Count: 1, Quota: params.Quota, TokenUsed: params.TokenUsed, CacheReadTokens: params.CacheReadTokens, CacheWriteTokens: params.CacheWriteTokens,
+		CacheTokenUsed: params.CacheReadTokens + params.CacheWriteTokens,
+	})
 }
 
 func SaveQuotaDataCache() {
+	quotaFlushLock.Lock()
+	defer quotaFlushLock.Unlock()
 	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
-	size := len(CacheQuotaData)
-	// 如果缓存中有数据，就保存到数据库中
-	// 1. 先查询数据库中是否有数据
-	// 2. 如果有数据，就更新数据
-	// 3. 如果没有数据，就插入数据
-	for _, quotaData := range CacheQuotaData {
-		quotaDataDB := &QuotaData{}
-		DB.Table("quota_data").Where(
-			"user_id = ? and username = ? and node_name = ? and token_id = ? and use_group = ? and channel_id = ? and model_name = ? and created_at = ?",
-			quotaData.UserID,
-			quotaData.Username,
-			quotaData.NodeName,
-			quotaData.TokenID,
-			quotaData.UseGroup,
-			quotaData.ChannelID,
-			quotaData.ModelName,
-			quotaData.CreatedAt,
-		).First(quotaDataDB)
-		if quotaDataDB.Id > 0 {
-			//quotaDataDB.Count += quotaData.Count
-			//quotaDataDB.Quota += quotaData.Quota
-			//DB.Table("quota_data").Save(quotaDataDB)
-			increaseQuotaData(quotaData, quotaData.Count, quotaData.Quota, quotaData.TokenUsed, quotaData.CacheReadTokens, quotaData.CacheWriteTokens)
-		} else {
-			DB.Table("quota_data").Create(quotaData)
+	batch := CacheQuotaData
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+
+	size, failed := len(batch), 0
+	for key, delta := range batch {
+		delete(batch, key)
+		if err := saveQuotaDelta(delta); err != nil {
+			// Return only failed deltas. New events for the same hour may
+			// already be present in the next batch.
+			mergeQuotaDelta(key, delta)
+			if failed == 0 {
+				common.SysError("save dashboard usage: " + err.Error())
+			}
+			failed++
 		}
 	}
-	CacheQuotaData = make(map[string]*QuotaData)
-	common.SysLog(fmt.Sprintf("保存数据看板数据成功，共保存%d条数据", size))
+	common.SysLog(fmt.Sprintf("数据看板已保存 %d 条，待重试 %d 条", size-failed, failed))
 }
 
-func increaseQuotaData(quotaData *QuotaData, count int, quota int, tokenUsed int, cacheReadTokens int, cacheWriteTokens int) {
-	err := DB.Table("quota_data").Where(
-		"user_id = ? and username = ? and node_name = ? and token_id = ? and use_group = ? and channel_id = ? and model_name = ? and created_at = ?",
-		quotaData.UserID,
-		quotaData.Username,
-		quotaData.NodeName,
-		quotaData.TokenID,
-		quotaData.UseGroup,
-		quotaData.ChannelID,
-		quotaData.ModelName,
-		quotaData.CreatedAt,
-	).Updates(map[string]interface{}{
-		"count":              gorm.Expr("count + ?", count),
-		"quota":              gorm.Expr("quota + ?", quota),
-		"token_used":         gorm.Expr("token_used + ?", tokenUsed),
-		"cache_read_tokens":  gorm.Expr("cache_read_tokens + ?", cacheReadTokens),
-		"cache_write_tokens": gorm.Expr("cache_write_tokens + ?", cacheWriteTokens),
-		"cache_token_used":   gorm.Expr("cache_token_used + ?", cacheReadTokens+cacheWriteTokens),
-	}).Error
+func saveQuotaDelta(delta *QuotaData) error {
+	var row QuotaData
+	err := DB.Model(&QuotaData{}).Select("id").Where(
+		"user_id = ? AND username = ? AND node_name = ? AND token_id = ? AND use_group = ? AND channel_id = ? AND model_name = ? AND created_at = ?",
+		delta.UserID, delta.Username, delta.NodeName, delta.TokenID, delta.UseGroup, delta.ChannelID, delta.ModelName, delta.CreatedAt,
+	).Order("id").Limit(1).Find(&row).Error
 	if err != nil {
-		common.SysLog(fmt.Sprintf("increaseQuotaData error: %s", err))
+		return err
 	}
+	if row.Id == 0 {
+		// GORM may populate the primary key even if a later hook fails.
+		copy := *delta
+		return DB.Create(&copy).Error
+	}
+	result := DB.Model(&row).Updates(map[string]any{
+		"count":              gorm.Expr("count + ?", delta.Count),
+		"quota":              gorm.Expr("quota + ?", delta.Quota),
+		"token_used":         gorm.Expr("token_used + ?", delta.TokenUsed),
+		"cache_read_tokens":  gorm.Expr("cache_read_tokens + ?", delta.CacheReadTokens),
+		"cache_write_tokens": gorm.Expr("cache_write_tokens + ?", delta.CacheWriteTokens),
+		"cache_token_used":   gorm.Expr("cache_token_used + ?", delta.CacheTokenUsed),
+	})
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 func GetQuotaDataByUsername(username string, startTime int64, endTime int64) (quotaData []*QuotaData, err error) {

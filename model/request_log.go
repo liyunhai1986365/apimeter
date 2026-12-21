@@ -304,40 +304,64 @@ func runRequestLogWorker() {
 	ticker := time.NewTicker(flushInterval)
 	defer ticker.Stop()
 
-	batchSize := common.RequestLogBatchSize
-	if batchSize <= 0 {
-		batchSize = 100
-	}
-	batch := make([]RequestLogRecord, 0, batchSize)
-	flush := func() {
-		if len(batch) == 0 || requestLogStore == nil {
-			return
-		}
-		for i := range batch {
-			prepareRequestLogRecord(&batch[i])
-		}
-		if err := requestLogStore.WriteBatch(batch); err != nil {
-			common.SysError("failed to batch record request logs: " + err.Error())
-			for i := range batch {
-				if singleErr := requestLogStore.WriteBatch([]RequestLogRecord{batch[i]}); singleErr != nil {
-					common.SysError("failed to record request log: " + singleErr.Error())
-				}
-			}
-		}
-		batch = batch[:0]
-	}
-
+	batch := newRequestLogBatch(requestLogStore, common.RequestLogBatchSize, common.RequestLogBatchBytes)
 	for {
 		select {
 		case record := <-requestLogQueue:
-			batch = append(batch, record)
-			if len(batch) >= batchSize {
-				flush()
-			}
+			batch.add(record)
 		case <-ticker.C:
-			flush()
+			batch.flush()
 		}
 	}
+}
+
+// The queue is for optional OpenObserve records. Split its outgoing payload
+// by prepared text size, leaving capture, redaction and retry rules intact.
+type requestLogBatch struct {
+	store                         RequestLogStore
+	records                       []RequestLogRecord
+	countLimit, byteTarget, bytes int
+}
+
+func newRequestLogBatch(store RequestLogStore, count, target int) *requestLogBatch {
+	if count <= 0 {
+		count = 100
+	}
+	if target <= 0 {
+		target = 8 << 20
+	}
+	return &requestLogBatch{store: store, countLimit: count, byteTarget: target, records: make([]RequestLogRecord, 0, min(100, count))}
+}
+
+func (b *requestLogBatch) add(record RequestLogRecord) {
+	prepareRequestLogRecord(&record)
+	n := len(record.RequestBody) + len(record.ResponseBody) + len(record.RequestHeaders) + len(record.ErrorMessage) + len(record.Extra) + len(record.RequestURL)
+	if n > b.byteTarget-b.bytes {
+		b.flush()
+	}
+	b.records = append(b.records, record)
+	b.bytes += n
+	if len(b.records) >= b.countLimit || b.bytes >= b.byteTarget {
+		b.flush()
+	}
+}
+
+func (b *requestLogBatch) flush() {
+	if len(b.records) == 0 {
+		return
+	}
+	if err := b.store.WriteBatch(b.records); err != nil {
+		common.SysError("failed to batch record request logs: " + err.Error())
+		for i := range b.records {
+			if singleErr := b.store.WriteBatch(b.records[i : i+1]); singleErr != nil {
+				common.SysError("failed to record request log: " + singleErr.Error())
+			}
+		}
+	}
+	// Reslicing alone keeps body strings alive during idle periods.
+	clear(b.records)
+	b.records = b.records[:0]
+	b.bytes = 0
 }
 
 func prepareRequestLogRecord(record *RequestLogRecord) {

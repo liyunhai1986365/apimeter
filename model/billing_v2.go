@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -803,20 +804,7 @@ func GetBillingUsageItems(query BillingUsageItemQuery) ([]BillingUsageItem, erro
 	if strings.TrimSpace(query.RequestId) != "" {
 		tx = tx.Where(billingRequestID(tx, "request_id")+" = ?", strings.TrimSpace(query.RequestId))
 	}
-	var rows []BillingUsageItem
-	extra, err := readUnprojectedBillingUsage(query)
-	if err != nil {
-		return nil, err
-	}
-	offset := max(query.Offset, 0)
-	if len(extra) == 0 {
-		err = tx.Order("billed_at desc, id desc").Limit(limit).Offset(offset).Find(&rows).Error
-		return rows, err
-	}
-	if err = tx.Order("billed_at desc, id desc").Limit(limit + min(offset, math.MaxInt-limit)).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	return mergeBillingUsagePage(rows, extra, offset, limit), nil
+	return billingUsagePage(tx, query, max(query.Offset, 0), limit)
 }
 
 // Separate video adjustments share the submit request. The image settlement
@@ -901,8 +889,7 @@ func GetBillingUsageTotals(query BillingUsageItemQuery) (BillingUsageTotals, err
 	if err != nil {
 		return totals, err
 	}
-	extra, err := readUnprojectedBillingUsage(query)
-	for _, row := range extra {
+	err = walkUnprojectedBillingUsage(LOG_DB, query, func(row readBillingUsage) {
 		totals.RequestCount += row.Requests
 		totals.InputTokens += row.InputTokens
 		totals.OutputTokens += row.OutputTokens
@@ -911,7 +898,7 @@ func GetBillingUsageTotals(query BillingUsageItemQuery) (BillingUsageTotals, err
 		totals.OriginalAmount += row.OriginalAmount
 		totals.DiscountAmount += row.DiscountAmount
 		totals.SettlementAmount += row.SettlementAmount
-	}
+	})
 	return totals, err
 }
 
@@ -962,11 +949,15 @@ func (item *BillingUsageItem) detailKey(periodValue string) billingDetailKey {
 }
 
 func GetBillingBreakdownRows(query BillingBreakdownQuery) ([]BillingBreakdownRow, error) {
+	return GetBillingBreakdownRowsContext(context.Background(), query)
+}
+
+func GetBillingBreakdownRowsContext(ctx context.Context, query BillingBreakdownQuery) ([]BillingBreakdownRow, error) {
 	period := strings.TrimSpace(query.Period)
 	if period == "" {
 		period = BillingStatementPeriodMonth
 	}
-	tx := LOG_DB.Model(&BillingUsageItem{})
+	tx := LOG_DB.WithContext(ctx).Model(&BillingUsageItem{})
 	if query.UserId > 0 {
 		tx = tx.Where("user_id = ?", query.UserId)
 	}
@@ -1004,93 +995,7 @@ func GetBillingBreakdownRows(query BillingBreakdownQuery) ([]BillingBreakdownRow
 		tx = tx.Where("billing_mode = ?", strings.TrimSpace(query.BillingMode))
 	}
 
-	var items []readBillingUsage
-	if err := tx.Select("billing_usage_items.*, " + billingUsageRequestSQL(tx) + " AS requests").
-		Order("billing_date asc, billing_month asc, model_name asc, id asc").Find(&items).Error; err != nil {
-		return nil, err
-	}
-
-	extra, err := readUnprojectedBillingUsage(BillingUsageItemQuery{UserId: query.UserId, BillingMonth: query.Month, ModelName: query.ModelName, Group: query.Group, RequestId: query.RequestId})
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range extra {
-		date := row.BillingMonth
-		if period != BillingStatementPeriodMonth {
-			date = row.BillingDate
-		}
-		if (query.StartDate != "" && date < query.StartDate) || (query.EndDate != "" && date > query.EndDate) ||
-			(query.BillingSource != "" && row.BillingSource != query.BillingSource) || (query.BillingMode != "" && row.BillingMode != query.BillingMode) {
-			continue
-		}
-		items = append(items, row)
-	}
-	if len(extra) > 0 {
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].BillingDate != items[j].BillingDate {
-				return items[i].BillingDate < items[j].BillingDate
-			}
-			if items[i].ModelName != items[j].ModelName {
-				return items[i].ModelName < items[j].ModelName
-			}
-			return items[i].Id < items[j].Id
-		})
-	}
-	collectors := map[billingDetailKey]*BillingBreakdownRow{}
-	order := make([]billingDetailKey, 0)
-	for _, item := range items {
-		periodValue := item.BillingMonth
-		if period == BillingStatementPeriodDay {
-			periodValue = item.BillingDate
-		}
-		key := item.detailKey(periodValue)
-		row := collectors[key]
-		if row == nil {
-			row = &BillingBreakdownRow{
-				Period:        period,
-				PeriodValue:   key.PeriodValue,
-				ModelName:     key.ModelName,
-				Group:         key.Group,
-				GroupRatio:    key.GroupRatio,
-				BillingSource: key.BillingSource,
-				BillingMode:   billingDisplayValue(item.BillingMode),
-			}
-			collectors[key] = row
-			order = append(order, key)
-		}
-		row.RequestCount += item.Requests
-		row.InputTokens += item.InputTokens
-		row.OutputTokens += item.OutputTokens
-		row.CacheReadTokens += item.CacheReadTokens
-		row.CacheWriteTokens += item.CacheWriteTokens
-		row.OriginalAmount += item.OriginalAmount
-		row.DiscountAmount += item.DiscountAmount
-		row.SettlementAmount += item.SettlementAmount
-	}
-
-	rows := make([]BillingBreakdownRow, 0, len(order))
-	for _, key := range order {
-		rows = append(rows, *collectors[key])
-	}
-	if query.NoPagination {
-		return rows, nil
-	}
-	offset := query.Offset
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(rows) {
-		return []BillingBreakdownRow{}, nil
-	}
-	limit := query.Limit
-	if limit <= 0 || limit > 500 {
-		limit = 500
-	}
-	end := offset + limit
-	if end > len(rows) {
-		end = len(rows)
-	}
-	return rows[offset:end], nil
+	return collectBillingBreakdown(tx, query, period)
 }
 
 func GetDailyBillingReconciliations(query BillingStatementQuery) ([]DailyBillingReconciliation, error) {
@@ -1138,13 +1043,9 @@ func GetDailyBillingReconciliations(query BillingStatementQuery) ([]DailyBilling
 			RequestCount:          row.Count,
 		}
 	}
-	extra, err := readUnprojectedBillingUsage(BillingUsageItemQuery{UserId: query.UserId})
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range extra {
+	err := walkUnprojectedBillingUsage(LOG_DB, BillingUsageItemQuery{UserId: query.UserId}, func(row readBillingUsage) {
 		if (query.StartMonth != "" && row.BillingMonth < query.StartMonth) || (query.EndMonth != "" && row.BillingMonth > query.EndMonth) {
-			continue
+			return
 		}
 		item := byDate[row.BillingDate]
 		if item == nil {
@@ -1153,6 +1054,9 @@ func GetDailyBillingReconciliations(query BillingStatementQuery) ([]DailyBilling
 		}
 		item.UsageSettlementAmount += row.SettlementAmount
 		item.RequestCount += row.Requests
+	})
+	if err != nil {
+		return nil, err
 	}
 	for _, row := range ledgerRows {
 		item := byDate[row.Date]
@@ -1226,60 +1130,10 @@ func generateMonthlyBillingStatementFromProjections(tx *gorm.DB, userId int, mon
 	}
 	accounted := tx.Model(&AccountLedgerEntry{}).Where("ledger_month = ?", month).Where(ledgerMatchesID(tx, "logs", "logs.id")).
 		Where("(logs.type = ? AND entry_type = ?) OR (logs.type = ? AND entry_type = ?)", LogTypeConsume, AccountLedgerEntryTypeConsume, LogTypeRefund, AccountLedgerEntryTypeRefund)
-	var balanceLogs []struct {
-		Log
-		Accounted, Projected bool
-		LedgerAmount         int64
-	}
-	if err := tx.Model(&Log{}).
-		Select("logs.*, EXISTS (?) AS projected, EXISTS (?) AS accounted, (?) AS ledger_amount", outstanding, accounted.Session(&gorm.Session{}).Select("1"), accounted.Session(&gorm.Session{}).Select("COALESCE(SUM(amount),0)")).
+	logs := tx.Model(&Log{}).
+		Select(billingLogColumns(tx)+", EXISTS (?) AS projected, EXISTS (?) AS accounted, (?) AS ledger_amount", outstanding, accounted.Session(&gorm.Session{}).Select("1"), accounted.Session(&gorm.Session{}).Select("COALESCE(SUM(amount),0)")).
 		Where("user_id = ? AND created_at >= ? AND created_at <= ?", userId, start, end).
-		Where(tx.Where("type IN ?", []int{LogTypeTopup, LogTypeRefund, LogTypeManage}).Or(consume)).
-		Order("created_at, id").Find(&balanceLogs).Error; err != nil {
-		return BillingStatement{}, nil, err
-	}
-	raw := make([]*Log, len(balanceLogs))
-	for i := range balanceLogs {
-		raw[i] = &balanceLogs[i].Log
-	}
-	if err := classifyLegacyImageReleases(tx, raw); err != nil {
-		return BillingStatement{}, nil, err
-	}
-	rawAmounts := map[string]int64{}
-
-	settlementDeltaLogs := make([]Log, 0)
-	for i := range balanceLogs {
-		log := balanceLogs[i].Log
-		entryType := ""
-		other, _ := common.StrToMap(log.Other)
-		switch log.Type {
-		case LogTypeTopup:
-			entryType = AccountLedgerEntryTypeTopup
-		case LogTypeRefund:
-			if shouldSkipPlatformBillingSource(billingSourceFromLogOther(other)) {
-				continue
-			}
-			entryType = AccountLedgerEntryTypeRefund
-			if gjson.Get(log.Other, "reservation_only").Bool() {
-				continue
-			}
-			if includeUnprojected || !balanceLogs[i].Projected {
-				settlementDeltaLogs = append(settlementDeltaLogs, log)
-			}
-		case LogTypeManage:
-			entryType = AccountLedgerEntryTypeAdjustment
-		case LogTypeConsume:
-			if shouldSkipPlatformBillingSource(billingSourceFromLogOther(other)) {
-				continue
-			}
-
-			entryType = AccountLedgerEntryTypeConsume
-			settlementDeltaLogs = append(settlementDeltaLogs, log)
-		}
-		if entryType != "" {
-			rawAmounts[entryType] += int64(log.Quota)
-		}
-	}
+		Where(tx.Where("type IN ?", []int{LogTypeTopup, LogTypeRefund, LogTypeManage}).Or(consume))
 	statement := BillingStatement{
 		StatementNo: statementNo, UserId: userId, Period: BillingStatementPeriodMonth,
 		PeriodValue: month, PeriodStart: start, PeriodEnd: end, GeneratedAt: time.Now().Unix(),
@@ -1290,17 +1144,56 @@ func generateMonthlyBillingStatementFromProjections(tx *gorm.DB, userId int, mon
 			Where("NOT (" + differentBillingEvent(tx, "logs", "billing_usage_items") + ")")
 		posted = posted.Where("NOT EXISTS (?)", raw)
 	}
-	// A legacy refund can remain only in the account ledger after log cleanup.
-	// Pair it with its own raw event or signed projection, never another refund
-	// elsewhere in the customer's month.
-	var ledgerOnly []AccountLedgerEntry
-	if err := ledgerOnlyRefunds(tx).Where("user_id = ? AND ledger_month = ?", userId, month).Order("id").Find(&ledgerOnly).Error; err != nil {
-		return BillingStatement{}, nil, err
-	}
-	summaries, err := buildBillingStatementSummaries(posted, statement, settlementDeltaLogs, ledgerOnly)
+	collectors := make(monthlyBillingSummaries)
+	rawAmounts := map[string]int64{}
+	err := walkBillingLogs(tx, logs, func(row *billingLogRow) {
+		log := &row.Log
+		switch log.Type {
+		case LogTypeTopup:
+			rawAmounts[AccountLedgerEntryTypeTopup] += int64(log.Quota)
+		case LogTypeManage:
+			rawAmounts[AccountLedgerEntryTypeAdjustment] += int64(log.Quota)
+		case LogTypeConsume, LogTypeRefund:
+			other, _ := common.StrToMap(log.Other)
+			if shouldSkipPlatformBillingSource(billingSourceFromLogOther(other)) {
+				return
+			}
+			if log.Type == LogTypeRefund && gjson.Get(log.Other, "reservation_only").Bool() {
+				if !row.Projected {
+					ledgerAmounts[AccountLedgerEntryTypeRefund] -= row.LedgerAmount
+				}
+				return
+			}
+			if row.Projected && !includeUnprojected {
+				return
+			}
+			item, requests := monthlyBillingLogItem(log, other)
+			collectors.add(statement, &item, requests)
+			if !row.Accounted {
+				if log.Type == LogTypeConsume {
+					ledgerAmounts[AccountLedgerEntryTypeConsume] -= int64(log.Quota)
+				} else {
+					ledgerAmounts[AccountLedgerEntryTypeRefund] += int64(log.Quota)
+				}
+			}
+		}
+	})
 	if err != nil {
 		return BillingStatement{}, nil, err
 	}
+	if err = addPostedBillingSummaries(posted, statement, collectors); err != nil {
+		return BillingStatement{}, nil, err
+	}
+	// A legacy refund can remain only in the account ledger after log cleanup.
+	// Pair it with its own raw event or signed projection, never another refund
+	// elsewhere in the customer's month.
+	ledgerOnly := ledgerOnlyRefunds(tx).Where("user_id = ? AND ledger_month = ?", userId, month)
+	if err = walkRefundLedger(ledgerOnly, func(row readBillingUsage) {
+		collectors.add(statement, &row.BillingUsageItem, 0)
+	}); err != nil {
+		return BillingStatement{}, nil, err
+	}
+	summaries := collectors.sorted()
 	for _, row := range summaries {
 		statement.RequestCount += row.RequestCount
 		statement.InputTokens += row.InputTokens
@@ -1312,7 +1205,7 @@ func generateMonthlyBillingStatementFromProjections(tx *gorm.DB, userId int, mon
 		statement.SettlementAmount += row.SettlementAmount
 	}
 	for entryType, amount := range rawAmounts {
-		if _, exists := ledgerAmounts[entryType]; !exists && entryType != AccountLedgerEntryTypeConsume && entryType != AccountLedgerEntryTypeRefund {
+		if _, exists := ledgerAmounts[entryType]; !exists {
 			ledgerAmounts[entryType] = amount
 		}
 	}
@@ -1329,29 +1222,6 @@ func generateMonthlyBillingStatementFromProjections(tx *gorm.DB, userId int, mon
 	}
 	ledgerAmounts[AccountLedgerEntryTypeConsume] -= missing.Consumes
 	ledgerAmounts[AccountLedgerEntryTypeRefund] += missing.Refunds
-	for _, row := range balanceLogs {
-		log := row.Log
-		if log.Type != LogTypeConsume && log.Type != LogTypeRefund {
-			continue
-		}
-		other, _ := common.StrToMap(log.Other)
-		if shouldSkipPlatformBillingSource(billingSourceFromLogOther(other)) {
-			continue
-		}
-		if log.Type == LogTypeRefund && gjson.Get(log.Other, "reservation_only").Bool() {
-			if !row.Projected {
-				ledgerAmounts[AccountLedgerEntryTypeRefund] -= row.LedgerAmount
-			}
-			continue
-		}
-		if !row.Accounted && (includeUnprojected || !row.Projected) {
-			if log.Type == LogTypeConsume {
-				ledgerAmounts[AccountLedgerEntryTypeConsume] -= int64(log.Quota)
-			} else {
-				ledgerAmounts[AccountLedgerEntryTypeRefund] += int64(log.Quota)
-			}
-		}
-	}
 	for entryType, amount := range ledgerAmounts {
 		switch entryType {
 		case AccountLedgerEntryTypeTopup:
@@ -1415,11 +1285,11 @@ func saveMonthlyBillingStatement(tx *gorm.DB, statement *BillingStatement, summa
 	if existing.Id > 0 {
 		statement.Id = existing.Id
 		if !changed {
-			var previous []BillingStatementSummary
-			if err := tx.Where("statement_no = ?", statement.StatementNo).Find(&previous).Error; err != nil {
+			same, err := sameBillingSummaries(tx, statement.StatementNo, summaries)
+			if err != nil {
 				return err
 			}
-			changed = !sameBillingSummaries(previous, summaries)
+			changed = !same
 		}
 		if changed {
 			statement.Revision = existing.Revision + 1
@@ -1451,7 +1321,7 @@ func saveMonthlyBillingStatement(tx *gorm.DB, statement *BillingStatement, summa
 		return err
 	}
 	if len(summaries) > 0 {
-		if err := tx.Create(&summaries).Error; err != nil {
+		if err := tx.CreateInBatches(&summaries, billingReadBatch).Error; err != nil {
 			return err
 		}
 	}
@@ -1465,23 +1335,26 @@ func saveMonthlyBillingStatement(tx *gorm.DB, statement *BillingStatement, summa
 
 // Row identifiers change when a statement is regenerated. All published
 // dimensions and amounts must still describe the revision the user confirmed.
-func sameBillingSummaries(previous, next []BillingStatementSummary) bool {
-	if len(previous) != len(next) {
-		return false
-	}
-	rows := make(map[BillingStatementSummary]int, len(previous))
-	for _, row := range previous {
-		row.Id = 0
-		rows[row]++
-	}
+func sameBillingSummaries(tx *gorm.DB, no string, next []BillingStatementSummary) (bool, error) {
+	remaining := make(map[BillingStatementSummary]int, len(next))
 	for _, row := range next {
 		row.Id = 0
-		if rows[row] == 0 {
-			return false
-		}
-		rows[row]--
+		remaining[row]++
 	}
-	return true
+	same := true
+	q := tx.Model(&BillingStatementSummary{}).Where("statement_no = ?", no)
+	err := scanBillingRows(q, func(row *BillingStatementSummary) {
+		row.Id = 0
+		switch remaining[*row] {
+		case 0:
+			same = false
+		case 1:
+			delete(remaining, *row)
+		default:
+			remaining[*row]--
+		}
+	})
+	return same && len(remaining) == 0, err
 }
 
 func monthlyBillingLogItem(log *Log, other map[string]any) (BillingUsageItem, int64) {
@@ -1505,7 +1378,7 @@ func monthlyBillingLogItem(log *Log, other map[string]any) (BillingUsageItem, in
 	return item, 1
 }
 
-func buildBillingStatementSummaries(posted *gorm.DB, statement BillingStatement, settlementDeltaLogs []Log, ledgerOnly []AccountLedgerEntry) ([]BillingStatementSummary, error) {
+func addPostedBillingSummaries(posted *gorm.DB, statement BillingStatement, collectors monthlyBillingSummaries) error {
 	type summaryAggregate struct {
 		BillingUsageItem
 		RequestCount int64
@@ -1526,30 +1399,11 @@ func buildBillingStatementSummaries(posted *gorm.DB, statement BillingStatement,
 		"COALESCE(SUM(discount_amount), 0) AS discount_amount",
 		"COALESCE(SUM(settlement_amount), 0) AS settlement_amount",
 	}, ", ")
-	var aggregates []summaryAggregate
-	if err := posted.Session(&gorm.Session{}).
-		Select(selectExpr).
-		Group(strings.Join([]string{"model_name", logGroupCol, ratioExpr, "billing_source"}, ", ")).
-		Scan(&aggregates).Error; err != nil {
-		return nil, err
-	}
-	collectors := make(monthlyBillingSummaries, len(aggregates))
-	for i := range aggregates {
-		collectors.add(statement, &aggregates[i].BillingUsageItem, aggregates[i].RequestCount)
-	}
-	for i := range settlementDeltaLogs {
-		log := &settlementDeltaLogs[i]
-		other, _ := common.StrToMap(log.Other)
-		item, requests := monthlyBillingLogItem(log, other)
-		collectors.add(statement, &item, requests)
-	}
-	for _, refund := range ledgerOnly {
-		// The historical ledger retains amount, source and model. It may lack
-		// the original pricing group and rate, which cannot be recovered here.
-		item := usageFromRefundLedger(&refund)
-		collectors.add(statement, &item, 0)
-	}
-	return collectors.sorted(), nil
+	q := posted.Session(&gorm.Session{}).Select(selectExpr).
+		Group(strings.Join([]string{"model_name", logGroupCol, ratioExpr, "billing_source"}, ", "))
+	return scanBillingRows(q, func(row *summaryAggregate) {
+		collectors.add(statement, &row.BillingUsageItem, row.RequestCount)
+	})
 }
 
 type monthlyBillingSummaries map[billingDetailKey]*BillingStatementSummary

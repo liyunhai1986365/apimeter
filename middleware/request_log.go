@@ -422,7 +422,7 @@ func decodeCapturedResponseBody(body string, encoding string) (string, bool) {
 	if strings.TrimSpace(strings.ToLower(encoding)) != "gzip" {
 		return body, false
 	}
-	reader, err := gzip.NewReader(bytes.NewReader([]byte(body)))
+	reader, err := gzip.NewReader(strings.NewReader(body))
 	if err != nil {
 		return body, false
 	}

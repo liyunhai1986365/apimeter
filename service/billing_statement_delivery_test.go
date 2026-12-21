@@ -26,6 +26,9 @@ func setupBillingStatementDeliveryTest(t *testing.T) {
 
 	db, err := gorm.Open(sqlite.Open("file:"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
 	require.NoError(t, db.AutoMigrate(
 		&model.User{},
 		&model.BillingStatement{},
