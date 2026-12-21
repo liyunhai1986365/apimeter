@@ -42,6 +42,7 @@ func blockTaskLogKind(t *testing.T, db *gorm.DB, kind int) {
 }
 
 func TestTaskAccountingSameDatabaseLogRecovery(t *testing.T) {
+	t.Setenv("DASHBOARD_RETRY_DIR", t.TempDir())
 	router := submissionTestRouter(t, "viduq3-pro", constant.ChannelTypeVidu, "unit", false)
 	posts := 0
 	useSubmissionTransport(t, func(req *http.Request) (*http.Response, error) {
@@ -62,7 +63,7 @@ func TestTaskAccountingSameDatabaseLogRecovery(t *testing.T) {
 		model.CacheQuotaData = previousCache
 		model.CacheQuotaDataLock.Unlock()
 	})
-	require.NoError(t, db.AutoMigrate(&model.QuotaData{}))
+	require.NoError(t, db.AutoMigrate(&model.QuotaData{}, &model.QuotaFlushReceipt{}))
 	blockTaskLogKind(t, db, model.LogTypeConsume)
 	res := seedanceCall(router, "POST", "/v1/videos", `{"model":"viduq3-pro","prompt":"scene"}`, 1)
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())

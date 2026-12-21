@@ -201,6 +201,7 @@ func TestGetSelfTokenQuotaDataGroupsOnlyAuthenticatedUserTokens(t *testing.T) {
 }
 
 func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
+	t.Setenv("DASHBOARD_RETRY_DIR", t.TempDir())
 	truncateTables(t)
 	CacheQuotaDataLock.Lock()
 	CacheQuotaData = make(map[string]*QuotaData)

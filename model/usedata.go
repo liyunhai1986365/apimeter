@@ -74,7 +74,11 @@ var CacheQuotaDataLock = sync.Mutex{}
 // new deltas on the database. No caller takes these locks in reverse order.
 var quotaFlushLock sync.Mutex
 
-func mergeQuotaDelta(key string, delta *QuotaData) {
+func quotaDataKey(row *QuotaData) string {
+	return fmt.Sprintf("%d-%q-%q-%d-%d-%q-%d-%q", row.UserID, row.Username, row.ModelName, row.CreatedAt, row.TokenID, row.UseGroup, row.ChannelID, row.NodeName)
+}
+
+func mergeQuotaDelta(key string, delta *QuotaData) int {
 	CacheQuotaDataLock.Lock()
 	defer CacheQuotaDataLock.Unlock()
 	if current := CacheQuotaData[key]; current != nil {
@@ -87,46 +91,25 @@ func mergeQuotaDelta(key string, delta *QuotaData) {
 	} else {
 		CacheQuotaData[key] = delta
 	}
+	return len(CacheQuotaData)
 }
 
 func LogQuotaData(params QuotaDataLogParams) {
 	params.CreatedAt -= params.CreatedAt % 3600
-	key := fmt.Sprintf("%d-%q-%q-%d-%d-%q-%d-%q", params.UserID, params.Username, params.ModelName, params.CreatedAt, params.TokenID, params.UseGroup, params.ChannelID, params.NodeName)
-	mergeQuotaDelta(key, &QuotaData{
+	delta := &QuotaData{
 		UserID: params.UserID, Username: params.Username, NodeName: params.NodeName, TokenID: params.TokenID, UseGroup: params.UseGroup,
 		ChannelID: params.ChannelID, ModelName: params.ModelName, CreatedAt: params.CreatedAt,
 		Count: 1, Quota: params.Quota, TokenUsed: params.TokenUsed, CacheReadTokens: params.CacheReadTokens, CacheWriteTokens: params.CacheWriteTokens,
 		CacheTokenUsed: params.CacheReadTokens + params.CacheWriteTokens,
-	})
-}
-
-func SaveQuotaDataCache() {
-	quotaFlushLock.Lock()
-	defer quotaFlushLock.Unlock()
-	CacheQuotaDataLock.Lock()
-	batch := CacheQuotaData
-	CacheQuotaData = make(map[string]*QuotaData)
-	CacheQuotaDataLock.Unlock()
-
-	size, failed := len(batch), 0
-	for key, delta := range batch {
-		delete(batch, key)
-		if err := saveQuotaDelta(delta); err != nil {
-			// Return only failed deltas. New events for the same hour may
-			// already be present in the next batch.
-			mergeQuotaDelta(key, delta)
-			if failed == 0 {
-				common.SysError("save dashboard usage: " + err.Error())
-			}
-			failed++
-		}
 	}
-	common.SysLog(fmt.Sprintf("数据看板已保存 %d 条，待重试 %d 条", size-failed, failed))
+	if mergeQuotaDelta(quotaDataKey(delta), delta) >= quotaCacheKeys() {
+		spillQuotaData()
+	}
 }
 
-func saveQuotaDelta(delta *QuotaData) error {
+func saveQuotaDelta(tx *gorm.DB, delta *QuotaData) error {
 	var row QuotaData
-	err := DB.Model(&QuotaData{}).Select("id").Where(
+	err := tx.Model(&QuotaData{}).Select("id").Where(
 		"user_id = ? AND username = ? AND node_name = ? AND token_id = ? AND use_group = ? AND channel_id = ? AND model_name = ? AND created_at = ?",
 		delta.UserID, delta.Username, delta.NodeName, delta.TokenID, delta.UseGroup, delta.ChannelID, delta.ModelName, delta.CreatedAt,
 	).Order("id").Limit(1).Find(&row).Error
@@ -136,9 +119,9 @@ func saveQuotaDelta(delta *QuotaData) error {
 	if row.Id == 0 {
 		// GORM may populate the primary key even if a later hook fails.
 		copy := *delta
-		return DB.Create(&copy).Error
+		return tx.Create(&copy).Error
 	}
-	result := DB.Model(&row).Updates(map[string]any{
+	result := tx.Model(&row).Updates(map[string]any{
 		"count":              gorm.Expr("count + ?", delta.Count),
 		"quota":              gorm.Expr("quota + ?", delta.Quota),
 		"token_used":         gorm.Expr("token_used + ?", delta.TokenUsed),

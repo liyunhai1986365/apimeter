@@ -117,7 +117,8 @@ func TestBillingWorkingSetMixedEvents(t *testing.T) {
 }
 
 func TestDashboardFlushDoesNotBlockWritersOrLoseDeltas(t *testing.T) {
-	db := singleConnectionBillingDB(t, &QuotaData{})
+	db := singleConnectionBillingDB(t, &QuotaData{}, &QuotaFlushReceipt{})
+	t.Setenv("DASHBOARD_RETRY_DIR", t.TempDir())
 	CacheQuotaDataLock.Lock()
 	old := CacheQuotaData
 	CacheQuotaData = make(map[string]*QuotaData)
@@ -126,7 +127,7 @@ func TestDashboardFlushDoesNotBlockWritersOrLoseDeltas(t *testing.T) {
 	blocked, release := make(chan struct{}), make(chan struct{})
 	var first atomic.Bool
 	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:delay", func(q *gorm.DB) {
-		if first.CompareAndSwap(false, true) {
+		if q.Statement.Table == "quota_data" && first.CompareAndSwap(false, true) {
 			close(blocked)
 			<-release
 			q.AddError(errors.New("injected write failure"))
@@ -159,7 +160,7 @@ func TestDashboardFlushDoesNotBlockWritersOrLoseDeltas(t *testing.T) {
 	}
 	wg.Wait()
 	for range 3 {
-		wg.Go(SaveQuotaDataCache)
+		wg.Go(func() { saveQuotaDataCache(time.Now().Add(time.Hour)) })
 	}
 	wg.Wait()
 	var rows []QuotaData
