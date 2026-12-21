@@ -61,3 +61,40 @@ func TestGetAllLogsCursorResponseOmitsExactTotal(t *testing.T) {
 	}`, recorder.Body.String())
 	require.NotContains(t, recorder.Body.String(), `"total"`)
 }
+
+func TestLogPaginationBoundaries(t *testing.T) {
+	db := openRelayRetryEventTestDB(t)
+	logs := make([]model.Log, 125)
+	for i := range logs {
+		logs[i] = model.Log{UserId: 1, Type: model.LogTypeSystem, CreatedAt: int64(i + 1)}
+	}
+	require.NoError(t, db.CreateInBatches(&logs, 25).Error)
+	for _, tc := range []struct {
+		query string
+		size  int
+	}{
+		{"?p=-2&page_size=-10", common.ItemsPerPage},
+		{"?cursor_mode=1&page_size=-5", common.ItemsPerPage},
+		{"?cursor_mode=1&ps=1000", 100},
+		{"?p=9223372036854775807&page_size=20", 20},
+	} {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Set("role", common.RoleRootUser)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/log"+tc.query, nil)
+		GetAllLogs(c)
+		var result struct {
+			Success bool
+			Data    struct {
+				Page     int
+				PageSize int `json:"page_size"`
+				Items    []model.Log
+			}
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+		require.True(t, result.Success)
+		require.Equal(t, 1, result.Data.Page)
+		require.Equal(t, tc.size, result.Data.PageSize)
+		require.Len(t, result.Data.Items, tc.size)
+	}
+}

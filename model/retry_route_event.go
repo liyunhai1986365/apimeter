@@ -162,9 +162,9 @@ func GetRetryRouteEvents(query RetryRouteEventQuery) ([]RetryRouteEvent, int64, 
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	page, pageSize := normalizeRetryRouteEventPage(query.Page, query.PageSize)
+	page := common.PageInfo{Page: query.Page, PageSize: query.PageSize}
 	var events []RetryRouteEvent
-	err := tx.Order("id desc").Limit(pageSize).Offset((page - 1) * pageSize).Find(&events).Error
+	err := tx.Order("id desc").Limit(page.GetPageSize()).Offset(page.GetStartIdx()).Find(&events).Error
 	return events, total, err
 }
 
@@ -317,16 +317,6 @@ func applyRetryRouteEventFilters(tx *gorm.DB, query RetryRouteEventQuery) *gorm.
 		tx = tx.Where("created_at <= ?", query.EndTimestamp)
 	}
 	return tx
-}
-
-func normalizeRetryRouteEventPage(page int, pageSize int) (int, int) {
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 {
-		pageSize = common.ItemsPerPage
-	}
-	return page, pageSize
 }
 
 func retryRouteBreakdown(query RetryRouteEventQuery, column string) map[string]int64 {

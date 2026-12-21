@@ -1,6 +1,8 @@
 package service
 
 import (
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,15 +23,11 @@ func setupModelMonitorTestDB(t *testing.T) {
 	originLogDB := model.LOG_DB
 	model.DB = db
 	model.LOG_DB = db
-	modelMonitorCache.Lock()
-	modelMonitorCache.items = map[string]modelMonitorCacheEntry{}
-	modelMonitorCache.Unlock()
+	ClearModelMonitorCache()
 	t.Cleanup(func() {
 		model.DB = originDB
 		model.LOG_DB = originLogDB
-		modelMonitorCache.Lock()
-		modelMonitorCache.items = map[string]modelMonitorCacheEntry{}
-		modelMonitorCache.Unlock()
+		ClearModelMonitorCache()
 	})
 }
 
@@ -858,4 +856,44 @@ func TestGetChannelOperationRecordsFiltersByTimeActionAndChannel(t *testing.T) {
 	require.EqualValues(t, 1, total)
 	require.Len(t, items, 1)
 	require.Equal(t, "recent", items[0].Reason)
+}
+
+func TestModelMonitorCacheCapacityAndActiveExpiry(t *testing.T) {
+	cache := newModelMonitorCache(4, 50*time.Millisecond)
+	defer cache.StopJanitor()
+	for i := 0; i < 100; i++ {
+		cache.Set(strconv.Itoa(i), &ModelMonitorResult{ModelID: i})
+	}
+	require.Equal(t, 4, cache.Len())
+	_, ok := cache.MustGet("0")
+	require.False(t, ok)
+	item, ok := cache.MustGet("99")
+	require.True(t, ok)
+	require.Equal(t, 99, item.ModelID)
+	// Len includes untouched, expired entries until the janitor removes them.
+	require.Eventually(t, func() bool { return cache.Len() == 0 }, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestModelMonitorCacheConcurrentClear(t *testing.T) {
+	cache := newModelMonitorCache(32, 10*time.Millisecond)
+	defer cache.StopJanitor()
+	var wg sync.WaitGroup
+	for id := 0; id < 12; id++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 500; i++ {
+				key := strconv.Itoa(i % 75)
+				cache.Set(key, &ModelMonitorResult{ModelID: i % 75})
+				if got, ok := cache.MustGet(key); ok && got.ModelID != i%75 {
+					t.Errorf("wrong result for %s", key)
+				}
+				if id == 0 && i%50 == 0 {
+					cache.Purge()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	require.LessOrEqual(t, cache.Len(), 32)
 }

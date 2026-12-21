@@ -596,6 +596,7 @@ func buildAllLogsQuery(logType int, startTimestamp int64, endTimestamp int64, mo
 }
 
 func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, upstreamRequestId string, workspaceName ...string) (logs []*Log, total int64, err error) {
+	num = common.NormalizePageSize(num)
 	workspace := ""
 	if len(workspaceName) > 0 {
 		workspace = workspaceName[0]
@@ -621,6 +622,7 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 }
 
 func GetAllLogsByCursor(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, cursor int, num int, channel int, group string, requestId string, upstreamRequestId string, workspaceName ...string) (logs []*Log, nextCursor int, hasMore bool, err error) {
+	num = common.NormalizePageSize(num)
 	workspace := ""
 	if len(workspaceName) > 0 {
 		workspace = workspaceName[0]
@@ -745,6 +747,7 @@ func buildUserLogsQuery(userId int, logType int, startTimestamp int64, endTimest
 }
 
 func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, upstreamRequestId string, workspace string, allowedWorkspaceIds []int) (logs []*Log, total int64, err error) {
+	num = common.NormalizePageSize(num)
 	tx, err := buildUserLogsQuery(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, group, requestId, upstreamRequestId, workspace, allowedWorkspaceIds)
 	if err != nil {
 		return nil, 0, err
@@ -765,6 +768,7 @@ func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 }
 
 func GetUserLogsByCursor(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, cursor int, num int, group string, requestId string, upstreamRequestId string, workspace string, allowedWorkspaceIds []int) (logs []*Log, nextCursor int, hasMore bool, err error) {
+	num = common.NormalizePageSize(num)
 	tx, err := buildUserLogsQuery(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, group, requestId, upstreamRequestId, workspace, allowedWorkspaceIds)
 	if err != nil {
 		return nil, 0, false, err

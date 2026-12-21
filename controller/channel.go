@@ -495,25 +495,17 @@ func SearchChannels(c *gin.Context) {
 		channelData = filtered
 	}
 
-	page, _ := strconv.Atoi(c.DefaultQuery("p", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-	if page < 1 {
+	page, err := strconv.Atoi(c.Query("p"))
+	if err != nil {
 		page = 1
 	}
-	if pageSize <= 0 {
-		pageSize = 20
+	size, err := strconv.Atoi(c.Query("page_size"))
+	if err != nil || size <= 0 {
+		size = 20
 	}
-
+	pagination := common.PageInfo{Page: page, PageSize: size}
 	total := len(channelData)
-	startIdx := (page - 1) * pageSize
-	if startIdx > total {
-		startIdx = total
-	}
-	endIdx := startIdx + pageSize
-	if endIdx > total {
-		endIdx = total
-	}
-
+	startIdx, endIdx := common.PageBounds(pagination.GetStartIdx(), size, total)
 	pagedData := channelData[startIdx:endIdx]
 
 	for _, datum := range pagedData {
@@ -1821,6 +1813,7 @@ func ManageMultiKeys(c *gin.Context) {
 		if pageSize <= 0 {
 			pageSize = 50 // Default page size
 		}
+		pageSize = common.NormalizePageSize(pageSize)
 
 		// Statistics for all keys (unchanged by filtering)
 		var enabledCount, manualDisabledCount, autoDisabledCount int
@@ -1886,20 +1879,12 @@ func ManageMultiKeys(c *gin.Context) {
 
 		// Calculate pagination based on filtered results
 		filteredTotal := len(filteredKeyStatusList)
-		totalPages := (filteredTotal + pageSize - 1) / pageSize
-		if totalPages == 0 {
-			totalPages = 1
+		totalPages := 1
+		if filteredTotal > 0 {
+			totalPages = (filteredTotal-1)/pageSize + 1
 		}
-		if page > totalPages {
-			page = totalPages
-		}
-
-		// Calculate range for current page
-		start := (page - 1) * pageSize
-		end := start + pageSize
-		if end > filteredTotal {
-			end = filteredTotal
-		}
+		page = min(page, totalPages)
+		start, end := common.PageBounds((page-1)*pageSize, pageSize, filteredTotal)
 
 		// Get the page data
 		var pageKeyStatusList []KeyStatus

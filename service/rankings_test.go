@@ -1,20 +1,23 @@
 package service
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 func setupRankingsTestDB(t *testing.T) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.AssetOpener(t, "file:"+t.Name()+"?mode=memory&cache=shared")()
+	oldType := common.LogSqlType
+	common.SetLogDatabaseType(db.Dialector.Name())
+	model.InitColForTest()
+	t.Cleanup(func() { common.SetLogDatabaseType(oldType); model.InitColForTest() })
 	require.NoError(t, db.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Channel{}, &model.Ability{}, &model.Log{}))
 
 	originDB := model.DB
@@ -22,16 +25,16 @@ func setupRankingsTestDB(t *testing.T) {
 	model.DB = db
 	model.LOG_DB = db
 	model.InvalidatePricingCache()
-	rankingCacheMu.Lock()
-	rankingCache = map[string]rankingCacheItem{}
-	rankingCacheMu.Unlock()
+	rankingsCache().mu.Lock()
+	clear(rankingsCache().entries)
+	rankingsCache().mu.Unlock()
 	t.Cleanup(func() {
 		model.DB = originDB
 		model.LOG_DB = originLogDB
 		model.InvalidatePricingCache()
-		rankingCacheMu.Lock()
-		rankingCache = map[string]rankingCacheItem{}
-		rankingCacheMu.Unlock()
+		rankingsCache().mu.Lock()
+		clear(rankingsCache().entries)
+		rankingsCache().mu.Unlock()
 	})
 }
 
@@ -73,7 +76,7 @@ func TestBuildRankingsSnapshotAggregatesMappedLogsUnderModelPrimaryName(t *testi
 		},
 	}).Error)
 
-	snapshot, err := buildRankingsSnapshot(rankingPeriodConfig{
+	snapshot, err := buildRankingsSnapshot(context.Background(), rankingPeriodConfig{
 		id:          "week",
 		duration:    7 * 24 * time.Hour,
 		bucketSize:  24 * 3600,
@@ -133,7 +136,7 @@ func TestBuildRankingsSnapshotUsesNormalizedInputTokens(t *testing.T) {
 		},
 	}).Error)
 
-	snapshot, err := buildRankingsSnapshot(rankingPeriodConfig{
+	snapshot, err := buildRankingsSnapshot(context.Background(), rankingPeriodConfig{
 		id:          "week",
 		duration:    7 * 24 * time.Hour,
 		bucketSize:  24 * 3600,

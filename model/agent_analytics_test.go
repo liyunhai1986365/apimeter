@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -31,6 +32,11 @@ func setupAgentAnalyticsTestDB(t *testing.T) {
 		LOG_DB = originalLogDB
 		commonGroupCol = originalGroupCol
 		logGroupCol = originalLogGroupCol
+		for _, db := range []*gorm.DB{mainDB, logDB} {
+			pool, err := db.DB()
+			require.NoError(t, err)
+			require.NoError(t, pool.Close())
+		}
 	})
 }
 
@@ -115,4 +121,29 @@ func TestGetAgentAnalyticsLogsScopesFiltersAndPaginates(t *testing.T) {
 	require.Equal(t, "req-2", logs[0].RequestId)
 	require.Equal(t, 503, logs[0].StatusCode)
 	require.Equal(t, "provider unavailable", logs[0].ErrorMessage)
+}
+
+func TestAgentLogPageBoundariesAcrossChunks(t *testing.T) {
+	setupAgentAnalyticsTestDB(t)
+	users := make([]AgentUser, agentAnalyticsUserChunkSize+1)
+	for i := range users {
+		users[i] = AgentUser{AgentId: 1, UserId: i + 1, Status: AgentUserStatusEnabled}
+	}
+	require.NoError(t, DB.CreateInBatches(&users, 50).Error)
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{UserId: 1, Type: LogTypeConsume, CreatedAt: 10, RequestId: "first"},
+		{UserId: len(users), Type: LogTypeConsume, CreatedAt: 11, RequestId: "second"},
+		{UserId: 2, Type: LogTypeConsume, CreatedAt: 12, RequestId: "third"},
+		{UserId: len(users) + 1, Type: LogTypeConsume, CreatedAt: 13, RequestId: "foreign"},
+	}).Error)
+	filter := AgentAnalyticsLogFilters{EndTimestamp: 100}
+	logs, total, err := GetAgentAnalyticsLogs(1, filter, 1, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, total)
+	require.Len(t, logs, 1)
+	require.Equal(t, "second", logs[0].RequestId)
+	logs, total, err = GetAgentAnalyticsLogs(1, filter, math.MaxInt, 100)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, total)
+	require.Empty(t, logs)
 }

@@ -21,6 +21,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// Wallet writes enqueue cache updates asynchronously. Keep Redis off for
+	// this test process instead of changing the flag while a worker can read it.
+	common.RedisEnabled = false
 	service.InitTokenEncoders()
 	m.Run()
 }

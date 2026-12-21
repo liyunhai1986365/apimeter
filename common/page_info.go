@@ -1,6 +1,7 @@
 package common
 
 import (
+	"math"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -14,20 +15,40 @@ type PageInfo struct {
 	Items any `json:"items"` // 数据，后设置
 }
 
-func (p *PageInfo) GetStartIdx() int {
-	return (p.Page - 1) * p.PageSize
+const MaxPageSize = 100
+
+func NormalizePageSize(size int) int {
+	if size <= 0 {
+		size = ItemsPerPage
+	}
+	return min(max(size, 1), MaxPageSize)
 }
 
-func (p *PageInfo) GetEndIdx() int {
-	return p.Page * p.PageSize
+// Validate the exclusive end as well as the offset. Some consumers need
+// offset + size for a slice or SQL limit, even when the offset alone fits.
+func (p *PageInfo) GetPage() int {
+	if p.Page < 1 || p.Page > math.MaxInt/p.GetPageSize() {
+		return 1
+	}
+	return p.Page
 }
 
 func (p *PageInfo) GetPageSize() int {
-	return p.PageSize
+	return NormalizePageSize(p.PageSize)
 }
 
-func (p *PageInfo) GetPage() int {
-	return p.Page
+func (p *PageInfo) GetStartIdx() int {
+	return (p.GetPage() - 1) * p.GetPageSize()
+}
+
+func (p *PageInfo) GetEndIdx() int {
+	return p.GetPage() * p.GetPageSize()
+}
+
+// PageBounds clips an offset page to a slice, without adding to an unchecked offset.
+func PageBounds(offset, size, total int) (int, int) {
+	start := min(max(0, offset), total)
+	return start, start + min(NormalizePageSize(size), total-start)
 }
 
 func (p *PageInfo) SetTotal(total int) {
@@ -39,44 +60,19 @@ func (p *PageInfo) SetItems(items any) {
 }
 
 func GetPageQuery(c *gin.Context) *PageInfo {
-	pageInfo := &PageInfo{}
-	// 手动获取并处理每个参数
-	if page, err := strconv.Atoi(c.Query("p")); err == nil {
-		pageInfo.Page = page
+	page, err := strconv.Atoi(c.Query("p"))
+	if err != nil {
+		page = 1
 	}
-	if pageSize, err := strconv.Atoi(c.Query("page_size")); err == nil {
-		pageInfo.PageSize = pageSize
-	}
-	if pageInfo.Page < 1 {
-		// 兼容
-		page, _ := strconv.Atoi(c.Query("p"))
-		if page != 0 {
-			pageInfo.Page = page
-		} else {
-			pageInfo.Page = 1
+	info := &PageInfo{Page: page}
+	// Keep the legacy ps and size aliases in their original priority order.
+	for _, key := range []string{"page_size", "ps", "size"} {
+		if n, err := strconv.Atoi(c.Query(key)); err == nil && n > 0 {
+			info.PageSize = n
+			break
 		}
 	}
-
-	if pageInfo.PageSize == 0 {
-		// 兼容
-		pageSize, _ := strconv.Atoi(c.Query("ps"))
-		if pageSize != 0 {
-			pageInfo.PageSize = pageSize
-		}
-		if pageInfo.PageSize == 0 {
-			pageSize, _ = strconv.Atoi(c.Query("size")) // token page
-			if pageSize != 0 {
-				pageInfo.PageSize = pageSize
-			}
-		}
-		if pageInfo.PageSize == 0 {
-			pageInfo.PageSize = ItemsPerPage
-		}
-	}
-
-	if pageInfo.PageSize > 100 {
-		pageInfo.PageSize = 100
-	}
-
-	return pageInfo
+	info.PageSize = info.GetPageSize()
+	info.Page = info.GetPage()
+	return info
 }

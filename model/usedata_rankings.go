@@ -1,6 +1,8 @@
 package model
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/QuantumNous/new-api/common"
@@ -24,18 +26,46 @@ type RankingConsumeLogRow struct {
 	PromptTokens     int    `json:"prompt_tokens"`
 	InputTokens      int    `json:"input_tokens"`
 	CompletionTokens int    `json:"completion_tokens"`
-	Other            string `json:"other"`
+	Other            []byte // Valid only during the visitor call.
 }
 
-func GetRankingConsumeLogRows(startTime int64, endTime int64) ([]RankingConsumeLogRow, error) {
-	var rows []RankingConsumeLogRow
-	query := LOG_DB.Model(&Log{}).
+// WalkRankingConsumeLogs holds one log connection. The visitor must not query
+// the database or retain the driver's Other buffer after returning.
+func WalkRankingConsumeLogs(ctx context.Context, startTime, endTime int64, visit func(RankingConsumeLogRow)) error {
+	query := LOG_DB.WithContext(ctx).Model(&Log{}).
 		Select("created_at", "model_name", "prompt_tokens", "input_tokens", "completion_tokens", "other").
 		Where("type = ?", LogTypeConsume).
 		Where("(input_tokens > 0 OR prompt_tokens > 0 OR completion_tokens > 0)")
 	query = applyRankingQuotaTimeRange(query, startTime, endTime)
-	err := query.Find(&rows).Error
-	return rows, err
+	rows, err := query.Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var created sql.NullInt64
+	var name sql.NullString
+	var prompt, input, completion sql.Null[int]
+	var other sql.RawBytes
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := rows.Scan(&created, &name, &prompt, &input, &completion, &other); err != nil {
+			return err
+		}
+		visit(RankingConsumeLogRow{
+			CreatedAt:        created.Int64,
+			ModelName:        name.String,
+			PromptTokens:     prompt.V,
+			InputTokens:      input.V,
+			CompletionTokens: completion.V,
+			Other:            other,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func GetRankingQuotaTotals(startTime int64, endTime int64) ([]RankingQuotaTotal, error) {

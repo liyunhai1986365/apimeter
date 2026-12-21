@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/samber/hot"
 	"gorm.io/gorm"
 )
 
@@ -126,16 +127,18 @@ type ModelMonitorListResult struct {
 	CacheHint string                 `json:"cache_hint"`
 }
 
-type modelMonitorCacheEntry struct {
-	expiresAt time.Time
-	result    *ModelMonitorResult
-}
+// Rolling windows produce new keys even after a previous window expires.
+// Bound the working set and reap untouched entries every TTL.
+var modelMonitorCache = sync.OnceValue(func() *hot.HotCache[string, *ModelMonitorResult] {
+	capacity := common.GetEnvOrDefault("MODEL_MONITOR_CACHE_CAPACITY", 2048)
+	if capacity < 1 || capacity > 65536 {
+		capacity = 2048
+	}
+	return newModelMonitorCache(capacity, modelMonitorCacheTTL)
+})
 
-var modelMonitorCache = struct {
-	sync.Mutex
-	items map[string]modelMonitorCacheEntry
-}{
-	items: map[string]modelMonitorCacheEntry{},
+func newModelMonitorCache(capacity int, ttl time.Duration) *hot.HotCache[string, *ModelMonitorResult] {
+	return hot.NewHotCache[string, *ModelMonitorResult](hot.LRU, capacity).WithTTL(ttl).WithJanitor().Build()
 }
 
 func NormalizeModelMonitorWindow(query ModelMonitorQuery, now int64) ModelMonitorWindow {
@@ -298,13 +301,8 @@ func ListModelMonitorModels(startIdx int, pageSize int, page int, keyword string
 		return items[i].ModelID > items[j].ModelID
 	})
 
-	endIdx := startIdx + pageSize
-	if startIdx > len(items) {
-		startIdx = len(items)
-	}
-	if endIdx > len(items) {
-		endIdx = len(items)
-	}
+	pageSize = common.NormalizePageSize(pageSize)
+	startIdx, endIdx := common.PageBounds(startIdx, pageSize, len(items))
 	pageItems := items[startIdx:endIdx]
 	for i := range pageItems {
 		latestTests, err := model.GetLatestModelChannelTestResults(pageItems[i].ModelID)
@@ -842,29 +840,16 @@ func extractMonitorErrorCode(other string) string {
 }
 
 func getModelMonitorCache(key string) (*ModelMonitorResult, bool) {
-	modelMonitorCache.Lock()
-	defer modelMonitorCache.Unlock()
-	entry, ok := modelMonitorCache.items[key]
-	if !ok || time.Now().After(entry.expiresAt) {
-		delete(modelMonitorCache.items, key)
-		return nil, false
-	}
-	return entry.result, true
+	result, found, err := modelMonitorCache().Get(key)
+	return result, found && err == nil
 }
 
 func setModelMonitorCache(key string, result *ModelMonitorResult) {
-	modelMonitorCache.Lock()
-	defer modelMonitorCache.Unlock()
-	modelMonitorCache.items[key] = modelMonitorCacheEntry{
-		expiresAt: time.Now().Add(modelMonitorCacheTTL),
-		result:    result,
-	}
+	modelMonitorCache().Set(key, result)
 }
 
 func ClearModelMonitorCache() {
-	modelMonitorCache.Lock()
-	defer modelMonitorCache.Unlock()
-	modelMonitorCache.items = map[string]modelMonitorCacheEntry{}
+	modelMonitorCache().Purge()
 }
 
 func round2(value float64) float64 {

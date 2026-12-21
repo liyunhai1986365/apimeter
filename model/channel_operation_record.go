@@ -81,17 +81,8 @@ func GetChannelOperationRecords(query ChannelOperationRecordQuery) ([]ChannelOpe
 		return nil, 0, err
 	}
 
-	page := query.Page
-	if page <= 0 {
-		page = 1
-	}
-	pageSize := query.PageSize
-	if pageSize <= 0 {
-		pageSize = common.ItemsPerPage
-	}
-	offset := (page - 1) * pageSize
-
+	page := common.PageInfo{Page: query.Page, PageSize: query.PageSize}
 	var records []ChannelOperationRecord
-	err := tx.Order("id desc").Limit(pageSize).Offset(offset).Find(&records).Error
+	err := tx.Order("id desc").Limit(page.GetPageSize()).Offset(page.GetStartIdx()).Find(&records).Error
 	return records, total, err
 }

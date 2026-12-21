@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
@@ -166,53 +167,68 @@ func normalizeLookupValues(values []string) []string {
 	return normalized
 }
 
-func GetModelPrimaryNameMap(candidateNames []string) (map[string]string, error) {
-	candidateNames = normalizeLookupValues(candidateNames)
-	result := make(map[string]string, len(candidateNames))
+// ModelPrimaryNames resolves exact names and aliases before ordered pattern
+// rules. A snapshot can be used while streaming logs without further queries.
+type ModelPrimaryNames struct {
+	exact map[string]string
+	rules []modelPrimaryRule
+}
 
+type modelPrimaryRule struct {
+	name string
+	rule int
+}
+
+func LoadModelPrimaryNames(ctx context.Context) (*ModelPrimaryNames, error) {
 	var models []Model
-	if err := DB.Order("sort_order ASC").Order("id ASC").Find(&models).Error; err != nil {
+	if err := DB.WithContext(ctx).Select("model_name", "alias_models", "name_rule").
+		Order("sort_order ASC").Order("id ASC").Find(&models).Error; err != nil {
 		return nil, err
 	}
-
-	for _, modelItem := range models {
-		primary := strings.TrimSpace(modelItem.ModelName)
-		if primary == "" {
+	names := &ModelPrimaryNames{exact: make(map[string]string, len(models))}
+	for _, m := range models {
+		m.ModelName = strings.TrimSpace(m.ModelName)
+		if m.ModelName == "" {
 			continue
 		}
-		if _, exists := result[primary]; !exists {
-			result[primary] = primary
+		if _, ok := names.exact[m.ModelName]; !ok {
+			names.exact[m.ModelName] = m.ModelName
 		}
-		for _, alias := range parseAliasModels(modelItem.AliasModels) {
-			if alias == primary {
-				continue
+		for _, alias := range parseAliasModels(m.AliasModels) {
+			if _, ok := names.exact[alias]; !ok {
+				names.exact[alias] = m.ModelName
 			}
-			if _, exists := result[alias]; !exists {
-				result[alias] = primary
-			}
+		}
+		if m.NameRule != NameRuleExact {
+			names.rules = append(names.rules, modelPrimaryRule{m.ModelName, m.NameRule})
 		}
 	}
+	return names, nil
+}
 
-	for _, candidate := range candidateNames {
-		if candidate == "" {
-			continue
-		}
-		if _, exists := result[candidate]; exists {
-			continue
-		}
-		for _, modelItem := range models {
-			primary := strings.TrimSpace(modelItem.ModelName)
-			if primary == "" || candidate == primary || modelItem.NameRule == NameRuleExact {
-				continue
-			}
-			if modelNameRuleMatches(candidate, primary, modelItem.NameRule) {
-				result[candidate] = primary
-				break
-			}
+func (names *ModelPrimaryNames) Lookup(candidate string) string {
+	if primary := names.exact[candidate]; primary != "" || candidate == "" {
+		return primary
+	}
+	for _, rule := range names.rules {
+		if modelNameRuleMatches(candidate, rule.name, rule.rule) {
+			return rule.name
 		}
 	}
+	return ""
+}
 
-	return result, nil
+func GetModelPrimaryNameMap(candidateNames []string) (map[string]string, error) {
+	names, err := LoadModelPrimaryNames(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	for _, candidate := range normalizeLookupValues(candidateNames) {
+		if primary := names.Lookup(candidate); primary != "" {
+			names.exact[candidate] = primary
+		}
+	}
+	return names.exact, nil
 }
 
 func modelNameRuleMatches(candidate string, primary string, rule int) bool {

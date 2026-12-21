@@ -1,11 +1,13 @@
 package service
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -138,41 +140,24 @@ type vendorAggregate struct {
 	topModelTokens int64
 }
 
-var (
-	rankingCacheMu sync.Mutex
-	rankingCache   = map[string]rankingCacheItem{}
-)
-
 func GetRankingsSnapshot(period string) (*RankingsResponse, error) {
 	return GetRankingsSnapshotForRole(period, 0)
 }
 
 func GetRankingsSnapshotForRole(period string, role int) (*RankingsResponse, error) {
+	return GetRankingsSnapshotContext(context.Background(), period, role)
+}
+
+func GetRankingsSnapshotContext(ctx context.Context, period string, role int) (*RankingsResponse, error) {
 	config, err := rankingConfig(period)
 	if err != nil {
 		return nil, err
 	}
-
-	now := time.Now()
-	rankingCacheMu.Lock()
-	if item, ok := rankingCache[config.id]; ok && now.Before(item.expiresAt) {
-		rankingCacheMu.Unlock()
-		return prepareRankingsSnapshotForRole(item.data, role), nil
-	}
-	rankingCacheMu.Unlock()
-
-	data, err := buildRankingsSnapshot(config, now)
+	data, err := rankingsCache().get(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-
-	rankingCacheMu.Lock()
-	rankingCache[config.id] = rankingCacheItem{
-		expiresAt: now.Add(rankingCacheTTL),
-		data:      data,
-	}
-	rankingCacheMu.Unlock()
-
+	// Only the unfiltered snapshot is shared. Visibility is evaluated per caller.
 	return prepareRankingsSnapshotForRole(data, role), nil
 }
 
@@ -193,39 +178,20 @@ func rankingConfig(period string) (rankingPeriodConfig, error) {
 	}
 }
 
-func buildRankingsSnapshot(config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
-	startTime, endTime := rankingTimeRange(config, now)
-	currentLogs, err := model.GetRankingConsumeLogRows(startTime, endTime)
+func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+	// Resolve metadata before opening the log cursor, even if both DBs share a
+	// single connection. Never retain rows or a candidate name per log.
+	names, err := model.LoadModelPrimaryNames(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	var previousLogs []model.RankingConsumeLogRow
-	if config.hasPrevious {
-		previousStart, previousEnd := previousRankingTimeRange(config, startTime)
-		previousLogs, err = model.GetRankingConsumeLogRows(previousStart, previousEnd)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	pricings := model.GetPricing()
+	pricings, vendorList := model.GetPricingAndVendors()
 	aliasMap := buildRankingAliasMap(pricings)
-	modelPrimaryMap, err := model.GetModelPrimaryNameMap(collectRankingLogModelNames(currentLogs, previousLogs))
+	currentTotals, previousTotals, currentBuckets, err := scanRankingUsage(ctx, config, now, names, aliasMap)
 	if err != nil {
 		return nil, err
 	}
-	for alias, primary := range modelPrimaryMap {
-		if strings.TrimSpace(alias) == "" || strings.TrimSpace(primary) == "" {
-			continue
-		}
-		aliasMap[alias] = primary
-	}
-
-	currentTotals, currentBuckets := buildRankingUsageFromLogs(currentLogs, config.bucketSize, aliasMap)
-	previousTotals, _ := buildRankingUsageFromLogs(previousLogs, config.bucketSize, aliasMap)
-
-	meta := buildRankingModelMeta(pricings)
+	meta := buildRankingModelMeta(pricings, vendorList)
 	totalTokens := sumRankingTokens(currentTotals)
 	previousRankByModel := rankingRankMap(previousTotals)
 	previousTokensByModel := rankingTokenMap(previousTotals)
@@ -351,9 +317,9 @@ func previousRankingTimeRange(config rankingPeriodConfig, currentStart int64) (i
 	return previousStart, previousEnd
 }
 
-func buildRankingModelMeta(pricings []model.Pricing) map[string]rankingModelMeta {
+func buildRankingModelMeta(pricings []model.Pricing, vendors []model.PricingVendor) map[string]rankingModelMeta {
 	vendorByID := make(map[int]model.PricingVendor)
-	for _, vendor := range model.GetVendors() {
+	for _, vendor := range vendors {
 		vendorByID[vendor.ID] = vendor
 	}
 
@@ -401,71 +367,48 @@ func canonicalRankingModelName(modelName string, aliasMap map[string]string) str
 	return modelName
 }
 
-func collectRankingLogModelNames(groups ...[]model.RankingConsumeLogRow) []string {
-	names := make([]string, 0)
-	for _, rows := range groups {
-		for _, row := range rows {
-			if modelName := strings.TrimSpace(row.ModelName); modelName != "" {
-				names = append(names, modelName)
-			}
-			if upstreamModelName := rankingLogUpstreamModelName(row.Other); upstreamModelName != "" {
-				names = append(names, upstreamModelName)
-			}
-		}
+func scanRankingUsage(ctx context.Context, config rankingPeriodConfig, now time.Time, names *model.ModelPrimaryNames, aliases map[string]string) ([]model.RankingQuotaTotal, []model.RankingQuotaTotal, []model.RankingQuotaBucket, error) {
+	start, end := rankingTimeRange(config, now)
+	from := start
+	if config.hasPrevious {
+		from, _ = previousRankingTimeRange(config, start)
 	}
-	return names
-}
-
-func buildRankingUsageFromLogs(rows []model.RankingConsumeLogRow, bucketSize int64, aliasMap map[string]string) ([]model.RankingQuotaTotal, []model.RankingQuotaBucket) {
-	if len(rows) == 0 {
-		return []model.RankingQuotaTotal{}, []model.RankingQuotaBucket{}
-	}
+	bucketSize := config.bucketSize
 	if bucketSize <= 0 {
 		bucketSize = 3600
 	}
-
-	tokensByModel := make(map[string]int64)
+	current, previous := make(map[string]int64), make(map[string]int64)
 	tokensByBucketAndModel := make(map[int64]map[string]int64)
-	for _, row := range rows {
+	// The periods are contiguous. Read them in one pass and keep history only
+	// for the current period, preserving the inclusive second at its start.
+	err := model.WalkRankingConsumeLogs(ctx, from, end, func(row model.RankingConsumeLogRow) {
 		inputTokens := row.InputTokens
 		if inputTokens <= 0 {
 			inputTokens = row.PromptTokens
 		}
 		tokens := int64(inputTokens) + int64(row.CompletionTokens)
 		if tokens <= 0 {
-			continue
+			return
 		}
-		modelName := rankingLogModelName(row, aliasMap)
+		modelName := rankingLogModelName(row, names, aliases)
 		if modelName == "" {
-			continue
+			return
 		}
-		tokensByModel[modelName] += tokens
-
+		if config.hasPrevious && row.CreatedAt < start {
+			previous[modelName] += tokens
+			return
+		}
+		current[modelName] += tokens
 		bucket := (row.CreatedAt / bucketSize) * bucketSize
 		if _, ok := tokensByBucketAndModel[bucket]; !ok {
 			tokensByBucketAndModel[bucket] = make(map[string]int64)
 		}
 		tokensByBucketAndModel[bucket][modelName] += tokens
-	}
-
-	totals := make([]model.RankingQuotaTotal, 0, len(tokensByModel))
-	for modelName, totalTokens := range tokensByModel {
-		if totalTokens <= 0 {
-			continue
-		}
-		totals = append(totals, model.RankingQuotaTotal{
-			ModelName:   modelName,
-			TotalTokens: totalTokens,
-		})
-	}
-	sort.Slice(totals, func(i, j int) bool {
-		if totals[i].TotalTokens == totals[j].TotalTokens {
-			return totals[i].ModelName < totals[j].ModelName
-		}
-		return totals[i].TotalTokens > totals[j].TotalTokens
 	})
-
-	buckets := make([]model.RankingQuotaBucket, 0, len(rows))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	buckets := make([]model.RankingQuotaBucket, 0, len(tokensByBucketAndModel))
 	for bucket, tokensByModel := range tokensByBucketAndModel {
 		for modelName, tokens := range tokensByModel {
 			if tokens <= 0 {
@@ -485,13 +428,37 @@ func buildRankingUsageFromLogs(rows []model.RankingConsumeLogRow, bucketSize int
 		return buckets[i].Bucket < buckets[j].Bucket
 	})
 
-	return totals, buckets
+	return sortedRankingTotals(current), sortedRankingTotals(previous), buckets, nil
 }
 
-func rankingLogModelName(row model.RankingConsumeLogRow, aliasMap map[string]string) string {
+func sortedRankingTotals(tokensByModel map[string]int64) []model.RankingQuotaTotal {
+	totals := make([]model.RankingQuotaTotal, 0, len(tokensByModel))
+	for modelName, totalTokens := range tokensByModel {
+		if totalTokens <= 0 {
+			continue
+		}
+		totals = append(totals, model.RankingQuotaTotal{
+			ModelName:   modelName,
+			TotalTokens: totalTokens,
+		})
+	}
+	sort.Slice(totals, func(i, j int) bool {
+		if totals[i].TotalTokens == totals[j].TotalTokens {
+			return totals[i].ModelName < totals[j].ModelName
+		}
+		return totals[i].TotalTokens > totals[j].TotalTokens
+	})
+
+	return totals
+}
+
+func rankingLogModelName(row model.RankingConsumeLogRow, names *model.ModelPrimaryNames, aliasMap map[string]string) string {
 	modelName := strings.TrimSpace(row.ModelName)
 	upstreamModelName := rankingLogUpstreamModelName(row.Other)
 	for _, candidate := range []string{upstreamModelName, modelName} {
+		if primary := names.Lookup(candidate); primary != "" {
+			return primary
+		}
 		if primary, ok := aliasMap[candidate]; ok && strings.TrimSpace(primary) != "" {
 			return primary
 		}
@@ -502,13 +469,10 @@ func rankingLogModelName(row model.RankingConsumeLogRow, aliasMap map[string]str
 	return modelName
 }
 
-func rankingLogUpstreamModelName(other string) string {
-	other = strings.TrimSpace(other)
-	if other == "" {
-		return ""
-	}
-	otherMap, err := common.StrToMap(other)
-	if err != nil || otherMap == nil {
+func rankingLogUpstreamModelName(other []byte) string {
+	other = bytes.TrimSpace(other)
+	var otherMap map[string]any
+	if len(other) == 0 || common.Unmarshal(other, &otherMap) != nil {
 		return ""
 	}
 	value, ok := otherMap["upstream_model_name"]
@@ -532,23 +496,8 @@ func mergeRankingQuotaTotals(totals []model.RankingQuotaTotal, aliasMap map[stri
 		tokensByModel[modelName] += item.TotalTokens
 	}
 
-	rows := make([]model.RankingQuotaTotal, 0, len(tokensByModel))
-	for modelName, totalTokens := range tokensByModel {
-		if modelName == "" || totalTokens <= 0 {
-			continue
-		}
-		rows = append(rows, model.RankingQuotaTotal{
-			ModelName:   modelName,
-			TotalTokens: totalTokens,
-		})
-	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].TotalTokens == rows[j].TotalTokens {
-			return rows[i].ModelName < rows[j].ModelName
-		}
-		return rows[i].TotalTokens > rows[j].TotalTokens
-	})
-	return rows
+	delete(tokensByModel, "")
+	return sortedRankingTotals(tokensByModel)
 }
 
 func mergeRankingQuotaBuckets(buckets []model.RankingQuotaBucket, aliasMap map[string]string) []model.RankingQuotaBucket {
@@ -1023,7 +972,13 @@ func cloneRankingsSnapshot(data *RankingsResponse) *RankingsResponse {
 		return nil
 	}
 	cloned := *data
-	cloned.Models = append([]RankedModel(nil), data.Models...)
+	cloned.Models = slices.Clone(data.Models)
+	for i, item := range cloned.Models {
+		if item.PreviousRank != nil {
+			previous := *item.PreviousRank
+			cloned.Models[i].PreviousRank = &previous
+		}
+	}
 	cloned.Vendors = append([]RankedVendor(nil), data.Vendors...)
 	cloned.TopMovers = append([]RankingMover(nil), data.TopMovers...)
 	cloned.TopDroppers = append([]RankingMover(nil), data.TopDroppers...)
@@ -1072,14 +1027,14 @@ func limitRankedModels(rows []RankedModel, limit int) []RankedModel {
 	if limit <= 0 || len(rows) <= limit {
 		return rows
 	}
-	return rows[:limit]
+	return slices.Clone(rows[:limit])
 }
 
 func limitRankingMovers(rows []RankingMover, limit int) []RankingMover {
 	if limit <= 0 || len(rows) <= limit {
 		return rows
 	}
-	return rows[:limit]
+	return slices.Clone(rows[:limit])
 }
 
 func minInt(a int, b int) int {

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -402,19 +403,36 @@ func GetAgentAnalyticsLogs(agentID int, filters AgentAnalyticsLogFilters, startI
 	if err != nil || len(userIDs) == 0 {
 		return []AgentAnalyticsLogItem{}, 0, err
 	}
-	allLogs := make([]AgentAnalyticsLogItem, 0)
+	pageSize = common.NormalizePageSize(pageSize)
+	startIdx = max(0, startIdx)
+	query := func(chunk []int) *gorm.DB {
+		return applyAgentAnalyticsLogFilters(agentAnalyticsLogQuery(chunk, filters.StartTimestamp, filters.EndTimestamp), filters)
+	}
 	var total int64
-	limit := startIdx + pageSize
 	err = forEachAgentUserChunk(userIDs, func(chunk []int) error {
-		base := applyAgentAnalyticsLogFilters(
-			agentAnalyticsLogQuery(chunk, filters.StartTimestamp, filters.EndTimestamp),
-			filters,
-		)
-		var chunkTotal int64
-		if err := base.Count(&chunkTotal).Error; err != nil {
+		var count int64
+		if err := query(chunk).Count(&count).Error; err != nil {
 			return err
 		}
-		total += chunkTotal
+		total += count
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	// Do not turn an out-of-range page into a request for every preceding log.
+	if int64(startIdx) >= total || startIdx > math.MaxInt-pageSize {
+		return []AgentAnalyticsLogItem{}, total, nil
+	}
+	offset := 0
+	if len(userIDs) <= agentAnalyticsUserChunkSize {
+		// A single chunk is already globally sorted by the database.
+		offset, startIdx = startIdx, 0
+	}
+	limit := startIdx + pageSize
+	allLogs := make([]AgentAnalyticsLogItem, 0)
+	err = forEachAgentUserChunk(userIDs, func(chunk []int) error {
+		base := query(chunk).Offset(offset)
 		var logs []AgentAnalyticsLogItem
 		if err := base.Select("id, user_id, username, created_at, type, token_name, model_name, quota, prompt_tokens, completion_tokens, use_time, is_stream, " + CommonLogGroupCol() + ", request_id, content AS error_message, other").
 			Order("id DESC").Limit(limit).Scan(&logs).Error; err != nil {
@@ -427,13 +445,7 @@ func GetAgentAnalyticsLogs(agentID int, filters AgentAnalyticsLogFilters, startI
 		return nil, 0, err
 	}
 	sort.Slice(allLogs, func(i, j int) bool { return allLogs[i].Id > allLogs[j].Id })
-	if startIdx >= len(allLogs) {
-		return []AgentAnalyticsLogItem{}, total, nil
-	}
-	end := startIdx + pageSize
-	if end > len(allLogs) {
-		end = len(allLogs)
-	}
+	startIdx, end := common.PageBounds(startIdx, pageSize, len(allLogs))
 	pageLogs := allLogs[startIdx:end]
 	hydrateAgentAnalyticsLogFailures(pageLogs)
 	return pageLogs, total, nil

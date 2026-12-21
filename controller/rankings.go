@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/service"
@@ -8,9 +9,13 @@ import (
 )
 
 func GetRankings(c *gin.Context) {
-	result, err := service.GetRankingsSnapshotForRole(c.DefaultQuery("period", "week"), c.GetInt("role"))
+	result, err := service.GetRankingsSnapshotContext(c.Request.Context(), c.DefaultQuery("period", "week"), c.GetInt("role"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
+		status := http.StatusBadRequest
+		if errors.Is(err, service.ErrRankingsBusy) {
+			status = http.StatusServiceUnavailable
+		}
+		c.JSON(status, gin.H{
 			"success": false,
 			"message": err.Error(),
 		})
