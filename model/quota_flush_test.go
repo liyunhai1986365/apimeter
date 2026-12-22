@@ -207,3 +207,54 @@ func TestDashboardDamagedRetryFile(t *testing.T) {
 	require.Equal(t, 10, got.Quota)
 	require.FileExists(t, path)
 }
+
+func TestDashboardDualFailureCoalescesUnattemptedEvents(t *testing.T) {
+	for _, mode := range []string{"database-first", "disk-first"} {
+		t.Run(mode, func(t *testing.T) {
+			db := dashboardRetryDB(t)
+			dir := quotaRetryDir()
+			bad := filepath.Join(dir, "file")
+			require.NoError(t, os.WriteFile(bad, []byte("file"), 0600))
+			t.Setenv("DASHBOARD_RETRY_DIR", bad)
+			down := true
+			require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:dual_failure", func(q *gorm.DB) {
+				if down && q.Statement.Table == "quota_data" {
+					q.AddError(errors.New("database unavailable"))
+				}
+			}))
+			now := time.Now()
+			var first string
+			for i := range 64 {
+				LogQuotaData(QuotaDataLogParams{UserID: 7, CreatedAt: 3600, Quota: 7, TokenUsed: 11, CacheReadTokens: 2})
+				// Include both backoff and actual attempts.
+				saveQuotaDataCache(now.Add(time.Duration(i/4) * time.Hour))
+				require.Len(t, quotaRetry.memory, 1)
+				if i == 0 {
+					first = quotaRetry.memory[0].id
+				}
+				require.Equal(t, first, quotaRetry.memory[0].id)
+				require.Equal(t, 7, quotaRetry.memory[0].rows[0].Quota)
+			}
+			require.Len(t, CacheQuotaData, 1)
+			if mode == "disk-first" {
+				t.Setenv("DASHBOARD_RETRY_DIR", dir)
+				saveQuotaDataCache(now.Add(17 * time.Hour))
+				require.Empty(t, quotaRetry.memory)
+				require.Empty(t, CacheQuotaData)
+			}
+			down = false
+			for range 2 {
+				saveQuotaDataCache(now.Add(19 * time.Hour))
+			}
+			require.Empty(t, quotaRetry.memory)
+			require.Empty(t, CacheQuotaData)
+			var rows []QuotaData
+			require.NoError(t, db.Find(&rows).Error)
+			require.Len(t, rows, 1)
+			require.Equal(t, 64, rows[0].Count)
+			require.Equal(t, 448, rows[0].Quota)
+			require.Equal(t, 704, rows[0].TokenUsed)
+			require.Equal(t, 128, rows[0].CacheReadTokens)
+		})
+	}
+}

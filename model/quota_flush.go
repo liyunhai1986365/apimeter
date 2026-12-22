@@ -190,9 +190,20 @@ func saveQuotaDataCache(now time.Time) {
 	}
 	clear(quotaRetry.memory[len(unstored):])
 	quotaRetry.memory = unstored
-	quotaSpillLock.Lock()
-	stageQuotaData(dir, detachQuotaData(), func(batch quotaBatch) { quotaRetry.memory = append(quotaRetry.memory, batch) })
-	quotaSpillLock.Unlock()
+	// If an earlier batch has neither a file nor an SQL acknowledgement,
+	// keep new events coalescing by key until that snapshot can be retired.
+	// Do not merge new deltas into a possibly committed batch.
+	stageNew := func() {
+		quotaSpillLock.Lock()
+		defer quotaSpillLock.Unlock()
+		stageQuotaData(dir, detachQuotaData(), func(batch quotaBatch) {
+			quotaRetry.memory = append(quotaRetry.memory, batch)
+		})
+	}
+	waiting := len(unstored) > 0
+	if !waiting {
+		stageNew()
+	}
 	if now.Before(quotaRetry.after) {
 		return
 	}
@@ -227,14 +238,22 @@ func saveQuotaDataCache(now time.Time) {
 		}
 		return true
 	}
-	kept := quotaRetry.memory[:0]
-	for _, batch := range quotaRetry.memory {
-		if !apply(batch, "") {
-			kept = append(kept, batch)
+	flushMemory := func() {
+		kept := quotaRetry.memory[:0]
+		for _, batch := range quotaRetry.memory {
+			if !apply(batch, "") {
+				kept = append(kept, batch)
+			}
 		}
+		clear(quotaRetry.memory[len(kept):])
+		quotaRetry.memory = kept
 	}
-	clear(quotaRetry.memory[len(kept):])
-	quotaRetry.memory = kept
+	flushMemory()
+	if waiting && len(quotaRetry.memory) == 0 {
+		// SQL recovered first. Drain the newer counters in this same flush.
+		stageNew()
+		flushMemory()
+	}
 	if err := walkQuotaRetry(dir, apply); err != nil {
 		common.SysError("read dashboard backlog: " + err.Error())
 	}
