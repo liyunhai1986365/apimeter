@@ -419,6 +419,11 @@ func reserveSubmission(issue *TaskSubmissionIssue, previous int, tokenKey string
 			}
 			if walletUsage && saved.Status == RealtimeActive {
 				issue.Status, issue.NextRetryAt = saved.Status, saved.NextRetryAt
+				// Only retire this connection's acknowledged previous top-up.
+				// Initial reservations and unresolved cache markers must survive.
+				if owner := issue.ConfirmedRealtimeOwner; owner != "" && strings.HasSuffix(saved.ReservationOwners, "|"+owner+"|") {
+					saved.ReservationOwners = strings.TrimSuffix(saved.ReservationOwners, owner+"|")
+				}
 				allowDebt = false
 			}
 			if saved.Status != issue.Status || saved.ReservedQuota != previous || saved.UserID != issue.UserID || saved.TokenID != issue.TokenID {
@@ -537,8 +542,14 @@ func reserveSubmission(issue *TaskSubmissionIssue, previous int, tokenKey string
 			err = nil
 		}
 	}
-	tokenGuard.finish(committed)
-	walletGuard.finish(committed)
+	tokenDone := tokenGuard.finish(committed)
+	walletDone := walletGuard.finish(committed)
+	if committed && issue.Status == RealtimeActive {
+		issue.ConfirmedRealtimeOwner = ""
+		if tokenDone && walletDone {
+			issue.ConfirmedRealtimeOwner = receipt.owner
+		}
+	}
 	return sub, err
 }
 

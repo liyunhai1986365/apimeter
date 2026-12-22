@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,12 @@ func TestRealtimeCumulativeSettlement(t *testing.T) {
 				for _, n := range []int{100, 200, 300} {
 					usage.TotalTokens, usage.InputTokens, usage.InputTokenDetails.TextTokens = n, n, n
 					require.NoError(t, service.PreWssConsumeQuota(c, info, usage))
+				}
+				if !sub && !info.PriceData.UsePrice {
+					held, err := model.GetTaskSubmission(db, info.RequestId)
+					require.NoError(t, err)
+					require.Equal(t, 300, held.ReservedQuota)
+					require.Equal(t, 2, strings.Count(held.ReservationOwners, "reserve:"))
 				}
 				want := 300
 				if info.PriceData.UsePrice {

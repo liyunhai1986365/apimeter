@@ -28,6 +28,8 @@ import (
 // BillingSession 封装单次请求的预扣费/结算/退款生命周期。
 // 实现 relaycommon.BillingSettler 接口。
 type BillingSession struct {
+	confirmedRealtimeOwner string
+
 	dispatched          bool
 	realtimeRecorded    bool
 	imageTransferred    bool // The task now owns the reservation and its refund.
@@ -627,7 +629,11 @@ func (s *BillingSession) reserveSubmission(target int, initial bool) *types.NewA
 		if info.TrackSyncDispatch && initial {
 			issue.Status = model.SyncReady
 		}
+		issue.ConfirmedRealtimeOwner = s.confirmedRealtimeOwner
 		err = model.ReserveWalletUsage(issue, previous, info.TokenKey, info.TokenUnlimited, info.IsPlayground, !initial)
+		if err == nil {
+			s.confirmedRealtimeOwner = issue.ConfirmedRealtimeOwner
+		}
 	} else {
 		result, err = model.ReserveTaskSubmission(issue, previous, info.TokenKey, info.TokenUnlimited, info.IsPlayground)
 	}

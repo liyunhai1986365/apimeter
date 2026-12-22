@@ -59,6 +59,10 @@ type SandDispatch struct {
 }
 
 type TaskSubmissionIssue struct {
+	// Session-local proof that both cache guards finished after the SQL commit.
+	// Never infer this from a stored receipt or a previous process.
+	ConfirmedRealtimeOwner string `json:"-"`
+
 	ImageTaskRowID    int64         `json:"image_task_row_id,omitempty"`
 	SandDispatch      *SandDispatch `json:"sand_dispatch,omitempty"`
 	ID                int64         `json:"-"`

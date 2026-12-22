@@ -181,3 +181,42 @@ func TestSQLiteReceiptLocksDoNotCollideWithRecoveryEvents(t *testing.T) {
 	require.NoError(t, db.Where("id = ?", -210).Take(&row).Error)
 	require.Equal(t, existing.StatementNo, row.StatementNo)
 }
+
+func TestRealtimeReservationRetainsUnconfirmedOwners(t *testing.T) {
+	truncateTables(t)
+	useUserCacheMiniRedis(t)
+	user := createReserveTestUser(t, 100)
+	token := Token{UserId: user.Id, Key: common.GetRandomString(32), RemainQuota: 100}
+	require.NoError(t, DB.Create(&token).Error)
+	require.NoError(t, populateUserCache(user))
+	_, err := cacheInitToken(token)
+	require.NoError(t, err)
+	issue := TaskSubmissionIssue{RequestID: common.NewRequestId(), UserID: user.Id, TokenID: token.Id, FundingSource: BillingSourceWallet, ReservedQuota: 1}
+	require.NoError(t, ReserveWalletUsage(&issue, -1, token.Key, false, false, false))
+	initial := issue.ReservationOwners
+	require.NoError(t, SaveRealtimeUsage(issue, TaskSubmissionCharge{Quota: 2}))
+	topUp := func(n int, owner string) string {
+		t.Helper()
+		next := TaskSubmissionIssue{RequestID: issue.RequestID, UserID: user.Id, TokenID: token.Id, FundingSource: BillingSourceWallet, ReservedQuota: n, ConfirmedRealtimeOwner: owner}
+		require.NoError(t, ReserveWalletUsage(&next, n-1, token.Key, false, false, false))
+		require.NotEmpty(t, next.ConfirmedRealtimeOwner)
+		return next.ConfirmedRealtimeOwner
+	}
+	unconfirmed := topUp(2, "")
+	// Simulate losing the previous cleanup confirmation. No persisted field
+	// may authorize retirement, even when the next reservation succeeds.
+	previous := topUp(3, "")
+	for n := 4; n <= 20; n++ {
+		previous = topUp(n, previous)
+	}
+	held, err := GetTaskSubmission(DB, issue.RequestID)
+	require.NoError(t, err)
+	require.Empty(t, held.ConfirmedRealtimeOwner)
+	require.Equal(t, initial+unconfirmed+"|"+previous+"|", held.ReservationOwners)
+	for _, owner := range []string{unconfirmed, previous} {
+		committed, known := (&imageQuotaReceipt{owner: owner, refundID: held.ID}).outcome(t.Context())
+		require.True(t, known && committed)
+	}
+	require.Equal(t, 80, getUserQuotaFromDB(t, user.Id))
+	require.Equal(t, 80, getTokenFromDB(t, token.Id).RemainQuota)
+}
