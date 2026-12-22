@@ -23,6 +23,37 @@ type usageDelta struct {
 
 var statisticsFlush sync.Mutex
 
+// Protected by statisticsFlush. If both stores fail, keep only the one
+// attempted SQL batch immutable. Later, unattempted counters can coalesce.
+type usageBatch struct {
+	id   string
+	rows []usageDelta
+}
+
+var unstoredUsage *usageBatch
+
+func applyUsageStatistics(db *gorm.DB, path, id string, rows []usageDelta) error {
+	return applyQuotaBatchOnce(db, path, id, func(tx *gorm.DB) error {
+		for _, r := range rows {
+			var entity any = &User{}
+			column := "used_quota"
+			switch r.Kind {
+			case BatchUpdateTypeRequestCount:
+				column = "request_count"
+			case BatchUpdateTypeChannelUsedQuota:
+				entity = &Channel{}
+			case BatchUpdateTypeUsedQuota:
+			default:
+				return errors.New("invalid statistics counter")
+			}
+			if err := tx.Model(entity).Where("id = ?", r.ID).UpdateColumn(column, gorm.Expr(column+" + ?", r.Value)).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func batchUpdate() { FlushUsageStatistics() }
 
 // The timer and shutdown may race. Keep database and disk IO outside the
@@ -31,6 +62,36 @@ func FlushUsageStatistics() {
 	statisticsFlush.Lock()
 	defer statisticsFlush.Unlock()
 	dir := filepath.Join(quotaRetryDir(), "statistics")
+	fallback, stop := context.WithTimeout(context.Background(), imageQuotaTransactionTimeout)
+	defer stop()
+	stage := func(batch *usageBatch) {
+		if err := storeQuotaRetryFile(dir, batch.id, batch.rows); err == nil {
+			return
+		} else {
+			common.SysError("stage usage statistics: " + err.Error())
+		}
+		if unstoredUsage != nil {
+			// This batch has never been attempted on either durable store.
+			for _, r := range batch.rows {
+				addNewRecord(r.Kind, r.ID, r.Value)
+			}
+			return
+		}
+		db := DB.WithContext(fallback)
+		if err := applyUsageStatistics(db, "", batch.id, batch.rows); err != nil {
+			unstoredUsage = batch
+			common.SysError(fmt.Sprintf("usage statistics pending in memory batch=%s: %v", batch.id, err))
+			return
+		}
+		// No retry file was published. Only this process could replay it.
+		if err := db.Delete(&QuotaFlushReceipt{}, "batch_id = ?", batch.id).Error; err != nil {
+			common.SysError("retire usage statistics receipt: " + err.Error())
+		}
+	}
+	if pending := unstoredUsage; pending != nil {
+		unstoredUsage = nil
+		stage(pending)
+	}
 	for kind := 0; kind < BatchUpdateTypeCount; kind++ {
 		batchUpdateLocks[kind].Lock()
 		store := batchUpdateStores[kind]
@@ -48,14 +109,7 @@ func FlushUsageStatistics() {
 				rows = append(rows, usageDelta{kind, id, store[id]})
 			}
 			keys = keys[n:]
-			if err := storeQuotaRetryFile(dir, common.GetUUID(), rows); err != nil {
-				// Publication failed before any SQL attempt. Only these
-				// deltas can safely be merged with newly arrived counters.
-				for _, r := range rows {
-					addNewRecord(r.Kind, r.ID, r.Value)
-				}
-				common.SysError("stage usage statistics: " + err.Error())
-			}
+			stage(&usageBatch{id: common.GetUUID(), rows: rows})
 		}
 	}
 	if err := syncQuotaDirectory(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -76,25 +130,7 @@ func FlushUsageStatistics() {
 		if len(rows) == 0 || len(rows) > quotaBatchSize {
 			return false, fmt.Errorf("invalid statistics batch %s", id)
 		}
-		err = applyQuotaBatchOnce(db, path, id, func(tx *gorm.DB) error {
-			for _, r := range rows {
-				var entity any = &User{}
-				column := "used_quota"
-				switch r.Kind {
-				case BatchUpdateTypeRequestCount:
-					column = "request_count"
-				case BatchUpdateTypeChannelUsedQuota:
-					entity = &Channel{}
-				case BatchUpdateTypeUsedQuota:
-				default:
-					return errors.New("invalid statistics counter")
-				}
-				if err := tx.Model(entity).Where("id = ?", r.ID).UpdateColumn(column, gorm.Expr(column+" + ?", r.Value)).Error; err != nil {
-					return err
-				}
-			}
-			return nil
-		})
+		err = applyUsageStatistics(db, path, id, rows)
 		if err != nil {
 			common.SysError(fmt.Sprintf("usage statistics pending batch=%s: %v", id, err))
 			return false, nil
