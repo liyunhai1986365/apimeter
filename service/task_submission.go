@@ -160,7 +160,17 @@ func postTaskCharge(tx *gorm.DB, issue *model.TaskSubmissionIssue, charge *model
 		}
 	}
 	if log := charge.Log; log != nil {
-		if err := issue.WriteChargeLog(tx, log); err != nil {
+		if charge.ViolationFee {
+			// Keep the original request ID visible while the fee uses its own
+			// idempotency key, including on a separate log database.
+			if issue.Status != model.WalletUsagePending || log.UserId != issue.UserID || log.TokenId != issue.TokenID ||
+				log.Quota != charge.Quota || log.RequestId == "" || issue.RequestID != violationFeeReceipt(log.RequestId) {
+				return fmt.Errorf("violation fee log does not match receipt")
+			}
+			if err := model.WriteFundingLogTx(tx, issue.RequestID, log); err != nil {
+				return err
+			}
+		} else if err := issue.WriteChargeLog(tx, log); err != nil {
 			return err
 		}
 		if err := agentservice.SettleConsumeAdjustmentTx(tx, charge.Agent, issue.UserID, log.Id, 0, charge.Quota); err != nil {

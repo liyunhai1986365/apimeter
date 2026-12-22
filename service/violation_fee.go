@@ -143,14 +143,6 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		return false
 	}
 
-	if err := PostConsumeQuota(relayInfo, feeQuota, 0, true); err != nil {
-		logger.LogError(ctx, fmt.Sprintf("failed to charge violation fee: %s", err.Error()))
-		return false
-	}
-
-	model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, feeQuota)
-	model.UpdateChannelUsedQuota(relayInfo.ChannelId, feeQuota)
-
 	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
 	tokenName := ctx.GetString("token_name")
 	oai := apiErr.ToOpenAIError()
@@ -167,7 +159,7 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		"violation_fee_marker": CSAMViolationMarker,
 	}
 
-	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+	params := model.RecordConsumeLogParams{
 		ChannelId:      relayInfo.ChannelId,
 		ModelName:      relayInfo.OriginModelName,
 		TokenName:      tokenName,
@@ -178,7 +170,63 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		IsStream:       relayInfo.IsStream,
 		Group:          relayInfo.UsingGroup,
 		Other:          other,
-	})
+	}
 
+	// In batch mode the balance writes now run synchronously. A fee is a
+	// separate charge from the original request's reservation/refund.
+	if common.BatchUpdateEnabled && relayInfo.BillingSource != BillingSourceSubscription && !relayInfo.IsPlayground && relayInfo.TokenId > 0 {
+		return chargeBatchWalletFee(ctx, relayInfo, params)
+	}
+	if err := PostConsumeQuota(relayInfo, feeQuota, 0, true); err != nil {
+		logger.LogError(ctx, fmt.Sprintf("failed to charge violation fee: %s", err.Error()))
+		return false
+	}
+
+	model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, feeQuota)
+	model.UpdateChannelUsedQuota(relayInfo.ChannelId, feeQuota)
+
+	model.RecordConsumeLog(ctx, relayInfo.UserId, params)
+	return true
+}
+
+func violationFeeReceipt(requestID string) string {
+	return fmt.Sprintf("fee-%x", common.Sha256Raw([]byte(requestID)))
+}
+
+func chargeBatchWalletFee(ctx *gin.Context, info *relaycommon.RelayInfo, params model.RecordConsumeLogParams) bool {
+	requestID := ctx.GetString(common.RequestIdKey)
+	if requestID == "" {
+		requestID = info.RequestId
+	}
+	if requestID == "" {
+		logger.LogError(ctx, "cannot charge violation fee without request ID")
+		return false
+	}
+	log := model.PrepareConsumeLog(ctx, info.UserId, params)
+	if log != nil {
+		log.RequestId = requestID
+	}
+	issue := model.TaskSubmissionIssue{
+		RequestID: violationFeeReceipt(requestID), UserID: info.UserId, TokenID: info.TokenId,
+		ChannelID: params.ChannelId, ModelName: params.ModelName, FundingSource: BillingSourceWallet,
+		Status: model.WalletUsagePending,
+	}
+	work, err := common.Marshal(model.TaskSubmissionCharge{Quota: params.Quota, Log: log, TrackUsage: true, ViolationFee: true})
+	if err == nil {
+		issue.ChargeData = string(work)
+		err = issue.Record()
+	}
+	if err != nil {
+		logger.LogError(ctx, "stage violation fee: "+err.Error())
+		return false
+	}
+	posted, err := completeTaskSubmission(ctx, issue.RequestID, ctx)
+	if err != nil {
+		logger.LogError(ctx, "violation fee pending "+requestID+": "+err.Error())
+		return false
+	}
+	if posted != nil {
+		checkAndSendQuotaNotify(info, posted.Quota, 0)
+	}
 	return true
 }

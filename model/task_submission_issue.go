@@ -31,6 +31,7 @@ const (
 
 // TaskSubmissionCharge freezes the accepted task's price, log and revenue split for replay.
 type TaskSubmissionCharge struct {
+	ViolationFee        bool                        `json:"violation_fee,omitempty"`
 	OverageLogOnly      bool                        `json:"overage_log_only,omitempty"`
 	Midjourney          *Midjourney                 `json:"midjourney,omitempty"`
 	ImageConsumption    bool                        `json:"image_consumption,omitempty"`
