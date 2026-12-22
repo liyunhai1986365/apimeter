@@ -554,7 +554,7 @@ func streamTTSResponse(c *gin.Context, resp *http.Response) {
 type realtimeAccounting struct {
 	mu        sync.Mutex
 	local     dto.RealtimeUsage
-	completed map[[32]byte]struct{}
+	completed realtimeIDs
 }
 
 func (a *realtimeAccounting) record(c *gin.Context, info *relaycommon.RelayInfo, event dto.RealtimeEvent, fromClient bool) (*dto.RealtimeUsage, error) {
@@ -571,14 +571,13 @@ func (a *realtimeAccounting) record(c *gin.Context, info *relaycommon.RelayInfo,
 			key, prefix = event.EventId, "event:"
 		}
 		if key != "" {
-			if a.completed == nil {
-				a.completed = make(map[[32]byte]struct{})
+			added, err := a.completed.add(sha256.Sum256([]byte(prefix + key)))
+			if err != nil {
+				return nil, fmt.Errorf("track realtime response ID: %w", err)
 			}
-			id := sha256.Sum256([]byte(prefix + key))
-			if _, duplicate := a.completed[id]; duplicate {
+			if !added {
 				return nil, nil
 			}
-			a.completed[id] = struct{}{}
 		}
 		if event.Response.Usage != nil {
 			// Upstream usage supersedes the local estimate for this turn.
@@ -692,6 +691,9 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	_ = info.ClientWs.Close()
 	_ = info.TargetWs.Close()
 	readers.Wait()
+	if err := accounting.completed.close(); err != nil {
+		logger.LogError(c, "close realtime ID file: "+err.Error())
+	}
 	if accounting.local.TotalTokens != 0 {
 		_ = preConsumeUsage(c, info, &accounting.local, sumUsage)
 	}

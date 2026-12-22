@@ -332,3 +332,33 @@ func TestRealtimeResponseIdentityScopedToConnection(t *testing.T) {
 		}
 	}
 }
+
+func TestRealtimeLongSessionExactReplay(t *testing.T) {
+	var ids realtimeIDs
+	// Deliberately use the same bucket to exercise collisions.
+	digest := func(n int) (id [32]byte) {
+		id[30], id[31] = byte(n>>8), byte(n)
+		return
+	}
+	for i := 0; i < realtimeMemoryIDs+40; i++ {
+		added, err := ids.add(digest(i))
+		require.NoError(t, err)
+		require.True(t, added)
+	}
+	require.Len(t, ids.first, realtimeMemoryIDs)
+	require.NotNil(t, ids.spill)
+	name := ids.spill.file.Name()
+	for _, n := range []int{0, realtimeMemoryIDs - 1, realtimeMemoryIDs, realtimeMemoryIDs + 20, realtimeMemoryIDs + 39} {
+		added, err := ids.add(digest(n))
+		require.NoError(t, err)
+		require.False(t, added)
+	}
+	require.EqualValues(t, 40*40, ids.spill.size)
+	require.NoError(t, ids.close())
+	_, statErr := os.Stat(name)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+	// A failed lookup must never turn an unknown ID into a fresh charge.
+	added, err := ids.add(digest(realtimeMemoryIDs + 40))
+	require.Error(t, err)
+	require.False(t, added)
+}
