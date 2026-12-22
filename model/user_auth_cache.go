@@ -280,7 +280,9 @@ func InitializeUserAuthVersions() error {
 	return DB.Model(&User{}).Where("auth_version IS NULL OR auth_version < ?", 1).Update("auth_version", 1).Error
 }
 
-func updateUserCacheFieldAtVersion(userId int, field string, value interface{}, authVersion int64) error {
+// updateUserCacheFieldAtVersion publishes the field and its signature in one
+// operation. An old, unsigned or concurrently replaced hash cannot be signed.
+func updateUserCacheFieldAtVersion(userId int, field string, value string, authVersion int64, before, after string) error {
 	if !common.RedisEnabled {
 		return nil
 	}
@@ -307,15 +309,19 @@ end
 if current ~= incoming then
   return 1
 end
--- Only a complete metadata write can upgrade the cache schema.
-redis.call('HSET', KEYS[1], ARGV[2], ARGV[3])
+if ARGV[4] == '' or ARGV[5] == '' then return 1 end
+if redis.call('HGET', KEYS[1], 'CacheMAC') ~= ARGV[4] then return 2 end
+redis.call('HSET', KEYS[1], ARGV[2], ARGV[3], 'CacheMAC', ARGV[5])
 return 1`
 	result, err := common.RDB.Eval(context.Background(), script,
 		[]string{getUserCacheKey(userId), getUserAuthFenceKey(userId), getUserAuthVersionKey(userId)},
-		authVersion, field, value,
+		authVersion, field, value, before, after,
 	).Int()
 	if err != nil {
 		return err
+	}
+	if result == 2 {
+		return ErrUserAuthVersionConflict
 	}
 	if result == 0 {
 		return ErrUserAuthCachePending

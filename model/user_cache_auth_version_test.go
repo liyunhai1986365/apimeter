@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
@@ -68,7 +69,7 @@ func TestUserCacheRepairsOldSubaccountSchemaWithoutResettingQuota(t *testing.T) 
 	require.NoError(t, common.RDB.HSet(t.Context(), key, "CacheSchema", 2, "Quota", 70).Err())
 
 	// Profile/group updates must not mark an incomplete hash as current.
-	require.NoError(t, updateUserCacheFieldAtVersion(user.Id, "Group", "default", user.AuthVersion))
+	require.NoError(t, updateUserSettingCache(user.Id, user.Setting))
 	_, err := cacheGetUserBase(user.Id)
 	require.ErrorContains(t, err, "schema is stale")
 	cached, err := GetUserCache(user.Id)
@@ -183,7 +184,7 @@ func TestUserAuthFieldUpdateRejectsVersionMismatch(t *testing.T) {
 		Id: userID, Group: "current", Username: "cached", AuthVersion: 3,
 	}, true))
 
-	err := updateUserCacheFieldAtVersion(userID, "Group", "stale", 2)
+	err := updateUserCacheFieldAtVersion(userID, "Group", "stale", 2, "old", "new")
 
 	assert.ErrorIs(t, err, ErrUserAuthCachePending)
 	group, err := common.RDB.HGet(t.Context(), getUserCacheKey(userID), "Group").Result()
@@ -310,4 +311,50 @@ func TestUserAuthVersionFenceAndCommittedFloorAreMonotonic(t *testing.T) {
 	committed, err = common.RDB.Get(t.Context(), getUserAuthVersionKey(userID)).Result()
 	require.NoError(t, err)
 	assert.Equal(t, "5", committed)
+}
+
+func TestSignedUserSettingPreservesLiveBalance(t *testing.T) {
+	truncateTables(t)
+	useUserCacheMiniRedis(t)
+	user := createReserveTestUser(t, 100)
+	require.NoError(t, populateUserCache(user))
+	key := getUserCacheKey(user.Id)
+	require.NoError(t, common.RDB.HSet(t.Context(), key, "Quota", 70).Err())
+	before, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	require.NoError(t, UpdateUserSetting(user.Id, dto.UserSetting{Language: "zh"}))
+	// A delayed async refresh must not publish a superseded preference.
+	require.NoError(t, updateUserSettingCache(user.Id, before.Setting))
+	cached, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	require.Equal(t, "zh", cached.GetSetting().Language)
+	require.Equal(t, 70, cached.Quota)
+	require.Equal(t, before.CacheExpiresAt, cached.CacheExpiresAt)
+	require.NotEqual(t, before.CacheMAC, cached.CacheMAC)
+	require.NoError(t, common.RDB.HSet(t.Context(), key, "Role", common.RoleAdminUser).Err())
+	require.NoError(t, UpdateUserSetting(user.Id, dto.UserSetting{Language: "en"}))
+	_, err = cacheGetUserBase(user.Id)
+	require.ErrorIs(t, err, errAuthCacheIntegrity)
+	repaired, err := GetUserCache(user.Id)
+	require.NoError(t, err)
+	require.Equal(t, user.Role, repaired.Role)
+	require.Equal(t, "en", repaired.GetSetting().Language)
+	require.Equal(t, 70, repaired.Quota)
+}
+
+func TestSignedUserFieldRejectsReplacedSnapshot(t *testing.T) {
+	truncateTables(t)
+	useUserCacheMiniRedis(t)
+	user := createReserveTestUser(t, 100)
+	require.NoError(t, populateUserCache(user))
+	old, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	require.NoError(t, UpdateUserSetting(user.Id, dto.UserSetting{Language: "zh"}))
+	old.Setting = "stale"
+	mac, err := old.cacheMAC()
+	require.NoError(t, err)
+	require.ErrorIs(t, updateUserCacheFieldAtVersion(user.Id, "Setting", old.Setting, user.AuthVersion, old.CacheMAC, mac), ErrUserAuthVersionConflict)
+	latest, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	require.Equal(t, "zh", latest.GetSetting().Language)
 }

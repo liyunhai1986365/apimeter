@@ -281,18 +281,43 @@ func updateUserSettingCache(userId int, setting string) error {
 // updateUserCacheField prevents individual cache refreshes from bypassing the
 // auth-version fence. It intentionally does nothing when the complete hash is
 // absent; the next GetUserCache call will repopulate it from the database.
-func updateUserCacheField(userId int, field string, value interface{}) error {
+func updateUserCacheField(userId int, field, value string) error {
 	if !common.RedisEnabled {
 		return nil
 	}
-	var user User
-	if err := DB.Select("id", "auth_version").Where("id = ?", userId).First(&user).Error; err != nil {
-		return err
+	for range 3 {
+		// Read SQL after observing the signed snapshot. A delayed refresh must
+		// not re-publish a former preference at the same auth version.
+		cached, cacheErr := cacheGetUserBase(userId)
+		var user User
+		if err := DB.Select("id", "auth_version", field).Where("id = ?", userId).First(&user).Error; err != nil {
+			return err
+		}
+		var before, after string
+		if cacheErr == nil && cached.AuthVersion == user.AuthVersion {
+			before = cached.CacheMAC
+			switch field {
+			case "Setting":
+				cached.Setting, value = user.Setting, user.Setting
+			case "Username":
+				cached.Username, value = user.Username, user.Username
+			case "Email":
+				cached.Email, value = user.Email, user.Email
+			default:
+				return fmt.Errorf("unsupported user metadata field %q", field)
+			}
+			var err error
+			after, err = cached.cacheMAC()
+			if err != nil {
+				return err
+			}
+		}
+		err := updateUserCacheFieldAtVersion(userId, field, value, user.AuthVersion, before, after)
+		if !errors.Is(err, ErrUserAuthVersionConflict) {
+			return err
+		}
 	}
-	if user.AuthVersion <= 0 {
-		return fmt.Errorf("invalid user auth version")
-	}
-	return updateUserCacheFieldAtVersion(userId, field, value, user.AuthVersion)
+	return ErrUserAuthVersionConflict
 }
 
 // GetUserLanguage returns the user's language preference from cache
