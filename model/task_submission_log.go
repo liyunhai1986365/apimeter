@@ -26,10 +26,16 @@ func remoteLogEventKey(key string) string {
 	return hex.EncodeToString(common.Sha256Raw([]byte(key)))
 }
 
-// Negative event IDs are outside the database's auto-generated sequence. A
+// On MySQL and PostgreSQL, negative IDs are outside the generated sequence. A
 // small set of rows serializes commits for the same key on all three engines,
 // including when the first commit's acknowledgement was lost.
 func lockRemoteLogKey(tx *gorm.DB, key string) error {
+	if tx.Dialector.Name() == common.DatabaseTypeSQLite {
+		// SQLite serializes writers. Acquire that reservation before reading
+		// the receipt. An empty ROWID table can generate negative IDs after
+		// an explicit negative insert, so do not use synthetic lock rows here.
+		return tx.Model(&BillingStatementEvent{}).Where("1 = 0").UpdateColumn("revision", gorm.Expr("revision")).Error
+	}
 	hash := common.Sha256Raw([]byte(key))
 	lock := BillingStatementEvent{Id: -1 - int(hash[0]), EventType: "task_log_lock", ActorType: BillingActorSystem}
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&lock).Error; err != nil {

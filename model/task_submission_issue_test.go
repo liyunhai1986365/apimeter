@@ -159,3 +159,25 @@ func TestSubmissionSnapshotOverflowAndIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "second", other.ChargeData)
 }
+
+func TestSQLiteReceiptLocksDoNotCollideWithRecoveryEvents(t *testing.T) {
+	db := singleConnectionBillingDB(t, &BillingStatementEvent{})
+	if db.Dialector.Name() != common.DatabaseTypeSQLite {
+		t.Skip("SQLite ROWID regression")
+	}
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return lockRemoteLogKey(tx, "202612210807386143870088268d9d6C7BWQwfw")
+	}))
+	receipt := BillingStatementEvent{StatementNo: "synthetic", EventType: remoteLogReceiptEvent}
+	require.NoError(t, db.Create(&receipt).Error)
+	require.Positive(t, receipt.Id)
+	// A previous gateway could have allocated -210 for a real receipt.
+	existing := BillingStatementEvent{Id: -210, StatementNo: "legacy", EventType: remoteLogReceiptEvent}
+	require.NoError(t, db.Create(&existing).Error)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return lockRemoteLogKey(tx, "terminal-1f92907d6aea4106a8d0a25417c43b4d")
+	}))
+	var row BillingStatementEvent
+	require.NoError(t, db.Where("id = ?", -210).Take(&row).Error)
+	require.Equal(t, existing.StatementNo, row.StatementNo)
+}
