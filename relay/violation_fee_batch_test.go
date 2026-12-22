@@ -27,7 +27,7 @@ func TestBatchWalletViolationFeeRecovery(t *testing.T) {
 			i.UserQuota = 100000
 			c.Set(common.RequestIdKey, i.RequestId)
 			db := model.DB
-			require.NoError(t, db.AutoMigrate(&model.BillingStatementEvent{}, &model.AccountLedgerEntry{}, &model.QuotaFlushReceipt{}))
+			require.NoError(t, db.AutoMigrate(&model.BillingStatementEvent{}, &model.AccountLedgerEntry{}, &model.SystemTask{}))
 			t.Setenv("DASHBOARD_RETRY_DIR", t.TempDir())
 			apiErr := kit.NewErrorWithStatusCode(errors.New("Content violates usage guidelines"), kit.ErrorCodeBadResponse, 400)
 			check := func(wallet, token, used, logs int) {

@@ -51,7 +51,6 @@ func TestMain(m *testing.M) {
 		&NewAPISupplier{},
 		&NewAPISupplierChannel{},
 		&QuotaData{},
-		&QuotaFlushReceipt{},
 		&TopUp{},
 		&StripeAutoRecharge{},
 		&BalanceForecast{},

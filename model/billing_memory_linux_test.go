@@ -146,7 +146,7 @@ func TestDashboardFlushLatencyLoad(t *testing.T) {
 	old := DB
 	t.Cleanup(func() { DB = old })
 	DB = testdb.AssetOpener(t, filepath.Join(t.TempDir(), "dashboard.db"))()
-	require.NoError(t, DB.AutoMigrate(&QuotaData{}, &QuotaFlushReceipt{}))
+	require.NoError(t, DB.AutoMigrate(&QuotaData{}, &SystemTask{}))
 	blocked := make(chan struct{})
 	require.NoError(t, DB.Callback().Create().Before("gorm:create").Register("test:stall", func(tx *gorm.DB) {
 		if tx.Statement.Table != "quota_data" {

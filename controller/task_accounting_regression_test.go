@@ -63,7 +63,7 @@ func TestTaskAccountingSameDatabaseLogRecovery(t *testing.T) {
 		model.CacheQuotaData = previousCache
 		model.CacheQuotaDataLock.Unlock()
 	})
-	require.NoError(t, db.AutoMigrate(&model.QuotaData{}, &model.QuotaFlushReceipt{}))
+	require.NoError(t, db.AutoMigrate(&model.QuotaData{}, &model.SystemTask{}))
 	blockTaskLogKind(t, db, model.LogTypeConsume)
 	res := seedanceCall(router, "POST", "/v1/videos", `{"model":"viduq3-pro","prompt":"scene"}`, 1)
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())

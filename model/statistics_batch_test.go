@@ -20,7 +20,7 @@ func TestStatisticsBatchLostCommitAndRestart(t *testing.T) {
 	t.Cleanup(func() { DB = old })
 	db := testdb.AssetOpener(t, filepath.Join(t.TempDir(), "stats.db"))()
 	DB = db
-	require.NoError(t, db.AutoMigrate(&User{}, &Channel{}, &QuotaFlushReceipt{}))
+	require.NoError(t, db.AutoMigrate(&User{}, &Channel{}, &SystemTask{}))
 	common.BatchUpdateEnabled = true
 	require.NoError(t, db.Create(&User{Id: 1, Username: "stats", Quota: 100}).Error)
 	require.NoError(t, db.Create(&Channel{Id: 1, Name: "stats", Key: "fake"}).Error)
@@ -31,7 +31,7 @@ func TestStatisticsBatchLostCommitAndRestart(t *testing.T) {
 	DB.Statement.ConnPool = fault
 	blocked := false
 	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:statistics_receipt", func(q *gorm.DB) {
-		if q.Statement.Table == "quota_flush_receipts" && !blocked && fault.lost.Load() {
+		if q.Statement.Table == "system_tasks" && !blocked && fault.lost.Load() {
 			blocked = true
 			q.AddError(errors.New("receipt unavailable"))
 		}
@@ -81,7 +81,7 @@ func TestStatisticsSpoolUnavailable(t *testing.T) {
 			bad := filepath.Join(dir, "file")
 			require.NoError(t, os.WriteFile(bad, []byte("invalid directory"), 0600))
 			t.Setenv("DASHBOARD_RETRY_DIR", bad)
-			db := singleConnectionBillingDB(t, &User{}, &Channel{}, &QuotaFlushReceipt{})
+			db := singleConnectionBillingDB(t, &User{}, &Channel{}, &SystemTask{})
 			common.BatchUpdateEnabled = true
 			require.NoError(t, db.Create(&User{Id: 1, Username: "stats", Quota: 100}).Error)
 			require.NoError(t, db.Create(&Channel{Id: 1, Name: "stats", Key: "fake"}).Error)
@@ -93,7 +93,7 @@ func TestStatisticsSpoolUnavailable(t *testing.T) {
 				DB.Statement.ConnPool = fault
 				blocked := false
 				require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:statistics_no_spool", func(q *gorm.DB) {
-					if q.Statement.Table == "quota_flush_receipts" && !blocked && fault.lost.Load() {
+					if q.Statement.Table == "system_tasks" && !blocked && fault.lost.Load() {
 						blocked = true
 						q.AddError(errors.New("receipt unavailable"))
 					}
@@ -119,7 +119,7 @@ func TestStatisticsSpoolUnavailable(t *testing.T) {
 			} else {
 				require.NotNil(t, unstoredUsage)
 				var count int64
-				require.NoError(t, db.Model(&QuotaFlushReceipt{}).Where("batch_id = ?", unstoredUsage.id).Count(&count).Error)
+				require.NoError(t, usageReceipts.receipt(db, unstoredUsage.id).Count(&count).Error)
 				require.EqualValues(t, 1, count)
 				DB = db
 			}
@@ -136,7 +136,7 @@ func TestStatisticsSpoolUnavailable(t *testing.T) {
 			require.Nil(t, unstoredUsage)
 			check(35, 2)
 			var count int64
-			require.NoError(t, db.Model(&QuotaFlushReceipt{}).Count(&count).Error)
+			require.NoError(t, db.Model(&SystemTask{}).Where("type = ?", systemTaskTypeQuotaReceipt).Count(&count).Error)
 			require.Zero(t, count)
 		})
 	}

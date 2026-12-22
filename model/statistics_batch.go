@@ -31,9 +31,10 @@ type usageBatch struct {
 }
 
 var unstoredUsage *usageBatch
+var usageRetireID string
 
 func applyUsageStatistics(db *gorm.DB, path, id string, rows []usageDelta) error {
-	return applyQuotaBatchOnce(db, path, id, func(tx *gorm.DB) error {
+	return usageReceipts.applyOnce(db, path, id, func(tx *gorm.DB) error {
 		for _, r := range rows {
 			var entity any = &User{}
 			column := "used_quota"
@@ -64,13 +65,14 @@ func FlushUsageStatistics() {
 	dir := filepath.Join(quotaRetryDir(), "statistics")
 	fallback, stop := context.WithTimeout(context.Background(), imageQuotaTransactionTimeout)
 	defer stop()
+	usageReceipts.retireMemory(DB.WithContext(fallback), &usageRetireID)
 	stage := func(batch *usageBatch) {
 		if err := storeQuotaRetryFile(dir, batch.id, batch.rows); err == nil {
 			return
 		} else {
 			common.SysError("stage usage statistics: " + err.Error())
 		}
-		if unstoredUsage != nil {
+		if unstoredUsage != nil || usageRetireID != "" {
 			// This batch has never been attempted on either durable store.
 			for _, r := range batch.rows {
 				addNewRecord(r.Kind, r.ID, r.Value)
@@ -83,10 +85,8 @@ func FlushUsageStatistics() {
 			common.SysError(fmt.Sprintf("usage statistics pending in memory batch=%s: %v", batch.id, err))
 			return
 		}
-		// No retry file was published. Only this process could replay it.
-		if err := db.Delete(&QuotaFlushReceipt{}, "batch_id = ?", batch.id).Error; err != nil {
-			common.SysError("retire usage statistics receipt: " + err.Error())
-		}
+		usageRetireID = batch.id
+		usageReceipts.retireMemory(db, &usageRetireID)
 	}
 	if pending := unstoredUsage; pending != nil {
 		unstoredUsage = nil
@@ -118,7 +118,7 @@ func FlushUsageStatistics() {
 	ctx, cancel := context.WithTimeout(context.Background(), imageQuotaTransactionTimeout)
 	defer cancel()
 	db := DB.WithContext(ctx)
-	if err := walkQuotaFiles(dir, func(path, id string) (bool, error) {
+	if err := usageReceipts.walkFiles(db, dir, func(path, id string) (bool, error) {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return false, err
@@ -135,15 +135,7 @@ func FlushUsageStatistics() {
 			common.SysError(fmt.Sprintf("usage statistics pending batch=%s: %v", id, err))
 			return false, nil
 		}
-		if err := os.Remove(path); err != nil {
-			return false, err
-		}
-		if err := syncQuotaDirectory(dir); err != nil {
-			return false, err
-		}
-		// If a concurrent process still has the file open it must recheck
-		// its existence after acquiring the unique receipt.
-		return true, db.Delete(&QuotaFlushReceipt{}, "batch_id = ?", id).Error
+		return true, nil
 	}); err != nil {
 		common.SysError("usage statistics recovery: " + err.Error())
 	}

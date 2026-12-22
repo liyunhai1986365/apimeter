@@ -122,7 +122,7 @@ func CreateSystemTask(taskType string, payload any, state any) (*SystemTask, err
 }
 
 func scheduledSystemTasks(db *gorm.DB) *gorm.DB {
-	return db.Model(&SystemTask{}).Where("type NOT IN ?", []string{SystemTaskTypeSubmissionRecovery, systemTaskTypeSubmissionPayload})
+	return db.Model(&SystemTask{}).Where("type NOT IN ?", []string{SystemTaskTypeSubmissionRecovery, systemTaskTypeSubmissionPayload, systemTaskTypeQuotaReceipt})
 }
 
 func GetSystemTaskByTaskID(taskID string) (*SystemTask, error) {
@@ -220,7 +220,7 @@ func ListSystemTasksPage(startIdx int, pageSize int) ([]*SystemTask, int64, erro
 // since the last run. Returns (nil, nil) when no row exists.
 func GetLatestSystemTask(taskType string) (*SystemTask, error) {
 	var task SystemTask
-	err := DB.Where("type = ?", taskType).Order("id desc").First(&task).Error
+	err := DB.Where("type = ? AND type <> ?", taskType, systemTaskTypeQuotaReceipt).Order("id desc").First(&task).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -238,7 +238,7 @@ func GetLatestSystemTasks(taskTypes []string) (map[string]*SystemTask, error) {
 
 	subQuery := DB.Model(&SystemTask{}).
 		Select("MAX(id)").
-		Where("type IN ?", taskTypes).
+		Where("type IN ? AND type <> ?", taskTypes, systemTaskTypeQuotaReceipt).
 		Group("type")
 	var tasks []*SystemTask
 	if err := DB.Where("id IN (?)", subQuery).Find(&tasks).Error; err != nil {

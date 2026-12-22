@@ -49,7 +49,7 @@ func (tx *lostQuotaAckTx) Commit() error {
 
 func dashboardRetryDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db := singleConnectionBillingDB(t, &QuotaData{}, &QuotaFlushReceipt{})
+	db := singleConnectionBillingDB(t, &QuotaData{}, &SystemTask{})
 	t.Setenv("DASHBOARD_RETRY_DIR", t.TempDir())
 	old, oldRetry, oldKeys := CacheQuotaData, quotaRetry, quotaCacheKeys
 	t.Cleanup(func() { CacheQuotaData, quotaRetry, quotaCacheKeys = old, oldRetry, oldKeys })
@@ -77,7 +77,7 @@ func TestDashboardAmbiguousCommit(t *testing.T) {
 			DB.Statement.ConnPool = fault
 			var blocked atomic.Bool
 			require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:receipt_read_failure", func(q *gorm.DB) {
-				if q.Statement.Table == "quota_flush_receipts" && fault.lost.Load() && blocked.CompareAndSwap(false, true) {
+				if q.Statement.Table == "system_tasks" && fault.lost.Load() && blocked.CompareAndSwap(false, true) {
 					q.AddError(errors.New("receipt temporarily unavailable"))
 				}
 			}))
@@ -112,7 +112,7 @@ func TestDashboardAmbiguousCommit(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, files)
 			var receipts int64
-			require.NoError(t, db.Model(&QuotaFlushReceipt{}).Count(&receipts).Error)
+			require.NoError(t, db.Model(&SystemTask{}).Where("type = ?", systemTaskTypeQuotaReceipt).Count(&receipts).Error)
 			require.Zero(t, receipts)
 		})
 	}

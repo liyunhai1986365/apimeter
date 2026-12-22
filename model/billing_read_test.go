@@ -117,7 +117,7 @@ func TestBillingWorkingSetMixedEvents(t *testing.T) {
 }
 
 func TestDashboardFlushDoesNotBlockWritersOrLoseDeltas(t *testing.T) {
-	db := singleConnectionBillingDB(t, &QuotaData{}, &QuotaFlushReceipt{})
+	db := singleConnectionBillingDB(t, &QuotaData{}, &SystemTask{})
 	t.Setenv("DASHBOARD_RETRY_DIR", t.TempDir())
 	CacheQuotaDataLock.Lock()
 	old := CacheQuotaData
