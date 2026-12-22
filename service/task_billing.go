@@ -446,6 +446,27 @@ func CompleteImageTask(ctx context.Context, task *model.Task, from model.TaskSta
 	return finishImageSettlement(ctx, task, from, plan)
 }
 
+// Persist the local failure first. The poller can finish the refund even when
+// the worker exits or an account write fails. No new upstream call is needed.
+func FailLocalImageTask(ctx context.Context, task *model.Task, from model.TaskStatus) (bool, error) {
+	if from == model.TaskStatusSuccess || from == model.TaskStatusFailure || task.PrivateData.PendingImageSettlement != nil {
+		return false, nil
+	}
+	pending := *task
+	reason := task.FailReason
+	if reason == "" {
+		reason = "local image delivery failed"
+	}
+	pending.Status, pending.Data = from, nil
+	pending.PrivateData.PendingImageSettlement = &model.ImageSettlement{DeliveryFailure: reason, Data: task.Data}
+	won, err := pending.UpdateWithStatus(from)
+	if err != nil || !won {
+		return won, err
+	}
+	*task = pending
+	return RetryImageSettlement(ctx, task)
+}
+
 func RetryImageSettlement(ctx context.Context, task *model.Task) (bool, error) {
 	plan := task.PrivateData.PendingImageSettlement
 	if plan == nil {
@@ -462,6 +483,13 @@ func finishImageSettlement(ctx context.Context, task *model.Task, from model.Tas
 	}
 	updated.PrivateData.ResultURL = plan.ResultURL
 	updated.PrivateData.PendingImageSettlement = nil
+	if plan.DeliveryFailure != "" && plan.Quota == 0 && plan.Usage == nil {
+		won, err := refundTaskQuota(ctx, &updated, from, plan.DeliveryFailure, false)
+		if won && err == nil {
+			*task = updated
+		}
+		return won, err
+	}
 	won, err := publishImageSettlement(ctx, &updated, from, plan, false)
 	var reason, code string
 	switch {

@@ -31,20 +31,26 @@ import (
 // The client sees the same error whether the database committed or rolled back.
 // Execute the real transaction outcome so the subsequent task reload is authoritative.
 type imageCommitReplyLoss struct {
-	*sql.DB
+	gorm.ConnPool
 	committed bool
 }
 
 func (p *imageCommitReplyLoss) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
-	tx, err := p.DB.BeginTx(ctx, opts)
+	var tx gorm.ConnPool
+	var err error
+	if pool, ok := p.ConnPool.(gorm.ConnPoolBeginner); ok {
+		tx, err = pool.BeginTx(ctx, opts)
+	} else {
+		tx, err = p.ConnPool.(gorm.TxBeginner).BeginTx(ctx, opts)
+	}
 	if err != nil {
 		return nil, err
 	}
-	return &imageUnconfirmedTx{Tx: tx, committed: p.committed}, nil
+	return &imageUnconfirmedTx{Tx: tx.(gorm.Tx), committed: p.committed}, nil
 }
 
 type imageUnconfirmedTx struct {
-	*sql.Tx
+	gorm.Tx
 	committed bool
 }
 
@@ -80,11 +86,10 @@ func TestImageReservationRefundAfterCommitReplyLoss(t *testing.T) {
 				require.NoError(t, err)
 				_, err = model.GetTokenByKey(info.TokenKey, true)
 				require.NoError(t, err)
-				sqlDB, err := model.DB.DB()
-				require.NoError(t, err)
+
 				apiErr := func() *kittypes.NewAPIError {
 					original := model.DB.Statement.ConnPool
-					model.DB.Statement.ConnPool = &imageCommitReplyLoss{DB: sqlDB, committed: committed}
+					model.DB.Statement.ConnPool = &imageCommitReplyLoss{ConnPool: original, committed: committed}
 					defer func() { model.DB.Statement.ConnPool = original }()
 					return prepareOutboundImageCount(c, info, &dto.ImageRequest{}, &gemini.Adaptor{}, []byte(`{"instances":[{}],"parameters":{"sampleCount":3}}`))
 				}()

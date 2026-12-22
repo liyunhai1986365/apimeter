@@ -543,12 +543,13 @@ func finishLocalImageAsyncTask(c *gin.Context, info *relaycommon.RelayInfo, task
 			}
 			return
 		}
-		if won, err := task.UpdateWithStatus(snapshot.Status); err == nil && won {
-			if info != nil && info.Billing != nil {
-				info.Billing.RefundImageTask(c, task.Quota)
-			} else if task.Quota != 0 {
-				service.RefundTaskQuota(context.Background(), task, task.FailReason)
+		if task.Quota > 0 {
+			if _, err := service.FailLocalImageTask(context.Background(), task, snapshot.Status); err != nil {
+				common.SysError(fmt.Sprintf("refund local image %s: %v", task.TaskID, err))
 			}
+		} else if won, err := task.UpdateWithStatus(snapshot.Status); err == nil && won && info != nil && info.Billing != nil {
+			// A zero reservation can still have a non-wallet lifecycle hook.
+			info.Billing.RefundImageTask(c, 0)
 		}
 		return
 	}

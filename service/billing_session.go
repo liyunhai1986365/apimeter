@@ -848,13 +848,20 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 // The local worker can still grow it via ReserveWithCommit after handoff.
 func InsertImageTask(info *relaycommon.RelayInfo, task *model.Task) error {
 	session, ok := info.Billing.(*BillingSession)
-	if !ok || !session.walletUsage {
+	if !ok || session.funding.Source() != BillingSourceWallet {
 		return task.Insert()
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	if session.refundRequested || session.refunded || session.settled || session.imageTransferred {
 		return errors.New("image reservation already closed")
+	}
+	if !session.walletUsage {
+		if err := task.Insert(); err != nil {
+			return err
+		}
+		session.imageTransferred = true
+		return nil
 	}
 	if err := task.InsertWithWalletReservation(info.RequestId, info.IsPlayground); err != nil {
 		if task.PrivateData.UpstreamTaskID != "" {
