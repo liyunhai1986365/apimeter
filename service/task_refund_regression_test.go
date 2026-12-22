@@ -362,7 +362,7 @@ func TestImageResponsePricingWithAndWithoutUsage(t *testing.T) {
 	}{
 		{"reported", sizePrice, `,"usage":{"input_tokens":1,"total_tokens":1}`, 300000, 1},
 		{"omitted", sizePrice, "", 300000, 1},
-		{"token-dependent", `tier("tokens", p * 2 + img_o * 10)`, "", 150000, 0},
+		{"token-dependent", `tier("tokens", p * 2 + img_o * 10)`, "", 150000, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			truncate(t)
@@ -384,6 +384,9 @@ func TestImageResponsePricingWithAndWithoutUsage(t *testing.T) {
 			require.Equal(t, 1000000-tc.want, getUserQuota(t, 1))
 			require.Equal(t, 1000000-tc.want, getTokenRemainQuota(t, 2))
 			require.EqualValues(t, tc.logs, countLogs(t))
+			if tc.name == "token-dependent" {
+				require.Contains(t, getLastLog(t).Other, `"usage_source":"unreported"`)
+			}
 			if tc.logs != 0 {
 				require.Equal(t, tc.want, getLastLog(t).Quota)
 			}

@@ -218,11 +218,7 @@ func TestPollPendingReceiptPriority(t *testing.T) {
 			require.Equal(t, 9940, before)
 			require.Equal(t, 9940, getUserQuota(t, 12))
 			require.Equal(t, 9940, getTokenRemainQuota(t, 42))
-			if withUsage {
-				require.EqualValues(t, 1, countLogs(t))
-			} else {
-				require.Zero(t, countLogs(t))
-			}
+			require.EqualValues(t, 1, countLogs(t), "a charged result needs a bill even without reported tokens")
 		})
 	}
 }

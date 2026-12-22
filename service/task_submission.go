@@ -213,8 +213,17 @@ func RetryTaskSubmissionAccounting(ctx context.Context, limit int) error {
 // The balance change and its frozen accounting work share the task CAS. A
 // temporary log database outage therefore cannot lose a refund or agent reversal.
 func commitTerminalTaskAccounting(ctx context.Context, task *model.Task, from model.TaskStatus, final int, published bool, params model.RecordTaskBillingLogParams) (bool, error) {
+	return commitTaskAccounting(ctx, task, from, final, published, params, false)
+}
+
+func commitTaskAccounting(ctx context.Context, task *model.Task, from model.TaskStatus, final int, published bool, params model.RecordTaskBillingLogParams, imageConsumption bool) (bool, error) {
 	work := &model.TaskSubmissionCharge{TaskRowID: task.ID, PreviousQuota: task.Quota, Quota: final,
 		Log: model.PrepareTaskBillingLog(params), TrackUsage: !task.PrivateData.AsyncImage}
+	if imageConsumption {
+		// The precharge has never been reported as usage. Only the balance
+		// adjustment uses a delta. Logs, counters and commission use the full price.
+		work.ImageConsumption, work.TrackUsage, work.PreviousQuota = true, true, 0
+	}
 	if bc := task.PrivateData.BillingContext; bc != nil && work.TrackUsage {
 		work.Agent = bc.AgentBillingSnapshot
 	}
@@ -266,6 +275,9 @@ func postTerminalTaskAccounting(tx *gorm.DB, issue *model.TaskSubmissionIssue, w
 		if err := agentservice.SettleConsumeAdjustmentTx(tx, work.Agent, issue.UserID, work.Log.Id, work.PreviousQuota, work.Quota); err != nil {
 			return err
 		}
+	}
+	if work.ImageConsumption {
+		return model.RecordUsageStatsTx(tx, issue.UserID, issue.ChannelID, work.Quota)
 	}
 	delta := work.Quota - work.PreviousQuota
 	if !work.TrackUsage || delta == 0 {

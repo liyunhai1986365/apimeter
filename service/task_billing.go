@@ -711,12 +711,12 @@ func cloneTaskBillingHeaders(source map[string]string) map[string]string {
 }
 
 func publishImageSettlement(ctx context.Context, task *model.Task, from model.TaskStatus, plan *model.ImageSettlement, previouslyPublished bool) (bool, error) {
-	before := task.Quota
-	won, err := commitTaskQuota(task, from, plan.Quota, previouslyPublished)
-	if won && err == nil && plan.Usage != nil {
-		recordImageSettlement(ctx, task, before, plan)
+	if plan.Usage == nil && (previouslyPublished || plan.Quota == 0) {
+		// A historical result without new usage may already have been logged.
+		return commitTaskQuota(task, from, plan.Quota, previouslyPublished)
 	}
-	return won, err
+	params := imageSettlementLogParams(ctx, task, task.Quota, plan)
+	return commitTaskAccounting(ctx, task, from, plan.Quota, previouslyPublished, params, true)
 }
 
 // Commit the task revision, funding adjustment and token adjustment together.
@@ -788,11 +788,13 @@ func commitTaskQuotaWithAccounting(task *model.Task, from model.TaskStatus, fina
 	return true, nil
 }
 
-func recordImageSettlement(ctx context.Context, task *model.Task, preConsumedQuota int, plan *model.ImageSettlement) {
+func imageSettlementLogParams(ctx context.Context, task *model.Task, preConsumedQuota int, plan *model.ImageSettlement) model.RecordTaskBillingLogParams {
 	actualQuota, usage, tieredResult := plan.Quota, plan.Usage, plan.Tiered
-	model.UpdateUserUsedQuotaAndRequestCount(task.UserId, actualQuota)
-	model.UpdateChannelUsedQuota(task.ChannelId, actualQuota)
 	other := taskBillingOther(task)
+	if usage == nil {
+		usage = &dto.Usage{}
+		other["usage_source"] = "unreported"
+	}
 	for key, value := range imageTaskUsageOther(usage) {
 		other[key] = value
 	}
@@ -816,18 +818,13 @@ func recordImageSettlement(ctx context.Context, task *model.Task, preConsumedQuo
 		other["task_cost_state"] = model.TaskCostUnavailable
 		logger.LogWarn(ctx, fmt.Sprintf("图片任务 %s 缺少计费上下文，无法还原成本和代理分账", task.TaskID))
 	}
-	logID := model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
+	return model.RecordTaskBillingLogParams{
 		Force:  snapshot != nil,
 		UserId: task.UserId, LogType: model.LogTypeConsume, Content: "image usage",
 		ChannelId: task.ChannelId, ModelName: taskModelName(task), Quota: actualQuota,
 		PromptTokens:     intFromMap(other, "actual_prompt_tokens"),
 		CompletionTokens: intFromMap(other, "actual_completion_tokens"),
 		TokenId:          task.PrivateData.TokenId, Group: task.Group, Other: other,
-	})
-	if snapshot != nil {
-		if err := agentservice.SettleConsume(snapshot, task.UserId, logID, actualQuota); err != nil {
-			logger.LogError(ctx, fmt.Sprintf("图片任务代理计费结算失败 task %s: %s", task.TaskID, err.Error()))
-		}
 	}
 }
 

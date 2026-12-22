@@ -30,6 +30,7 @@ const (
 
 // TaskSubmissionCharge freezes the accepted task's price, log and revenue split for replay.
 type TaskSubmissionCharge struct {
+	ImageConsumption    bool                        `json:"image_consumption,omitempty"`
 	SubscriptionHold    *SubscriptionHold           `json:"subscription_hold,omitempty"`
 	ReverseLogRequestID string                      `json:"reverse_log_request_id,omitempty"`
 	PreviousQuota       int                         `json:"previous_quota,omitempty"`
@@ -454,7 +455,7 @@ func ApplyTaskSubmission(ctx context.Context, requestID string, post func(*gorm.
 	if err != nil {
 		// Leave the first synchronous posting failure due for the worker.
 		// Subsequent failures back off so one request cannot monopolize a batch.
-		retryAt := gorm.Expr("CASE WHEN status IN ? AND updated_at = 0 THEN 1 ELSE ? END", []string{SubscriptionUsagePending, WalletUsagePending}, common.GetTimestamp()+VideoSettlementRetrySeconds)
+		retryAt := gorm.Expr("CASE WHEN status IN ? AND updated_at = 0 THEN 1 ELSE ? END", []string{SubscriptionUsagePending, WalletUsagePending, TaskTerminalPending}, common.GetTimestamp()+VideoSettlementRetrySeconds)
 		// A persistently broken account must not starve later refunds.
 		scheduleCtx, stop := context.WithTimeout(context.Background(), 2*time.Second)
 		defer stop()
