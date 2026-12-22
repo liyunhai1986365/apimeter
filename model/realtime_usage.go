@@ -89,7 +89,7 @@ func MaintainRealtimeLease(requestID string) func() {
 // The subscription debit, reset-aware correction and accounting intent use
 // the same existing transaction as a normal disconnect. The lock and lease
 // check reject a stale worker if a later turn or normal close won the race.
-func RecoverRealtimeUsage(ctx context.Context, requestID string) error {
+func RecoverRealtimeUsage(ctx context.Context, requestID string, finalize func(*TaskSubmissionCharge, types.SubscriptionSettlement) error) error {
 	issue, err := GetTaskSubmission(DB.WithContext(ctx), requestID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
@@ -131,27 +131,8 @@ func RecoverRealtimeUsage(ctx context.Context, requestID string) error {
 		if saved.Status != RealtimeActive || saved.NextRetryAt > common.GetTimestamp() || saved.ChargeData != issue.ChargeData {
 			return errors.New("realtime checkpoint changed")
 		}
-		work.Quota = int(result.Consumed)
-		if work.Log != nil {
-			work.Log.Quota = work.Quota
-			other, err := common.StrToMap(work.Log.Other)
-			if err != nil {
-				return err
-			}
-			if other == nil {
-				other = make(map[string]any)
-			}
-			other["subscription_consumed"] = result.Consumed
-			other["subscription_used"] = result.Used
-			other["subscription_total"] = result.Total
-			other["subscription_post_delta"] = result.Applied
-			other["subscription_remain"] = max(result.Total-result.Used, 0)
-			if result.Uncollected > 0 {
-				other["requested_quota"] = result.Consumed + result.Uncollected
-				other["uncollected_quota"] = result.Uncollected
-				other["settlement_error"] = "subscription_limit"
-			}
-			work.Log.Other = common.MapToJsonStr(other)
+		if err := finalize(&work, result); err != nil {
+			return err
 		}
 		return StageSubscriptionUsage(tx, &saved, &work)
 	})

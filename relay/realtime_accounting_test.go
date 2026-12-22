@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,11 +37,18 @@ func TestRealtimeCumulativeSettlement(t *testing.T) {
 				info.WalletUsageRequest = true
 				info.UserGroup, info.UsingGroup, info.TokenGroup = "default", "default", "default"
 				info.OriginModelName, info.UpstreamModelName = "ws-finance", "ws-finance"
+				info.ChannelRatio = 0.8
 				info.PriceData.UsePrice = mode == "fixed" || mode == "fixed-lost"
 				info.PriceData.ModelPrice = 60 / float64(common.QuotaPerUnit)
 				c.Set(common.RequestIdKey, info.RequestId)
 				db := model.DB
 				require.NoError(t, db.AutoMigrate(&model.BillingStatementEvent{}, &model.AccountLedgerEntry{}))
+				if sub && (mode == "insufficient" || mode == "insufficient-lost") {
+					require.NoError(t, db.AutoMigrate(&model.Agent{}, &model.AgentLedger{}))
+					require.NoError(t, db.Create(&model.Agent{Id: 726, Slug: "ws-agent"}).Error)
+					info.AgentContext = &types.AgentContext{AgentID: 726, GroupRatios: map[string]float64{"default": 1},
+						Groups: map[string]types.AgentGroup{"default": {GroupName: "default", SystemGroupName: "default", Available: true, AgentRatio: 0.5}}}
+				}
 				require.Nil(t, service.PreConsumeBilling(c, 40, info))
 				usage := &dto.RealtimeUsage{}
 				for _, n := range []int{100, 200, 300} {
@@ -101,6 +109,21 @@ func TestRealtimeCumulativeSettlement(t *testing.T) {
 				require.Len(t, logs, 1)
 				if sub && want == 300 && usage.TotalTokens > 100000 {
 					require.Contains(t, logs[0].Other, `"uncollected_quota":99701`)
+					other, err := common.StrToMap(logs[0].Other)
+					require.NoError(t, err)
+					require.Equal(t, 300.0, other["cost_base_quota"])
+					require.Equal(t, 240.0, other["cost_quota"])
+					require.Equal(t, 60.0, other["profit_quota"])
+					require.Equal(t, 0.2, other["profit_rate"])
+					require.Contains(t, logs[0].Content, "charged 300 of 100001 quota")
+					require.Equal(t, 150.0, other["agent_profit_quota"])
+					require.Equal(t, 300.0, other["charged_quota"])
+					var ledgers []model.AgentLedger
+					require.NoError(t, db.Find(&ledgers).Error)
+					require.Len(t, ledgers, 1)
+					require.Equal(t, logs[0].Id, ledgers[0].LogId)
+					require.Equal(t, 300, ledgers[0].ChargedQuota)
+					require.Equal(t, 150, ledgers[0].ProfitQuota)
 				}
 				require.Equal(t, want, logs[0].Quota)
 				require.NoError(t, db.Find(&items).Error)

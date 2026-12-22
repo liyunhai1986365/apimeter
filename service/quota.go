@@ -354,29 +354,12 @@ func recordSubscriptionUsage(ctx *gin.Context, session *BillingSession, info *re
 		ChannelID: params.ChannelId, ModelName: params.ModelName, FundingSource: BillingSourceSubscription, SubscriptionID: info.SubscriptionId}
 	err := session.settle(params.Quota, func(tx *gorm.DB, result types.SubscriptionSettlement) error {
 		final := int(result.Consumed)
-		// Calculate billing-dependent metadata from the same receipt being
-		// committed. A replay can arrive with a different quote.
-		frozenInfo := *info
-		frozenInfo.SubscriptionSettlement = &result
-		frozenInfo.SubscriptionPostDelta = result.Applied
-		agentservice.UpdateBillingSnapshotQuota(frozenInfo.AgentBillingSnapshot, final)
-		if !logEnabled && result.Uncollected == 0 {
-			log = nil
-		}
+		work := model.TaskSubmissionCharge{Quota: params.Quota, Log: log, Agent: info.AgentBillingSnapshot,
+			TrackUsage: hasUsage || final > 0, ReplayedUsage: result.Replayed, OverageLogOnly: !logEnabled}
 		if log != nil {
-			log.RequestId, log.Quota = issue.RequestID, final
-			appendSettlementInfo(&frozenInfo, params.Other)
-			appendChannelCostInfo(params.Other, &frozenInfo, final)
-			if result.Uncollected > 0 {
-				params.Other["settlement_error"] = "subscription_limit"
-				params.Other["requested_quota"] = params.Quota
-				params.Other["uncollected_quota"] = result.Uncollected
-				log.Content += fmt.Sprintf(" (subscription limit: charged %d of %d quota)", final, params.Quota)
-			}
-			log.Other = common.MapToJsonStr(params.Other)
+			log.RequestId = issue.RequestID
 		}
-		work := model.TaskSubmissionCharge{Quota: final, Log: log, Agent: frozenInfo.AgentBillingSnapshot,
-			TrackUsage: hasUsage || final > 0, ReplayedUsage: result.Replayed}
+		finalizeSubscriptionLog(&work, info, params.Other, result)
 		if session.realtimeRecorded {
 			issue.Status = model.RealtimeActive
 		} else if session.tracksSubscriptionDispatch() {
@@ -394,6 +377,50 @@ func recordSubscriptionUsage(ctx *gin.Context, session *BillingSession, info *re
 	}
 	if _, err := completeTaskSubmission(ctx, info.RequestId, ctx); err != nil {
 		logger.LogError(ctx, fmt.Sprintf("post subscription request %s: %v", info.RequestId, err))
+	}
+}
+
+// Rebuild only the pricing inputs frozen at the last completed turn.
+// Looking up the channel or group again could apply a newer price.
+func finalizeRecoveredRealtimeSubscription(work *model.TaskSubmissionCharge, result types.SubscriptionSettlement) error {
+	var other map[string]any
+	if work.Log != nil {
+		var err error
+		other, err = common.StrToMap(work.Log.Other)
+		if err != nil || other == nil {
+			return errors.New("invalid realtime subscription log")
+		}
+	}
+	channelRatio, _ := other["channel_ratio"].(float64)
+	info := &relaycommon.RelayInfo{BillingSource: BillingSourceSubscription, AgentBillingSnapshot: work.Agent,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelRatio: channelRatio}}
+	finalizeSubscriptionLog(work, info, other, result)
+	return nil
+}
+
+// Both normal completion and restart recovery must use the committed amount
+// for the channel margin and agent split, even if the last top-up failed.
+func finalizeSubscriptionLog(work *model.TaskSubmissionCharge, info *relaycommon.RelayInfo, other map[string]any, result types.SubscriptionSettlement) {
+	requested := work.Quota
+	work.Quota = int(result.Consumed)
+	frozen := *info
+	frozen.SubscriptionSettlement = &result
+	frozen.SubscriptionPostDelta = result.Applied
+	agentservice.UpdateBillingSnapshotQuota(work.Agent, work.Quota)
+	if work.OverageLogOnly && result.Uncollected == 0 {
+		work.Log = nil
+	}
+	if log := work.Log; log != nil {
+		log.Quota = work.Quota
+		appendSettlementInfo(&frozen, other)
+		appendChannelCostInfo(other, &frozen, work.Quota)
+		if result.Uncollected > 0 {
+			other["settlement_error"] = "subscription_limit"
+			other["requested_quota"] = requested
+			other["uncollected_quota"] = result.Uncollected
+			log.Content += fmt.Sprintf(" (subscription limit: charged %d of %d quota)", work.Quota, requested)
+		}
+		log.Other = common.MapToJsonStr(other)
 	}
 }
 
@@ -473,6 +500,7 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	work := model.TaskSubmissionCharge{Log: log, Quota: params.Quota, Agent: relayInfo.AgentBillingSnapshot, TrackUsage: usage.TotalTokens > 0, SkipToken: relayInfo.IsPlayground}
 	if sub, ok := session.funding.(*SubscriptionFunding); ok {
 		work.SubscriptionHold = &sub.hold
+		work.OverageLogOnly = !common.LogConsumeEnabled && relayInfo.AgentBillingSnapshot == nil
 	}
 	issue := model.TaskSubmissionIssue{RequestID: relayInfo.RequestId, UserID: relayInfo.UserId, TokenID: relayInfo.TokenId, ChannelID: params.ChannelId, ModelName: modelName, SubscriptionID: relayInfo.SubscriptionId, FundingSource: session.funding.Source(), ReservedQuota: session.preConsumedQuota, TokenQuota: session.tokenConsumed}
 	if err := model.SaveRealtimeUsage(issue, work); err != nil {
