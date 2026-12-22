@@ -721,6 +721,11 @@ func (s *BillingSession) shouldTrust(c *gin.Context) bool {
 	if !tokenTrusted {
 		tokenQuota := c.GetInt("token_quota")
 		tokenTrusted = tokenQuota > trustQuota
+		if tokenTrusted && common.RedisEnabled && s.relayInfo.TrackSyncDispatch {
+			// A stale high value after reconnect must not enable a trust bypass.
+			token, err := model.GetTokenById(s.relayInfo.TokenId)
+			tokenTrusted = err == nil && token.UserId == s.relayInfo.UserId && token.RemainQuota > trustQuota
+		}
 	}
 	if !tokenTrusted {
 		return false
@@ -785,7 +790,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 
 	// 钱包路径需要先检查用户额度
 	tryWallet := func() (*BillingSession, *types.NewAPIError) {
-		userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
+		userQuota, err := model.GetUserQuota(relayInfo.UserId, relayInfo.TrackSyncDispatch)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 		}

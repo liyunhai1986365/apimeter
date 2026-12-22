@@ -217,7 +217,7 @@ func RetryTaskSubmissionAccounting(ctx context.Context, limit int) error {
 		_, err := completeTaskSubmission(ctx, id, nil)
 		return err
 	})
-	return errors.Join(restoreErr, reviewErr, realtimeErr, postErr)
+	return errors.Join(restoreErr, reviewErr, realtimeErr, postErr, model.RetryBalanceInvalidations(ctx, limit))
 }
 
 // The balance change and its frozen accounting work share the task CAS. A

@@ -230,7 +230,11 @@ func (issue *TaskSubmissionIssue) recordTx(tx *gorm.DB, charge *TaskSubmissionCh
 
 func HasPendingTaskRefunds() bool {
 	var row SystemTask
-	return dueTaskIssues(DB, append(RecoverableTaskIssueStatuses(), RealtimeActive, WalletUsageInFlight, SubscriptionInFlight)).Select("id").Limit(1).Find(&row).RowsAffected > 0 || hasWalletOutcome()
+	statuses := append(RecoverableTaskIssueStatuses(), RealtimeActive, WalletUsageInFlight, SubscriptionInFlight)
+	if common.RedisEnabled {
+		statuses = append(statuses, balanceCachePending)
+	}
+	return dueTaskIssues(DB, statuses).Select("id").Limit(1).Find(&row).RowsAffected > 0 || hasWalletOutcome()
 }
 
 func RecoverableTaskIssueStatuses() []string {

@@ -109,7 +109,24 @@ func writeBalance(key, kind string, id, delta int, conditional bool, write func(
 			kind = "invalidate"
 		}
 	}
-	changed, err := write(DB.WithContext(ctx))
+	var changed bool
+	var err error
+	queued := false
+	if kind == "invalidate" {
+		// Redis was unavailable before the write. Record eviction and the
+		// balance in one transaction, so reconnect cannot resurrect old funds.
+		err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var writeErr error
+			changed, writeErr = write(tx)
+			if writeErr != nil || !changed {
+				return writeErr
+			}
+			queued = true
+			return CreateTaskSubmissionTx(tx, guard.invalidation())
+		})
+	} else {
+		changed, err = write(DB.WithContext(ctx))
+	}
 	if !changed && err == nil {
 		if !conditional {
 			err = gorm.ErrRecordNotFound
@@ -129,6 +146,13 @@ func writeBalance(key, kind string, id, delta int, conditional bool, write func(
 		}
 		if cacheErr := common.RDB.Eval(context.Background(), publishBalanceScript, guard.keys(), guard.owner, newQuotaCacheEpoch(), imageQuotaCacheLease.Milliseconds(), id, kind, delta, -delta, common.GetTimestamp()).Err(); cacheErr != nil {
 			common.SysError(fmt.Sprintf("failed to publish %s balance id=%d: %v", guard.kind, id, cacheErr))
+			// The SQL write may already be committed. Return its original
+			// result even if scheduling cache cleanup also encounters an outage.
+			if !queued {
+				if saveErr := CreateTaskSubmissionTx(DB, guard.invalidation()); saveErr != nil {
+					common.SysError("failed to schedule balance cache invalidation: " + saveErr.Error())
+				}
+			}
 		}
 	}
 	return changed && err == nil, err
