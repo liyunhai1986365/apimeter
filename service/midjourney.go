@@ -60,82 +60,73 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 	return true, nil
 }
 
-// SettleMidjourneyTaskBilling charges a persisted legacy task and records the applied stages.
-func SettleMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.Midjourney, prepared bool) (bool, error) {
+// Persist the accepted response first. The ordinary wallet recovery worker
+// publishes the task only with its debit, billing projection and counters.
+func PersistMidjourneyTask(c *gin.Context, info *relaycommon.RelayInfo, task *model.Midjourney, prepared bool, params model.RecordConsumeLogParams) error {
 	if !prepared {
-		return false, nil
+		return task.Insert()
 	}
-	if relayInfo == nil {
-		return false, errors.New("relay info is nil")
+	if task == nil || info == nil || task.Id != 0 || task.UserId != info.UserId || task.Quota < 0 || info.BillingSource == BillingSourceSubscription || (!info.IsPlayground && info.TokenId <= 0) {
+		return errors.New("invalid Midjourney payment")
 	}
-	if task == nil || task.Id == 0 {
-		return false, errors.New("Midjourney task must be persisted before billing")
+	if info.RequestId == "" {
+		info.RequestId = common.NewRequestId()
 	}
-
-	result, billingErr := postConsumeQuotaWithResult(relayInfo, task.Quota, 0, true)
-	if !result.FundingApplied {
-		task.Quota = 0
-		task.TokenId = 0
-		task.BillingChannelId = 0
-		if updateErr := task.UpdateBillingState(); updateErr != nil {
-			return false, errors.Join(billingErr, fmt.Errorf("clear Midjourney billing state: %w", updateErr))
+	if !info.IsPlayground {
+		task.TokenId = info.TokenId
+	}
+	params.ChannelId, params.TokenId, params.Quota = task.GetBillingChannelId(), task.TokenId, task.Quota
+	log := model.PrepareConsumeLog(c, info.UserId, params)
+	if log != nil {
+		log.RequestId = info.RequestId
+	}
+	work := model.TaskSubmissionCharge{Midjourney: task, Quota: task.Quota, TrackUsage: true, SkipToken: info.IsPlayground, Log: log}
+	data, err := common.Marshal(work)
+	if err != nil {
+		return err
+	}
+	issue := model.TaskSubmissionIssue{RequestID: info.RequestId, UserID: task.UserId, ChannelID: params.ChannelId, TokenID: task.TokenId, Status: model.MidjourneyChargePending, FundingSource: BillingSourceWallet, ModelName: params.ModelName, PublicTaskID: task.MjId, ChargeData: string(data)}
+	if err := issue.RecordMidjourney(); err != nil {
+		return err
+	}
+	posted, err := completeTaskSubmission(c, issue.RequestID, c)
+	if err != nil {
+		// We already have the upstream ID and a durable pending payment.
+		// Returning a submission failure would encourage a duplicate POST.
+		logger.LogError(c, fmt.Sprintf("Midjourney payment pending request=%s task=%s: %v", issue.RequestID, task.MjId, err))
+		return nil
+	}
+	if posted != nil && posted.Midjourney != nil {
+		*task = *posted.Midjourney
+		if posted.Quota > 0 {
+			checkAndSendQuotaNotify(info, posted.Quota, 0)
 		}
-		return false, billingErr
 	}
-
-	task.TokenId = 0
-	if result.TokenApplied {
-		task.TokenId = relayInfo.TokenId
-	}
-	if updateErr := task.UpdateBillingState(); updateErr != nil {
-		return true, errors.Join(billingErr, fmt.Errorf("update Midjourney billing state: %w", updateErr))
-	}
-	return true, billingErr
+	return nil
 }
 
-// RefundMidjourneyQuota reverses every accounting element recorded for a billed legacy task.
-func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason string) bool {
-	quota := task.Quota
-	if quota == 0 {
-		return true
+func ApplyMidjourneyResult(ctx context.Context, task *model.Midjourney, from string) (bool, error) {
+	if task.Status == "SUCCESS" || task.Status == "FAILURE" {
+		task.Progress = "100%"
 	}
-
-	if err := model.IncreaseUserQuota(task.UserId, quota, false); err != nil {
-		logger.LogWarn(ctx, fmt.Sprintf("退还 Midjourney 用户额度失败 task %s: %s", task.MjId, err.Error()))
-		return false
+	if task.Status != "FAILURE" || task.Quota == 0 {
+		return task.UpdateWithStatus(from)
 	}
-
-	if task.TokenId > 0 {
-		tokenKey := resolveTokenKey(ctx, task.TokenId, task.MjId)
-		if tokenKey != "" {
-			if err := model.IncreaseTokenQuota(task.TokenId, tokenKey, quota); err != nil {
-				logger.LogWarn(ctx, fmt.Sprintf("退还 Midjourney 令牌额度失败 task %s: %s", task.MjId, err.Error()))
-			}
-		}
+	channel := task.GetBillingChannelId()
+	log := model.PrepareTaskBillingLog(model.RecordTaskBillingLogParams{UserId: task.UserId, TokenId: task.TokenId, ChannelId: channel, Quota: task.Quota, LogType: model.LogTypeRefund, ModelName: CovertMjpActionToModelName(task.Action), Other: map[string]any{"task_id": task.MjId, "reason": "构图失败"}})
+	payload, err := common.Marshal(model.TaskSubmissionCharge{Log: log, PreviousQuota: task.Quota, TrackUsage: true})
+	if err != nil {
+		return false, err
 	}
-
-	billingChannelId := task.GetBillingChannelId()
-	model.UpdateUserUsedQuota(task.UserId, -quota)
-	model.UpdateChannelUsedQuota(billingChannelId, -quota)
-	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   model.LogTypeRefund,
-		Content:   "",
-		ChannelId: billingChannelId,
-		ModelName: CovertMjpActionToModelName(task.Action),
-		Quota:     quota,
-		TokenId:   task.TokenId,
-		Other: map[string]interface{}{
-			"task_id": task.MjId,
-			"reason":  reason,
-		},
-	})
-
-	task.Quota = 0
-	if err := task.UpdateBillingState(); err != nil {
-		logger.LogError(ctx, fmt.Sprintf("Midjourney 退款成功但清除 quota 失败 task %s: %s", task.MjId, err.Error()))
+	posting := model.TaskSubmissionIssue{UserID: task.UserId, ChannelID: channel, TokenID: task.TokenId, PublicTaskID: task.MjId, RequestID: fmt.Sprintf("mj-refund-%d", task.Id), Status: model.TaskTerminalPending, ChargeData: string(payload)}
+	won, err := task.CommitFailure(ctx, from, &posting)
+	if err != nil || !won {
+		return won, err
 	}
-	return true
+	if _, err := completeTaskSubmission(ctx, posting.RequestID, nil); err != nil {
+		logger.LogError(ctx, fmt.Sprintf("Midjourney refund accounting pending task=%s: %v", task.MjId, err))
+	}
+	return true, nil
 }
 
 func GetMjRequestModel(relayMode int, midjRequest *dto.MidjourneyRequest) (string, *dto.MidjourneyResponse, bool) {

@@ -97,7 +97,7 @@ func GetAllUnFinishTasks() []*Midjourney {
 	var tasks []*Midjourney
 	var err error
 	// get all tasks progress is not 100%
-	err = DB.Where("progress != ?", "100%").Find(&tasks).Error
+	err = DB.Where("progress <> ? AND status NOT IN ? AND mj_id <> ?", "100%", []string{"SUCCESS", "FAILURE"}, "").Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -179,7 +179,7 @@ func (midjourney *Midjourney) GetBillingChannelId() int {
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
 // Uses Model().Select("*").Updates() to avoid GORM Save()'s INSERT fallback.
 func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) {
-	result := DB.Model(midjourney).Where("status = ?", fromStatus).Select("*").Updates(midjourney)
+	result := midjourney.updateOpen(DB, fromStatus, false)
 	if result.Error != nil {
 		return false, result.Error
 	}
@@ -239,7 +239,7 @@ func CountAllUserTask(userId int, queryParams TaskQueryParams) int64 {
 func HasUnfinishedMidjourneyTasks() bool {
 	var count int64
 	DB.Model(&Midjourney{}).
-		Where("progress != ?", "100%").
+		Where("progress <> ? AND status NOT IN ? AND mj_id <> ?", "100%", []string{"SUCCESS", "FAILURE"}, "").
 		Limit(1).
 		Count(&count)
 	return count > 0

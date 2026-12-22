@@ -14,6 +14,7 @@ import (
 
 const (
 	WalletUsageInFlight       = "wallet_usage_in_flight"
+	MidjourneyChargePending   = "mj_charge_pending"
 	WalletUsagePending        = "wallet_usage_pending"
 	SubscriptionUsagePending  = "subscription_usage_pending"
 	TaskReserved              = "reserved"
@@ -30,6 +31,7 @@ const (
 
 // TaskSubmissionCharge freezes the accepted task's price, log and revenue split for replay.
 type TaskSubmissionCharge struct {
+	Midjourney          *Midjourney                 `json:"midjourney,omitempty"`
 	ImageConsumption    bool                        `json:"image_consumption,omitempty"`
 	SubscriptionHold    *SubscriptionHold           `json:"subscription_hold,omitempty"`
 	ReverseLogRequestID string                      `json:"reverse_log_request_id,omitempty"`
@@ -228,7 +230,7 @@ func HasPendingTaskRefunds() bool {
 }
 
 func RecoverableTaskIssueStatuses() []string {
-	return []string{TaskReserved, ResourceInFlight, TaskRefundPending, TaskChargePending, TaskTerminalPending, ResourceChargePending, SubscriptionUsagePending, WalletUsagePending}
+	return []string{TaskReserved, ResourceInFlight, TaskRefundPending, TaskChargePending, TaskTerminalPending, ResourceChargePending, SubscriptionUsagePending, WalletUsagePending, MidjourneyChargePending}
 }
 
 func dueTaskIssues(db *gorm.DB, statuses []string) *gorm.DB {
@@ -300,7 +302,7 @@ func ApplyTaskSubmission(ctx context.Context, requestID string, post func(*gorm.
 				return SaveTaskSubmissionTx(tx, &issue)
 			}
 			return deleteTaskSubmissionTx(tx, &issue)
-		case TaskChargePending, WalletUsagePending:
+		case TaskChargePending, WalletUsagePending, MidjourneyChargePending:
 			if post == nil {
 				return errors.New("task charge requires its accounting work")
 			}
@@ -358,7 +360,7 @@ func ApplyTaskSubmission(ctx context.Context, requestID string, post func(*gorm.
 			receipt = &imageQuotaReceipt{owner: common.GetUUID(), refundID: issue.ID}
 			cacheCtx := context.WithValue(ctx, imageQuotaReceiptKey{}, receipt)
 			stage := func(key string, id int, kind string, amount int) (*imageQuotaCacheMutation, error) {
-				if issue.Status == WalletUsagePending {
+				if issue.Status == WalletUsagePending || issue.Status == MidjourneyChargePending {
 					if err := rollbackWalletUsageHolds(cacheCtx, key, kind, issue.ID); err != nil {
 						return nil, err
 					}
@@ -458,7 +460,7 @@ func ApplyTaskSubmission(ctx context.Context, requestID string, post func(*gorm.
 	if err != nil {
 		// Leave the first synchronous posting failure due for the worker.
 		// Subsequent failures back off so one request cannot monopolize a batch.
-		retryAt := gorm.Expr("CASE WHEN status IN ? AND updated_at = 0 THEN 1 ELSE ? END", []string{SubscriptionUsagePending, WalletUsagePending, TaskTerminalPending}, common.GetTimestamp()+VideoSettlementRetrySeconds)
+		retryAt := gorm.Expr("CASE WHEN status IN ? AND updated_at = 0 THEN 1 ELSE ? END", []string{SubscriptionUsagePending, WalletUsagePending, TaskTerminalPending, MidjourneyChargePending}, common.GetTimestamp()+VideoSettlementRetrySeconds)
 		// A persistently broken account must not starve later refunds.
 		scheduleCtx, stop := context.WithTimeout(context.Background(), 2*time.Second)
 		defer stop()

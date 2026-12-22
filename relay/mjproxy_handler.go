@@ -91,6 +91,12 @@ func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 			Result:      "",
 		}
 	}
+	// Notify is a hint, not an authenticated terminal funding decision.
+	// Only a channel-scoped poll can complete a task.
+	if midjRequest.Status == "FAILURE" || midjRequest.Status == "SUCCESS" || midjRequest.Progress == "100%" {
+		return nil
+	}
+	previous := midjourneyTask.Status
 	midjourneyTask.Progress = midjRequest.Progress
 	midjourneyTask.PromptEn = midjRequest.PromptEn
 	midjourneyTask.State = midjRequest.State
@@ -103,7 +109,7 @@ func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 	midjourneyTask.VideoUrls = string(videoUrlsStr)
 	midjourneyTask.Status = midjRequest.Status
 	midjourneyTask.FailReason = midjRequest.FailReason
-	err = midjourneyTask.Update()
+	_, err = midjourneyTask.UpdateWithStatus(previous)
 	if err != nil {
 		return &dto.MidjourneyResponse{
 			Code:        4,
@@ -232,33 +238,15 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		mjResp.StatusCode == http.StatusOK && midjResponse.Code == 1,
 	)
 	if billingErr != nil {
-		common.SysLog("error consuming Midjourney quota: " + billingErr.Error())
+		return service.MidjourneyErrorWrapper(constant.MjRequestError, "invalid_midjourney_billing")
 	}
-	err = midjourneyTask.Insert()
-	if err != nil {
+	logContent := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, constant.MjActionSwapFace)
+	other := service.GenerateMjOtherInfo(info, priceData)
+	if err := service.PersistMidjourneyTask(c, info, midjourneyTask, billingPrepared, model.RecordConsumeLogParams{
+		ModelName: modelName, TokenName: c.GetString("token_name"), Content: logContent, Group: info.UsingGroup, Other: other,
+	}); err != nil {
+		common.SysError(fmt.Sprintf("persist accepted Midjourney request=%s task=%s: %v", info.RequestId, midjourneyTask.MjId, err))
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "insert_midjourney_task_failed")
-	}
-	billingApplied, billingErr := service.SettleMidjourneyTaskBilling(info, midjourneyTask, billingPrepared)
-	if billingErr != nil {
-		common.SysLog("error settling Midjourney quota: " + billingErr.Error())
-	}
-	if billingApplied {
-		billingChannelId := midjourneyTask.GetBillingChannelId()
-		tokenName := c.GetString("token_name")
-		logContent := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, constant.MjActionSwapFace)
-		other := service.GenerateMjOtherInfo(info, priceData)
-		model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
-			ChannelId: billingChannelId,
-			ModelName: modelName,
-			TokenName: tokenName,
-			Quota:     midjourneyTask.Quota,
-			Content:   logContent,
-			TokenId:   midjourneyTask.TokenId,
-			Group:     info.UsingGroup,
-			Other:     other,
-		})
-		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, midjourneyTask.Quota)
-		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
 	}
 	c.Writer.WriteHeader(mjResp.StatusCode)
 	respBody, err := json.Marshal(midjResponse)
@@ -593,38 +581,16 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		consumeQuota && midjResponseWithStatus.StatusCode == http.StatusOK,
 	)
 	if billingErr != nil {
-		common.SysLog("error consuming Midjourney quota: " + billingErr.Error())
+		return service.MidjourneyErrorWrapper(constant.MjRequestError, "invalid_midjourney_billing")
 	}
-	err = midjourneyTask.Insert()
-	if err != nil {
-		return &dto.MidjourneyResponse{
-			Code:        4,
-			Description: "insert_midjourney_task_failed",
-		}
+	logContent := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s，ID %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, midjRequest.Action, midjResponse.Result)
+	other := service.GenerateMjOtherInfo(relayInfo, priceData)
+	if err := service.PersistMidjourneyTask(c, relayInfo, midjourneyTask, billingPrepared, model.RecordConsumeLogParams{
+		ModelName: modelName, TokenName: c.GetString("token_name"), Content: logContent, Group: relayInfo.UsingGroup, Other: other,
+	}); err != nil {
+		common.SysError(fmt.Sprintf("persist accepted Midjourney request=%s task=%s: %v", relayInfo.RequestId, midjourneyTask.MjId, err))
+		return service.MidjourneyErrorWrapper(constant.MjRequestError, "insert_midjourney_task_failed")
 	}
-	billingApplied, billingErr := service.SettleMidjourneyTaskBilling(relayInfo, midjourneyTask, billingPrepared)
-	if billingErr != nil {
-		common.SysLog("error settling Midjourney quota: " + billingErr.Error())
-	}
-	if billingApplied {
-		billingChannelId := midjourneyTask.GetBillingChannelId()
-		tokenName := c.GetString("token_name")
-		logContent := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s，ID %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, midjRequest.Action, midjResponse.Result)
-		other := service.GenerateMjOtherInfo(relayInfo, priceData)
-		model.RecordConsumeLog(c, relayInfo.UserId, model.RecordConsumeLogParams{
-			ChannelId: billingChannelId,
-			ModelName: modelName,
-			TokenName: tokenName,
-			Quota:     midjourneyTask.Quota,
-			Content:   logContent,
-			TokenId:   midjourneyTask.TokenId,
-			Group:     relayInfo.UsingGroup,
-			Other:     other,
-		})
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, midjourneyTask.Quota)
-		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
-	}
-
 	if midjResponse.Code == 22 { //22-排队中，说明任务已存在
 		//修改返回值
 		newBody := strings.Replace(string(responseBody), `"code":22`, `"code":1`, -1)

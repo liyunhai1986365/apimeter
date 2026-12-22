@@ -151,6 +151,14 @@ func SettleResourceConsumption(c *gin.Context, info *relaycommon.RelayInfo, task
 }
 
 func postTaskCharge(tx *gorm.DB, issue *model.TaskSubmissionIssue, charge *model.TaskSubmissionCharge) error {
+	if task := charge.Midjourney; task != nil {
+		if task.Quota != charge.Quota {
+			return fmt.Errorf("Midjourney quote mismatch")
+		}
+		if err := issue.PublishMidjourney(tx, task); err != nil {
+			return err
+		}
+	}
 	if log := charge.Log; log != nil {
 		if err := issue.WriteChargeLog(tx, log); err != nil {
 			return err

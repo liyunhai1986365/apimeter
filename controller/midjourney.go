@@ -3,7 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+
 	"fmt"
 	"io"
 	"net/http"
@@ -21,184 +21,9 @@ import (
 )
 
 func UpdateMidjourneyTaskBulk() {
-	//imageModel := "midjourney"
-	ctx := context.TODO()
 	for {
-		time.Sleep(time.Duration(15) * time.Second)
-
-		tasks := model.GetAllUnFinishTasks()
-		if len(tasks) == 0 {
-			continue
-		}
-
-		logger.LogInfo(ctx, fmt.Sprintf("检测到未完成的任务数有: %v", len(tasks)))
-		taskChannelM := make(map[int][]string)
-		taskM := make(map[string]*model.Midjourney)
-		nullTaskIds := make([]int, 0)
-		for _, task := range tasks {
-			if task.MjId == "" {
-				// 统计失败的未完成任务
-				nullTaskIds = append(nullTaskIds, task.Id)
-				continue
-			}
-			taskM[task.MjId] = task
-			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], task.MjId)
-		}
-		if len(nullTaskIds) > 0 {
-			err := model.MjBulkUpdateByTaskIds(nullTaskIds, map[string]any{
-				"status":   "FAILURE",
-				"progress": "100%",
-			})
-			if err != nil {
-				logger.LogError(ctx, fmt.Sprintf("Fix null mj_id task error: %v", err))
-			} else {
-				logger.LogInfo(ctx, fmt.Sprintf("Fix null mj_id task success: %v", nullTaskIds))
-			}
-		}
-		if len(taskChannelM) == 0 {
-			continue
-		}
-
-		for channelId, taskIds := range taskChannelM {
-			logger.LogInfo(ctx, fmt.Sprintf("渠道 #%d 未完成的任务有: %d", channelId, len(taskIds)))
-			if len(taskIds) == 0 {
-				continue
-			}
-			midjourneyChannel, err := model.RequirePlatformChannel(model.CacheGetChannel(channelId))
-			if err == model.ErrPlatformChannelRequired {
-				continue
-			}
-			if err != nil {
-				logger.LogError(ctx, fmt.Sprintf("CacheGetChannel: %v", err))
-				err := model.MjBulkUpdate(taskIds, map[string]any{
-					"fail_reason": fmt.Sprintf("获取渠道信息失败，请联系管理员，渠道ID：%d", channelId),
-					"status":      "FAILURE",
-					"progress":    "100%",
-				})
-				if err != nil {
-					logger.LogInfo(ctx, fmt.Sprintf("UpdateMidjourneyTask error: %v", err))
-				}
-				continue
-			}
-			requestUrl := fmt.Sprintf("%s/mj/task/list-by-condition", *midjourneyChannel.BaseURL)
-
-			body, _ := json.Marshal(map[string]any{
-				"ids": taskIds,
-			})
-			req, err := http.NewRequest("POST", requestUrl, bytes.NewBuffer(body))
-			if err != nil {
-				logger.LogError(ctx, fmt.Sprintf("Get Task error: %v", err))
-				continue
-			}
-			// 设置超时时间
-			timeout := time.Second * 15
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			// 使用带有超时的 context 创建新的请求
-			req = req.WithContext(ctx)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("mj-api-secret", midjourneyChannel.Key)
-			resp, err := service.GetHttpClient().Do(req)
-			if err != nil {
-				logger.LogError(ctx, fmt.Sprintf("Get Task Do req error: %v", err))
-				continue
-			}
-			if resp.StatusCode != http.StatusOK {
-				logger.LogError(ctx, fmt.Sprintf("Get Task status code: %d", resp.StatusCode))
-				continue
-			}
-			responseBody, err := io.ReadAll(resp.Body)
-			if err != nil {
-				logger.LogError(ctx, fmt.Sprintf("Get Mjp Task parse body error: %v", err))
-				continue
-			}
-			var responseItems []dto.MidjourneyDto
-			err = json.Unmarshal(responseBody, &responseItems)
-			if err != nil {
-				logger.LogError(ctx, fmt.Sprintf("Get Mjp Task parse body error2: %v, body: %s", err, string(responseBody)))
-				continue
-			}
-			resp.Body.Close()
-			req.Body.Close()
-			cancel()
-
-			for _, responseItem := range responseItems {
-				task := taskM[responseItem.MjId]
-
-				useTime := (time.Now().UnixNano() / int64(time.Millisecond)) - task.SubmitTime
-				// 如果时间超过一小时，且进度不是100%，则认为任务失败
-				if useTime > 3600000 && task.Progress != "100%" {
-					responseItem.FailReason = "上游任务超时（超过1小时）"
-					responseItem.Status = "FAILURE"
-				}
-				if !checkMjTaskNeedUpdate(task, responseItem) {
-					continue
-				}
-				preStatus := task.Status
-				task.Code = 1
-				task.Progress = responseItem.Progress
-				task.PromptEn = responseItem.PromptEn
-				task.State = responseItem.State
-				task.SubmitTime = responseItem.SubmitTime
-				task.StartTime = responseItem.StartTime
-				task.FinishTime = responseItem.FinishTime
-				task.ImageUrl = responseItem.ImageUrl
-				task.Status = responseItem.Status
-				task.FailReason = responseItem.FailReason
-				if responseItem.Properties != nil {
-					propertiesStr, _ := json.Marshal(responseItem.Properties)
-					task.Properties = string(propertiesStr)
-				}
-				if responseItem.Buttons != nil {
-					buttonStr, _ := json.Marshal(responseItem.Buttons)
-					task.Buttons = string(buttonStr)
-				}
-				// 映射 VideoUrl
-				task.VideoUrl = responseItem.VideoUrl
-
-				// 映射 VideoUrls - 将数组序列化为 JSON 字符串
-				if responseItem.VideoUrls != nil && len(responseItem.VideoUrls) > 0 {
-					videoUrlsStr, err := json.Marshal(responseItem.VideoUrls)
-					if err != nil {
-						logger.LogError(ctx, fmt.Sprintf("序列化 VideoUrls 失败: %v", err))
-						task.VideoUrls = "[]" // 失败时设置为空数组
-					} else {
-						task.VideoUrls = string(videoUrlsStr)
-					}
-				} else {
-					task.VideoUrls = "" // 空值时清空字段
-				}
-
-				shouldReturnQuota := false
-				if (task.Progress != "100%" && responseItem.FailReason != "") || (task.Progress == "100%" && task.Status == "FAILURE") {
-					logger.LogInfo(ctx, task.MjId+" 构建失败，"+task.FailReason)
-					task.Progress = "100%"
-					if task.Quota != 0 {
-						shouldReturnQuota = true
-					}
-				}
-				won, err := task.UpdateWithStatus(preStatus)
-				if err != nil {
-					logger.LogError(ctx, "UpdateMidjourneyTask task error: "+err.Error())
-				} else if won && shouldReturnQuota {
-					err = model.IncreaseUserQuota(task.UserId, task.Quota, false)
-					if err != nil {
-						logger.LogError(ctx, "fail to increase user quota: "+err.Error())
-					}
-					model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-						UserId:    task.UserId,
-						LogType:   model.LogTypeRefund,
-						Content:   "",
-						ChannelId: task.ChannelId,
-						ModelName: service.CovertMjpActionToModelName(task.Action),
-						Quota:     task.Quota,
-						Other: map[string]interface{}{
-							"task_id": task.MjId,
-							"reason":  "构图失败",
-						},
-					})
-				}
-			}
-		}
+		time.Sleep(15 * time.Second)
+		runMidjourneyTaskUpdateOnce(context.Background(), func(int, int) {})
 	}
 }
 
@@ -245,7 +70,7 @@ func checkMjTaskNeedUpdate(oldTask *model.Midjourney, newTask dto.MidjourneyDto)
 	}
 	// 检查 VideoUrls 是否需要更新
 	if newTask.VideoUrls != nil && len(newTask.VideoUrls) > 0 {
-		newVideoUrlsStr, _ := json.Marshal(newTask.VideoUrls)
+		newVideoUrlsStr, _ := common.Marshal(newTask.VideoUrls)
 		if oldTask.VideoUrls != string(newVideoUrlsStr) {
 			return true
 		}
@@ -311,7 +136,7 @@ func GetUserMidjourney(c *gin.Context) {
 func runMidjourneyTaskUpdateOnce(ctx context.Context, reportProgress func(processed, total int)) map[string]interface{} {
 	tasks := model.GetAllUnFinishTasks()
 	totalTasks := len(tasks)
-	
+
 	if totalTasks == 0 {
 		return map[string]interface{}{
 			"total_tasks": 0,
@@ -320,45 +145,28 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, reportProgress func(proces
 	}
 
 	logger.LogInfo(ctx, fmt.Sprintf("检测到未完成的任务数有: %v", totalTasks))
-	
+
 	taskChannelM := make(map[int][]string)
-	taskM := make(map[string]*model.Midjourney)
-	nullTaskIds := make([]int, 0)
-	
+	taskM := make(map[int]map[string][]*model.Midjourney)
 	for _, task := range tasks {
 		if task.MjId == "" {
-			nullTaskIds = append(nullTaskIds, task.Id)
 			continue
 		}
-		taskM[task.MjId] = task
-		taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], task.MjId)
-	}
-	
-	if len(nullTaskIds) > 0 {
-		err := model.MjBulkUpdateByTaskIds(nullTaskIds, map[string]any{
-			"status":   "FAILURE",
-			"progress": "100%",
-		})
-		if err != nil {
-			logger.LogError(ctx, fmt.Sprintf("Fix null mj_id task error: %v", err))
-		} else {
-			logger.LogInfo(ctx, fmt.Sprintf("Fix null mj_id task success: %v", nullTaskIds))
+		byID := taskM[task.ChannelId]
+		if byID == nil {
+			byID = make(map[string][]*model.Midjourney)
+			taskM[task.ChannelId] = byID
 		}
-	}
-	
-	if len(taskChannelM) == 0 {
-		return map[string]interface{}{
-			"total_tasks":        totalTasks,
-			"null_tasks_fixed":   len(nullTaskIds),
-			"processed_channels": 0,
+		if len(byID[task.MjId]) == 0 {
+			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], task.MjId)
 		}
+		byID[task.MjId] = append(byID[task.MjId], task)
 	}
-
 	processedChannels := 0
 	totalChannels := len(taskChannelM)
 	updatedTasks := 0
 	failedChannels := 0
-	
+
 	for channelId, taskIds := range taskChannelM {
 		if ctx.Err() != nil {
 			return map[string]interface{}{
@@ -371,34 +179,21 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, reportProgress func(proces
 		}
 
 		logger.LogInfo(ctx, fmt.Sprintf("渠道 #%d 未完成的任务有: %d", channelId, len(taskIds)))
-		
+
 		midjourneyChannel, err := model.RequirePlatformChannel(model.CacheGetChannel(channelId))
-		if err == model.ErrPlatformChannelRequired {
-			processedChannels++
-			reportProgress(processedChannels, totalChannels)
-			continue
-		}
-		if err != nil {
-			logger.LogError(ctx, fmt.Sprintf("CacheGetChannel: %v", err))
-			err := model.MjBulkUpdate(taskIds, map[string]any{
-				"fail_reason": fmt.Sprintf("获取渠道信息失败，请联系管理员，渠道ID：%d", channelId),
-				"status":      "FAILURE",
-				"progress":    "100%",
-			})
-			if err != nil {
-				logger.LogInfo(ctx, fmt.Sprintf("UpdateMidjourneyTask error: %v", err))
-			}
+		if err != nil || midjourneyChannel == nil || midjourneyChannel.BaseURL == nil {
+			logger.LogError(ctx, fmt.Sprintf("Midjourney channel %d unavailable, retry later: %v", channelId, err))
 			failedChannels++
 			processedChannels++
 			reportProgress(processedChannels, totalChannels)
 			continue
 		}
-		
+
 		requestUrl := fmt.Sprintf("%s/mj/task/list-by-condition", *midjourneyChannel.BaseURL)
-		body, _ := json.Marshal(map[string]any{
+		body, _ := common.Marshal(map[string]any{
 			"ids": taskIds,
 		})
-		
+
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestUrl, bytes.NewBuffer(body))
 		if err != nil {
 			logger.LogError(ctx, fmt.Sprintf("NewRequest error: %v", err))
@@ -407,10 +202,10 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, reportProgress func(proces
 			reportProgress(processedChannels, totalChannels)
 			continue
 		}
-		
+
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("mj-api-secret", midjourneyChannel.Key)
-		
+
 		client := &http.Client{Timeout: 30 * time.Second}
 		resp, err := client.Do(req)
 		if err != nil {
@@ -420,17 +215,18 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, reportProgress func(proces
 			reportProgress(processedChannels, totalChannels)
 			continue
 		}
-		defer resp.Body.Close()
-		
+
 		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
 			logger.LogError(ctx, fmt.Sprintf("HTTP status error: %d", resp.StatusCode))
 			failedChannels++
 			processedChannels++
 			reportProgress(processedChannels, totalChannels)
 			continue
 		}
-		
+
 		responseBody, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
 		if err != nil {
 			logger.LogError(ctx, fmt.Sprintf("ReadAll error: %v", err))
 			failedChannels++
@@ -438,9 +234,9 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, reportProgress func(proces
 			reportProgress(processedChannels, totalChannels)
 			continue
 		}
-		
+
 		var responseItems []dto.MidjourneyDto
-		err = json.Unmarshal(responseBody, &responseItems)
+		err = common.Unmarshal(responseBody, &responseItems)
 		if err != nil {
 			logger.LogError(ctx, fmt.Sprintf("Unmarshal error: %v", err))
 			failedChannels++
@@ -448,94 +244,74 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, reportProgress func(proces
 			reportProgress(processedChannels, totalChannels)
 			continue
 		}
-		
-		for _, responseItem := range responseItems {
-			task := taskM[responseItem.MjId]
-			if task == nil {
-				continue
-			}
 
-			useTime := (time.Now().UnixNano() / int64(time.Millisecond)) - task.SubmitTime
-			// 如果时间超过一小时，且进度不是100%，则认为任务失败
-			if useTime > 3600000 && task.Progress != "100%" {
-				responseItem.FailReason = "上游任务超时（超过1小时）"
-				responseItem.Status = "FAILURE"
+		// Conflicting statuses are not proof of failure. Keep these rows open.
+		unique := make(map[string]dto.MidjourneyDto)
+		conflict := make(map[string]bool)
+		for _, item := range responseItems {
+			if prev, ok := unique[item.MjId]; ok && prev.Status != item.Status {
+				conflict[item.MjId] = true
 			}
-			if !checkMjTaskNeedUpdate(task, responseItem) {
-				continue
-			}
-			preStatus := task.Status
-			task.Code = 1
-			task.Progress = responseItem.Progress
-			task.PromptEn = responseItem.PromptEn
-			task.State = responseItem.State
-			task.SubmitTime = responseItem.SubmitTime
-			task.StartTime = responseItem.StartTime
-			task.FinishTime = responseItem.FinishTime
-			task.ImageUrl = responseItem.ImageUrl
-			task.Status = responseItem.Status
-			task.FailReason = responseItem.FailReason
-			if responseItem.Properties != nil {
-				propertiesStr, _ := json.Marshal(responseItem.Properties)
-				task.Properties = string(propertiesStr)
-			}
-			if responseItem.Buttons != nil {
-				buttonStr, _ := json.Marshal(responseItem.Buttons)
-				task.Buttons = string(buttonStr)
-			}
-			task.VideoUrl = responseItem.VideoUrl
-
-			if responseItem.VideoUrls != nil && len(responseItem.VideoUrls) > 0 {
-				videoUrlsStr, err := json.Marshal(responseItem.VideoUrls)
-				if err != nil {
-					logger.LogError(ctx, fmt.Sprintf("序列化 VideoUrls 失败: %v", err))
-					task.VideoUrls = "[]"
-				} else {
-					task.VideoUrls = string(videoUrlsStr)
-				}
-			} else {
-				task.VideoUrls = ""
-			}
-
-			shouldReturnQuota := false
-			if (task.Progress != "100%" && responseItem.FailReason != "") || (task.Progress == "100%" && task.Status == "FAILURE") {
-				logger.LogInfo(ctx, task.MjId+" 构建失败，"+task.FailReason)
-				task.Progress = "100%"
-				if task.Quota != 0 {
-					shouldReturnQuota = true
-				}
-			}
-			won, err := task.UpdateWithStatus(preStatus)
-			if err != nil {
-				logger.LogError(ctx, "UpdateMidjourneyTask task error: "+err.Error())
-			} else if won && shouldReturnQuota {
-				err = model.IncreaseUserQuota(task.UserId, task.Quota, false)
-				if err != nil {
-					logger.LogError(ctx, "fail to increase user quota: "+err.Error())
-				}
-				model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-					UserId:    task.UserId,
-					LogType:   model.LogTypeRefund,
-					Content:   "",
-					ChannelId: task.ChannelId,
-					ModelName: service.CovertMjpActionToModelName(task.Action),
-					Quota:     task.Quota,
-					Other: map[string]interface{}{
-						"task_id": task.MjId,
-						"reason":  "构图失败",
-					},
-				})
-			}
-			updatedTasks++
+			unique[item.MjId] = item
 		}
-		
+		for id, responseItem := range unique {
+			if conflict[id] || responseItem.Status == "" || (responseItem.Progress == "100%" && responseItem.Status != "SUCCESS" && responseItem.Status != "FAILURE") {
+				continue
+			}
+			for _, task := range taskM[channelId][id] {
+				if !checkMjTaskNeedUpdate(task, responseItem) {
+					continue
+				}
+				preStatus := task.Status
+				task.Code = 1
+				task.Progress = responseItem.Progress
+				task.PromptEn = responseItem.PromptEn
+				task.State = responseItem.State
+				task.SubmitTime = responseItem.SubmitTime
+				task.StartTime = responseItem.StartTime
+				task.FinishTime = responseItem.FinishTime
+				task.ImageUrl = responseItem.ImageUrl
+				task.Status = responseItem.Status
+				task.FailReason = responseItem.FailReason
+				if responseItem.Properties != nil {
+					propertiesStr, _ := common.Marshal(responseItem.Properties)
+					task.Properties = string(propertiesStr)
+				}
+				if responseItem.Buttons != nil {
+					buttonStr, _ := common.Marshal(responseItem.Buttons)
+					task.Buttons = string(buttonStr)
+				}
+				task.VideoUrl = responseItem.VideoUrl
+
+				if responseItem.VideoUrls != nil && len(responseItem.VideoUrls) > 0 {
+					videoUrlsStr, err := common.Marshal(responseItem.VideoUrls)
+					if err != nil {
+						logger.LogError(ctx, fmt.Sprintf("序列化 VideoUrls 失败: %v", err))
+						task.VideoUrls = "[]"
+					} else {
+						task.VideoUrls = string(videoUrlsStr)
+					}
+				} else {
+					task.VideoUrls = ""
+				}
+
+				won, err := service.ApplyMidjourneyResult(ctx, task, preStatus)
+				if err != nil {
+					logger.LogError(ctx, fmt.Sprintf("Midjourney task %d: %v", task.Id, err))
+				}
+				if won {
+					updatedTasks++
+				}
+			}
+		}
+
 		processedChannels++
 		reportProgress(processedChannels, totalChannels)
 	}
 
 	return map[string]interface{}{
 		"total_tasks":        totalTasks,
-		"null_tasks_fixed":   len(nullTaskIds),
+		"null_tasks_fixed":   0,
 		"processed_channels": processedChannels,
 		"total_channels":     totalChannels,
 		"updated_tasks":      updatedTasks,
