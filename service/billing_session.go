@@ -857,6 +857,10 @@ func InsertImageTask(info *relaycommon.RelayInfo, task *model.Task) error {
 		return errors.New("image reservation already closed")
 	}
 	if err := task.InsertWithWalletReservation(info.RequestId, info.IsPlayground); err != nil {
+		if task.PrivateData.UpstreamTaskID != "" {
+			session.imageTransferred = true
+			return errors.Join(err, model.MarkImagePersistenceFailure(info.RequestId, task))
+		}
 		return err
 	}
 	session.imageTransferred = true

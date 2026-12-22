@@ -345,3 +345,21 @@ func (t *Task) InsertWithWalletReservation(requestID string, skipToken bool) err
 	}
 	return err
 }
+
+// An upstream task ID is evidence of acceptance. Preserve it for reconciliation
+// if task insertion failed. Never overwrite a successful (but unacknowledged)
+// handoff or turn an accepted job into a request-level refund.
+func MarkImagePersistenceFailure(requestID string, t *Task) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var held TaskSubmissionIssue
+		if err := lockTaskSubmission(tx, requestID, &held); err != nil {
+			return err
+		}
+		if held.Status != WalletUsageInFlight || held.UserID != t.UserId || held.TokenID != t.TokenId {
+			return nil
+		}
+		held.Status, held.PublicTaskID, held.UpstreamTaskID = TaskPersistenceFailed, t.TaskID, t.PrivateData.UpstreamTaskID
+		held.UpdatedAt = common.GetTimestamp()
+		return SaveTaskSubmissionTx(tx, &held)
+	})
+}

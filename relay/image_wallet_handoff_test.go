@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestImageWalletHandoff(t *testing.T) {
@@ -45,4 +46,25 @@ func TestImageWalletHandoff(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAcceptedImageInsertFailureDoesNotRefund(t *testing.T) {
+	c, info := setupImageReservationAccounts(t, false, false)
+	info.IsAsyncImageRequest = true
+	require.Nil(t, service.PreConsumeBilling(c, 10000, info))
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("image:fail-insert", func(tx *gorm.DB) {
+		if tx.Statement.Table == "tasks" {
+			tx.AddError(fmt.Errorf("image insert unavailable"))
+		}
+	}))
+	require.NotNil(t, insertImageAsyncTask(info, "paid-upstream", []byte("{}")))
+	require.NoError(t, info.Billing.RefundNow(c))
+	held, err := model.GetTaskSubmission(model.DB, info.RequestId)
+	require.NoError(t, err)
+	require.Equal(t, model.TaskPersistenceFailed, held.Status)
+	require.Equal(t, "paid-upstream", held.UpstreamTaskID)
+	require.Equal(t, 10000, held.ReservedQuota)
+	var u model.User
+	require.NoError(t, model.DB.First(&u, 721).Error)
+	require.Equal(t, 90000, u.Quota)
 }
