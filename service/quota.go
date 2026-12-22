@@ -377,103 +377,119 @@ func recordSubscriptionUsage(ctx *gin.Context, session *BillingSession, info *re
 		}
 		work := model.TaskSubmissionCharge{Quota: final, Log: log, Agent: frozenInfo.AgentBillingSnapshot,
 			TrackUsage: hasUsage || final > 0, ReplayedUsage: result.Replayed}
+		if session.realtimeRecorded {
+			issue.Status = model.RealtimeActive
+		}
 		return model.StageSubscriptionUsage(tx, &issue, &work)
 	})
 	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("settle subscription request %s: %v", info.RequestId, err))
 		return
 	}
-	notifyBillingSettlement(info, int(info.SubscriptionSettlement.Consumed), reserved)
+	if !info.SubscriptionSettlement.Replayed {
+		snapshot := *info
+		notifyBillingSettlement(&snapshot, int(snapshot.SubscriptionSettlement.Consumed), reserved)
+	}
 	if _, err := completeTaskSubmission(ctx, info.RequestId, ctx); err != nil {
 		logger.LogError(ctx, fmt.Sprintf("post subscription request %s: %v", info.RequestId, err))
 	}
 }
 
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
-	if relayInfo.PriceData.UsePrice || relayInfo.UsePrice || relayInfo.BillingSource == BillingSourceUserOwnedProvider {
+	if relayInfo.BillingSource == BillingSourceUserOwnedProvider {
 		return nil
 	}
-	userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
-	if err != nil {
-		return err
+	if relayInfo.ChannelMeta == nil {
+		relayInfo.ChannelMeta = &relaycommon.ChannelMeta{}
 	}
-
-	token, err := model.GetTokenByKey(common.NormalizeTokenKey(relayInfo.TokenKey), false)
-	if err != nil {
-		return err
-	}
-
-	modelName := relayInfo.OriginModelName
-	textInputTokens := usage.InputTokenDetails.TextTokens
-	textOutTokens := usage.OutputTokenDetails.TextTokens
-	audioInputTokens := usage.InputTokenDetails.AudioTokens
-	audioOutTokens := usage.OutputTokenDetails.AudioTokens
-	modelRatio, _, _ := ratio_setting.GetModelRatio(modelName)
-
-	autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup)
-	if exists {
-		logger.LogDebug(ctx, "final group: %s", autoGroup)
-		relayInfo.UsingGroup = autoGroup.(string)
-	}
-
-	groupRatio := agentservice.ResolveGroupRatio(ctx, relayInfo.AgentContext, relayInfo.UserGroup, relayInfo.TokenGroup, relayInfo.UsingGroup, relayInfo.OriginModelName)
-	if agentGroup, ok := agentservice.ResolveGroup(relayInfo.AgentContext, relayInfo.UsingGroup); ok {
-		relayInfo.UsingGroup = agentGroup.SystemGroupName
-	}
-	if autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup); exists {
-		if group, ok := autoGroup.(string); ok && group != "" {
-			relayInfo.UsingGroup = group
+	if relayInfo.Billing == nil {
+		if relayInfo.UsePrice || relayInfo.PriceData.UsePrice {
+			return nil
+		}
+		relayInfo.WalletUsageRequest, relayInfo.ForcePreConsume = true, true
+		if err := PreConsumeBilling(ctx, 0, relayInfo); err != nil {
+			return err
 		}
 	}
-	relayInfo.AgentBillingSnapshot = groupRatio.Snapshot
-	relayInfo.PriceData.GroupRatioInfo = types.GroupRatioInfo{
-		GroupRatio:        groupRatio.GroupRatio,
-		GroupSpecialRatio: groupRatio.GroupSpecialRatio,
-		HasSpecialRatio:   groupRatio.HasSpecialRatio,
-		BaseGroupRatio:    groupRatio.BaseGroupRatio,
-		AgentGroupRatio:   groupRatio.AgentGroupRatio,
-		HasAgentRatio:     groupRatio.HasAgentRatio,
-		Source:            groupRatio.Source,
+	session, ok := relayInfo.Billing.(*BillingSession)
+	if !ok {
+		return errors.New("missing realtime billing session")
 	}
-	relayInfo.PriceData.ModelRatio = modelRatio
-	relayInfo.PriceData.UsePrice = relayInfo.UsePrice
+	if !relayInfo.PriceData.UsePrice && !relayInfo.UsePrice {
+		modelRatio, _, _ := ratio_setting.GetModelRatio(relayInfo.OriginModelName)
+		autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup)
+		if exists {
+			logger.LogDebug(ctx, "final group: %s", autoGroup)
+			relayInfo.UsingGroup = autoGroup.(string)
+		}
 
-	quotaInfo := QuotaInfo{
-		InputDetails: TokenDetails{
-			TextTokens:  textInputTokens,
-			AudioTokens: audioInputTokens,
-		},
-		OutputDetails: TokenDetails{
-			TextTokens:  textOutTokens,
-			AudioTokens: audioOutTokens,
-		},
-		ModelName:  modelName,
-		UsePrice:   relayInfo.UsePrice,
-		ModelRatio: modelRatio,
-		GroupRatio: groupRatio.GroupRatio,
+		groupRatio := agentservice.ResolveGroupRatio(ctx, relayInfo.AgentContext, relayInfo.UserGroup, relayInfo.TokenGroup, relayInfo.UsingGroup, relayInfo.OriginModelName)
+		if agentGroup, ok := agentservice.ResolveGroup(relayInfo.AgentContext, relayInfo.UsingGroup); ok {
+			relayInfo.UsingGroup = agentGroup.SystemGroupName
+		}
+		if autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup); exists {
+			if group, ok := autoGroup.(string); ok && group != "" {
+				relayInfo.UsingGroup = group
+			}
+		}
+		relayInfo.AgentBillingSnapshot = groupRatio.Snapshot
+		relayInfo.PriceData.GroupRatioInfo = types.GroupRatioInfo{
+			GroupRatio:        groupRatio.GroupRatio,
+			GroupSpecialRatio: groupRatio.GroupSpecialRatio,
+			HasSpecialRatio:   groupRatio.HasSpecialRatio,
+			BaseGroupRatio:    groupRatio.BaseGroupRatio,
+			AgentGroupRatio:   groupRatio.AgentGroupRatio,
+			HasAgentRatio:     groupRatio.HasAgentRatio,
+			Source:            groupRatio.Source,
+		}
+		relayInfo.PriceData.ModelRatio = modelRatio
+		relayInfo.PriceData.UsePrice = relayInfo.UsePrice
 	}
-
-	quota, clamp := calculateAudioQuota(quotaInfo)
-	noteQuotaClamp(relayInfo, clamp)
-
-	if userQuota < quota {
-		return fmt.Errorf("user quota is not enough, user quota: %s, need quota: %s", logger.FormatQuota(userQuota), logger.FormatQuota(quota))
+	modelName := relayInfo.OriginModelName
+	if relayInfo.ChannelMeta != nil && relayInfo.UpstreamModelName != "" {
+		modelName = relayInfo.UpstreamModelName
 	}
-
-	if !token.UnlimitedQuota && token.RemainQuota < quota {
-		return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
+	params := realtimeConsumption(ctx, relayInfo, modelName, usage, "")
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.settled || session.refunded || session.refundRequested {
+		return errors.New("closed realtime request")
 	}
-
-	err = PostConsumeQuota(relayInfo, quota, 0, false)
-	if err != nil {
+	if params.Quota < 0 {
+		return errors.New("invalid realtime quota")
+	}
+	// Save evidence before growing the hold. The receipt stores the actual
+	// amount reserved, so a crash on either side of Reserve cannot debit twice.
+	agentservice.UpdateBillingSnapshotQuota(relayInfo.AgentBillingSnapshot, params.Quota)
+	appendSettlementInfo(relayInfo, params.Other)
+	appendChannelCostInfo(params.Other, relayInfo, params.Quota)
+	params.Force = relayInfo.AgentBillingSnapshot != nil || relayInfo.SubscriptionId > 0 && params.Quota > session.preConsumedQuota
+	log := model.PrepareConsumeLog(ctx, relayInfo.UserId, params)
+	if log != nil {
+		log.RequestId = relayInfo.RequestId
+	}
+	work := model.TaskSubmissionCharge{Log: log, Quota: params.Quota, Agent: relayInfo.AgentBillingSnapshot, TrackUsage: usage.TotalTokens > 0, SkipToken: relayInfo.IsPlayground}
+	if sub, ok := session.funding.(*SubscriptionFunding); ok {
+		work.SubscriptionHold = &sub.hold
+	}
+	issue := model.TaskSubmissionIssue{RequestID: relayInfo.RequestId, UserID: relayInfo.UserId, TokenID: relayInfo.TokenId, ChannelID: params.ChannelId, ModelName: modelName, SubscriptionID: relayInfo.SubscriptionId, FundingSource: session.funding.Source(), ReservedQuota: session.preConsumedQuota, TokenQuota: session.tokenConsumed}
+	if err := model.SaveRealtimeUsage(issue, work); err != nil {
 		return err
 	}
-	logger.LogInfo(ctx, "realtime streaming consume quota success, quota: "+fmt.Sprintf("%d", quota))
-	return nil
+	session.realtimeRecorded = true
+	if relayInfo.PriceData.UsePrice || relayInfo.UsePrice {
+		return nil
+	}
+	return session.reserveLocked(params.Quota)
 }
 
 func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelName string,
 	usage *dto.RealtimeUsage, extraContent string) {
+	params := realtimeConsumption(ctx, relayInfo, modelName, usage, extraContent)
+	recordRelayUsage(ctx, relayInfo, params, usage.TotalTokens > 0)
+}
+
+func realtimeConsumption(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelName string, usage *dto.RealtimeUsage, extraContent string) model.RecordConsumeLogParams {
 
 	var tieredResult *billingexpr.TieredResult
 	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, billingexpr.TokenParams{
@@ -555,7 +571,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
-	recordRelayUsage(ctx, relayInfo, model.RecordConsumeLogParams{
+	return model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.InputTokens,
 		CompletionTokens: usage.OutputTokens,
@@ -568,7 +584,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		IsStream:         relayInfo.IsStream,
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
-	}, totalTokens > 0)
+	}
 }
 
 func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData) int {

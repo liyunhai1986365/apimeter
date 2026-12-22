@@ -27,6 +27,7 @@ import (
 // BillingSession 封装单次请求的预扣费/结算/退款生命周期。
 // 实现 relaycommon.BillingSettler 接口。
 type BillingSession struct {
+	realtimeRecorded    bool
 	imageTransferred    bool // The task now owns the reservation and its refund.
 	freeWalletAdmission bool // A free route may later retry on a paid group.
 	walletUsage         bool // The request owns a durable synchronous wallet reservation.

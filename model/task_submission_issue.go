@@ -145,7 +145,10 @@ func (issue *TaskSubmissionIssue) finishWalletUsageTx(tx *gorm.DB) error {
 		return fmt.Errorf("%w: different funding account", errWalletOutcomeConflict)
 	}
 	switch stored.Status {
-	case WalletUsageInFlight:
+	case WalletUsageInFlight, RealtimeActive:
+		if stored.Status == RealtimeActive && issue.Status != WalletUsagePending {
+			return errWalletOutcomeConflict
+		}
 		stored.ChannelID, stored.ModelName = issue.ChannelID, issue.ModelName
 		stored.Status, stored.ChargeData = issue.Status, issue.ChargeData
 		stored.NextRetryAt, stored.UpdatedAt = 0, common.GetTimestamp()
@@ -221,7 +224,7 @@ func (issue *TaskSubmissionIssue) recordTx(tx *gorm.DB, charge *TaskSubmissionCh
 
 func HasPendingTaskRefunds() bool {
 	var row SystemTask
-	return dueTaskIssues(DB, RecoverableTaskIssueStatuses()).Select("id").Limit(1).Find(&row).RowsAffected > 0 || hasWalletOutcome()
+	return dueTaskIssues(DB, append(RecoverableTaskIssueStatuses(), RealtimeActive)).Select("id").Limit(1).Find(&row).RowsAffected > 0 || hasWalletOutcome()
 }
 
 func RecoverableTaskIssueStatuses() []string {

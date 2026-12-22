@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -168,7 +169,8 @@ func TestRealtimeDisconnectDoesNotRetryFailedUsage(t *testing.T) {
 }
 
 func TestRealtimeWalletDebitOnDisconnect(t *testing.T) {
-	oldDB := model.DB
+	oldDB, oldLog, oldEnabled := model.DB, model.LOG_DB, common.LogConsumeEnabled
+	t.Cleanup(func() { model.LOG_DB, common.LogConsumeEnabled = oldLog, oldEnabled })
 	oldModels := ratio_setting.ModelRatio2JSONString()
 	oldGroups := ratio_setting.GroupRatio2JSONString()
 	t.Cleanup(func() {
@@ -190,12 +192,12 @@ func TestRealtimeWalletDebitOnDisconnect(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 			require.NoError(t, err)
-			model.DB = db
+			model.DB, model.LOG_DB, common.LogConsumeEnabled = db, db, true
 			pool, err := db.DB()
 			require.NoError(t, err)
 			pool.SetMaxOpenConns(1)
 			defer pool.Close()
-			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.SystemTask{}, &model.Channel{}, &model.Log{}, &model.BillingUsageItem{}, &model.AccountLedgerEntry{}, &model.BillingStatementEvent{}))
 			require.NoError(t, db.Create(&model.User{Id: 1, Username: "test-user", Quota: 10000, Group: "default", Status: common.UserStatusEnabled}).Error)
 			require.NoError(t, db.Create(&model.Token{Id: 2, UserId: 1, Key: "ws-check", Name: "test", RemainQuota: 10000, Status: common.TokenStatusEnabled}).Error)
 			var attempts atomic.Int32
@@ -216,11 +218,20 @@ func TestRealtimeWalletDebitOnDisconnect(t *testing.T) {
 				UserGroup: "default", UsingGroup: "default", TokenGroup: "default", OriginModelName: "ws-check",
 				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "ws-check"},
 			}
+			if !tc.failToken {
+				info.ForcePreConsume, info.WalletUsageRequest, info.RequestId, info.StartTime = true, true, common.NewRequestId(), time.Now()
+				c.Set(common.RequestIdKey, info.RequestId)
+				require.Nil(t, service.PreConsumeBilling(c, 40, info))
+			}
 			result := make(chan *dto.RealtimeUsage, 1)
 			go func() { _, usage := OpenaiRealtimeHandler(c, info); result <- usage }()
 			for i := 0; i < tc.turns; i++ {
-				require.NoError(t, target.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.done","response":{"usage":{"total_tokens":100,"input_tokens":100,"input_token_details":{"text_tokens":100}}}}`)))
-				if !tc.failToken {
+				for n := 0; n < 2; n++ {
+					row := fmt.Sprintf(`{"type":"response.done","event_id":"%d-%d","response":{"id":"turn-%d","usage":{"total_tokens":100,"input_tokens":100,"input_token_details":{"text_tokens":100}}}}`, i, n, i)
+					require.NoError(t, target.WriteMessage(websocket.TextMessage, []byte(row)))
+					if tc.failToken {
+						break
+					}
 					_, _, err = client.ReadMessage()
 					require.NoError(t, err)
 				}
@@ -231,6 +242,13 @@ func TestRealtimeWalletDebitOnDisconnect(t *testing.T) {
 			select {
 			case usage := <-result:
 				require.EqualValues(t, tc.turns*100, usage.TotalTokens)
+				if !tc.failToken {
+					service.PostWssConsumeQuota(c, info, "ws-check", usage, "")
+					var logs []model.Log
+					require.NoError(t, db.Find(&logs).Error)
+					require.Len(t, logs, 1)
+					require.Equal(t, tc.turns*100, logs[0].Quota)
+				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("handler did not exit after settlement")
 			}
@@ -238,9 +256,16 @@ func TestRealtimeWalletDebitOnDisconnect(t *testing.T) {
 			var token model.Token
 			require.NoError(t, db.First(&user, 1).Error)
 			require.NoError(t, db.First(&token, 2).Error)
-			require.EqualValues(t, tc.turns, attempts.Load())
-			require.Equal(t, 10000-tc.turns*100, user.Quota)
+			expected := tc.turns
 			if !tc.failToken {
+				expected++
+			} // plus the initial reservation
+			require.EqualValues(t, expected, attempts.Load())
+			require.Equal(t, user.Quota, token.RemainQuota)
+			if tc.failToken {
+				require.Equal(t, 10000, user.Quota)
+			} else {
+				require.Equal(t, 10000-tc.turns*100, user.Quota)
 				require.Equal(t, user.Quota, token.RemainQuota)
 				require.Equal(t, tc.turns*100, token.UsedQuota)
 			}
@@ -286,4 +311,24 @@ func TestRealtimeLocalEstimateIsDetachedOnce(t *testing.T) {
 	_, err = accounting.record(c, info, dto.RealtimeEvent{Type: dto.RealtimeEventTypeResponseDone}, false)
 	require.Error(t, err)
 	require.EqualValues(t, 5, accounting.local.TotalTokens)
+}
+
+func TestRealtimeResponseIdentityScopedToConnection(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{}
+	for range 2 {
+		var accounting realtimeAccounting
+		for i, payload := range []string{
+			`{"type":"response.done","event_id":"a","response":{"id":"turn1","usage":{"total_tokens":100}}}`,
+			`{"type":"response.done","event_id":"b","response":{"id":"turn1","usage":{"total_tokens":100}}}`,
+			`{"type":"response.done","event_id":"c","response":{"usage":{"total_tokens":80}}}`,
+			`{"type":"response.done","event_id":"c","response":{"usage":{"total_tokens":80}}}`,
+		} {
+			var event dto.RealtimeEvent
+			require.NoError(t, common.UnmarshalJsonStr(payload, &event))
+			usage, err := accounting.record(c, info, event, false)
+			require.NoError(t, err)
+			require.Equal(t, i%2 == 0, usage != nil)
+		}
+	}
 }

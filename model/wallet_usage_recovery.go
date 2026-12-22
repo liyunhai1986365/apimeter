@@ -56,7 +56,7 @@ func saveWalletOutcome(issue *TaskSubmissionIssue) error {
 // Avoid log database scans during idle polling and ordinary task recovery.
 func hasInFlightWalletUsage(ctx context.Context) bool {
 	var row SystemTask
-	return submissionRows(DB.WithContext(ctx)).Where("status = ?", WalletUsageInFlight).Select("id").Limit(1).Find(&row).RowsAffected > 0
+	return submissionRows(DB.WithContext(ctx)).Where("status IN ?", []string{WalletUsageInFlight, RealtimeActive}).Select("id").Limit(1).Find(&row).RowsAffected > 0
 }
 
 func hasWalletOutcome() bool {

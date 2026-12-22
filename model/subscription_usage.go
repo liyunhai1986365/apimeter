@@ -28,6 +28,17 @@ func StageSubscriptionUsage(tx *gorm.DB, issue *TaskSubmissionIssue, work *TaskS
 	if err != nil {
 		return err
 	}
+	if issue.Status == RealtimeActive && !work.ReplayedUsage {
+		var saved TaskSubmissionIssue
+		if err := lockTaskSubmission(tx, issue.RequestID, &saved); err != nil {
+			return err
+		}
+		if saved.Status != RealtimeActive || saved.UserID != issue.UserID || saved.TokenID != issue.TokenID || saved.SubscriptionID != issue.SubscriptionID {
+			return gorm.ErrRecordNotFound
+		}
+		saved.Status, saved.ChargeData, saved.NextRetryAt = SubscriptionUsagePending, string(data), 0
+		return SaveTaskSubmissionTx(tx, &saved)
+	}
 	issue.Status, issue.ChargeData = SubscriptionUsagePending, string(data)
 	if !work.ReplayedUsage {
 		// A pending refund already owns the request. Fail the enclosing

@@ -395,6 +395,10 @@ func reserveSubmission(issue *TaskSubmissionIssue, previous int, tokenKey string
 			if err := lockTaskSubmission(tx, issue.RequestID, &saved); err != nil {
 				return err
 			}
+			if walletUsage && saved.Status == RealtimeActive {
+				issue.Status, issue.NextRetryAt = saved.Status, saved.NextRetryAt
+				allowDebt = false
+			}
 			if saved.Status != issue.Status || saved.ReservedQuota != previous || saved.UserID != issue.UserID || saved.TokenID != issue.TokenID {
 				return errors.New("task reservation already transferred")
 			}

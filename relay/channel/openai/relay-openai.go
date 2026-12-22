@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -550,8 +552,9 @@ func streamTTSResponse(c *gin.Context, resp *http.Response) {
 // Each direction has its own reader and writer. Only the running token
 // estimate and session settings are shared between the two readers.
 type realtimeAccounting struct {
-	mu    sync.Mutex
-	local dto.RealtimeUsage
+	mu        sync.Mutex
+	local     dto.RealtimeUsage
+	completed map[[32]byte]struct{}
 }
 
 func (a *realtimeAccounting) record(c *gin.Context, info *relaycommon.RelayInfo, event dto.RealtimeEvent, fromClient bool) (*dto.RealtimeUsage, error) {
@@ -562,6 +565,20 @@ func (a *realtimeAccounting) record(c *gin.Context, info *relaycommon.RelayInfo,
 	if done {
 		if event.Response == nil {
 			return nil, fmt.Errorf("missing realtime response")
+		}
+		key, prefix := event.Response.ID, "response:"
+		if key == "" && event.EventId != "" {
+			key, prefix = event.EventId, "event:"
+		}
+		if key != "" {
+			if a.completed == nil {
+				a.completed = make(map[[32]byte]struct{})
+			}
+			id := sha256.Sum256([]byte(prefix + key))
+			if _, duplicate := a.completed[id]; duplicate {
+				return nil, nil
+			}
+			a.completed[id] = struct{}{}
 		}
 		if event.Response.Usage != nil {
 			// Upstream usage supersedes the local estimate for this turn.
@@ -610,6 +627,9 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 		return types.NewError(fmt.Errorf("invalid websocket connection"), types.ErrorCodeBadResponse), nil
 	}
 	info.IsStream = true
+	if info.Billing != nil {
+		defer model.MaintainRealtimeLease(info.RequestId)()
+	}
 	var accounting realtimeAccounting
 	sumUsage := &dto.RealtimeUsage{}
 	finished := make(chan error, 2)
@@ -691,9 +711,8 @@ func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.R
 	totalUsage.InputTokenDetails.AudioTokens += usage.InputTokenDetails.AudioTokens
 	totalUsage.OutputTokenDetails.TextTokens += usage.OutputTokenDetails.TextTokens
 	totalUsage.OutputTokenDetails.AudioTokens += usage.OutputTokenDetails.AudioTokens
-	// clear usage
-	err := service.PreWssConsumeQuota(ctx, info, usage)
-	return err
+	// Reserve only the difference from the amount held for this connection.
+	return service.PreWssConsumeQuota(ctx, info, totalUsage)
 }
 
 // OpenaiHandlerWithUsage is shared by the OpenAI and xAI image adaptors.

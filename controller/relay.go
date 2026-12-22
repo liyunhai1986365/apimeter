@@ -169,6 +169,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.ForcePreConsume = true
 	}
 	relayInfo.WalletUsageRequest = true
+	if relayFormat == types.RelayFormatOpenAIRealtime {
+		relayInfo.ForcePreConsume = true
+	}
 
 	generalSettings := operation_setting.GetGeneralSetting()
 	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {

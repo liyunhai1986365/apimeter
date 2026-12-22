@@ -1,0 +1,112 @@
+package relay
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRealtimeCumulativeSettlement(t *testing.T) {
+	oldLog := common.LogConsumeEnabled
+	t.Cleanup(func() { common.LogConsumeEnabled = oldLog })
+	oldGroups, oldRatios := ratio_setting.GroupRatio2JSONString(), ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups))
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(oldRatios))
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"ws-finance":1}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+	for _, sub := range []bool{false, true} {
+		for _, mode := range []string{"normal", "lost", "fixed", "fixed-lost", "insufficient", "insufficient-lost"} {
+			t.Run(fmt.Sprintf("sub=%t/%s", sub, mode), func(t *testing.T) {
+				c, info := setupImageReservationAccounts(t, sub, sub)
+				common.LogConsumeEnabled = true
+				common.BatchUpdateEnabled = mode != "normal"
+				info.StartTime = time.Now()
+				if mode == "insufficient" {
+					info.UserSetting.QuotaNotifyState = map[string]int{dto.NotifyTypeQuotaExceed + "_insufficient": 0}
+				}
+				info.WalletUsageRequest = true
+				info.UserGroup, info.UsingGroup, info.TokenGroup = "default", "default", "default"
+				info.OriginModelName, info.UpstreamModelName = "ws-finance", "ws-finance"
+				info.PriceData.UsePrice = mode == "fixed" || mode == "fixed-lost"
+				info.PriceData.ModelPrice = 60 / float64(common.QuotaPerUnit)
+				c.Set(common.RequestIdKey, info.RequestId)
+				db := model.DB
+				require.NoError(t, db.AutoMigrate(&model.BillingStatementEvent{}, &model.AccountLedgerEntry{}))
+				require.Nil(t, service.PreConsumeBilling(c, 40, info))
+				usage := &dto.RealtimeUsage{}
+				for _, n := range []int{100, 200, 300} {
+					usage.TotalTokens, usage.InputTokens, usage.InputTokenDetails.TextTokens = n, n, n
+					require.NoError(t, service.PreWssConsumeQuota(c, info, usage))
+				}
+				want := 300
+				if info.PriceData.UsePrice {
+					want = 60
+				}
+				if mode == "insufficient" || mode == "insufficient-lost" {
+					usage.TotalTokens, usage.InputTokens, usage.InputTokenDetails.TextTokens = 100001, 100001, 100001
+					require.Error(t, service.PreWssConsumeQuota(c, info, usage))
+					var k model.Token
+					require.NoError(t, db.First(&k, 722).Error)
+					require.Equal(t, 99700, k.RemainQuota)
+					// Already delivered wallet usage can incur debt. Subscription
+					// overages must keep the paid hold and record the shortfall.
+					if !sub {
+						want = 100001
+					}
+
+				}
+				if mode == "lost" || mode == "fixed-lost" || mode == "insufficient-lost" {
+					require.NoError(t, service.RetryTaskSubmissionAccounting(t.Context(), 10))
+					var count int64
+					require.NoError(t, db.Model(&model.Log{}).Count(&count).Error)
+					require.Zero(t, count)
+					require.NoError(t, db.Model(&model.SystemTask{}).Where("status = ?", model.RealtimeActive).UpdateColumn("updated_at", 0).Error)
+					require.True(t, model.HasPendingTaskRefunds())
+				} else {
+					for range 2 {
+						service.PostWssConsumeQuota(c, info, "ws-finance", usage, "")
+					}
+				}
+				for range 2 {
+					require.NoError(t, service.RetryTaskSubmissionAccounting(t.Context(), 10))
+				}
+				var u model.User
+				var k model.Token
+				var logs []model.Log
+				var items []model.BillingUsageItem
+				require.NoError(t, db.First(&u, 721).Error)
+				require.NoError(t, db.First(&k, 722).Error)
+				require.Equal(t, 100000-want, k.RemainQuota)
+				require.Equal(t, want, k.UsedQuota)
+				if sub {
+					var plan model.UserSubscription
+					require.NoError(t, db.First(&plan, 725).Error)
+					require.EqualValues(t, want, plan.AmountUsed)
+					require.Equal(t, 100000, u.Quota)
+				} else {
+					require.Equal(t, 100000-want, u.Quota)
+				}
+				require.Equal(t, want, u.UsedQuota)
+				require.Equal(t, 1, u.RequestCount)
+				require.NoError(t, db.Find(&logs).Error)
+				require.Len(t, logs, 1)
+				if sub && want == 300 && usage.TotalTokens > 100000 {
+					require.Contains(t, logs[0].Other, `"uncollected_quota":99701`)
+				}
+				require.Equal(t, want, logs[0].Quota)
+				require.NoError(t, db.Find(&items).Error)
+				require.Len(t, items, 1)
+				require.EqualValues(t, want, items[0].SettlementAmount)
+			})
+		}
+	}
+}
