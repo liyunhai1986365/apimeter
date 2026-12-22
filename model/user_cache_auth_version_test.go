@@ -111,13 +111,13 @@ func testCreditBeforeFirstUserCacheUpgrade(t *testing.T, schema int) {
 	done, err := RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
 	require.NoError(t, err)
 	require.False(t, done)
-	require.Equal(t, 150, getUserQuotaFromDB(t, user.Id), "the 30 debit is still queued")
+	require.Equal(t, 120, getUserQuotaFromDB(t, user.Id), "the 30 debit is durable")
 
 	cached, err := GetUserCache(user.Id)
 	require.NoError(t, err)
 	require.Equal(t, userCacheSchemaVersion, cached.CacheSchema)
 	require.Equal(t, cached.AuthVersion, cached.SubaccountAuthVersion)
-	require.Equal(t, 120, cached.Quota, "first upgraded read includes both the credit and the queued debit")
+	require.Equal(t, 120, cached.Quota, "first upgraded read includes both the credit and the durable debit")
 	batchUpdate()
 	require.Equal(t, cached.Quota, getUserQuotaFromDB(t, user.Id))
 }

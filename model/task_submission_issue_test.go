@@ -47,7 +47,7 @@ func TestTaskRefundWithRedisAndBatchedChatDebits(t *testing.T) {
 			token := Token{UserId: user.Id, Key: common.GetRandomString(32), RemainQuota: 100, UnlimitedQuota: unlimited}
 			require.NoError(t, DB.Create(&token).Error)
 			reserve := func(ok bool, err error) { t.Helper(); require.NoError(t, err); require.True(t, ok) }
-			// An unrelated 10-unit debit is still in the batch queue.
+			// An unrelated 10-unit debit must also survive a restart in batch mode.
 			reserve(TryReserveUserQuota(user.Id, 10))
 			reserve(TryReserveTokenQuota(token.Id, token.Key, 10, false))
 			reserve(TryReserveTaskUserQuota(user.Id, 40))
@@ -73,12 +73,12 @@ func TestTaskRefundWithRedisAndBatchedChatDebits(t *testing.T) {
 				require.Equal(t, 100-want, token.UsedQuota)
 			}
 			cacheEquals(50)
-			sqlEquals(60)
+			sqlEquals(50)
 			require.NoError(t, DB.Exec("CREATE TRIGGER fail_video_refund BEFORE UPDATE OF remain_quota ON tokens WHEN NEW.remain_quota > OLD.remain_quota BEGIN SELECT RAISE(ABORT,'test'); END").Error)
 			t.Cleanup(func() { DB.Exec("DROP TRIGGER IF EXISTS fail_video_refund") })
 			require.Error(t, RefundTaskSubmission(t.Context(), issue.RequestID))
 			cacheEquals(50)
-			sqlEquals(60)
+			sqlEquals(50)
 			require.NoError(t, DB.Exec("DROP TRIGGER fail_video_refund").Error)
 			const workers = 6
 			done := make(chan error, workers)
@@ -89,7 +89,7 @@ func TestTaskRefundWithRedisAndBatchedChatDebits(t *testing.T) {
 				require.NoError(t, <-done)
 			}
 			cacheEquals(90)
-			sqlEquals(100)
+			sqlEquals(90)
 			batchUpdate()
 			cacheEquals(90)
 			sqlEquals(90)

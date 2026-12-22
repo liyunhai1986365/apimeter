@@ -91,7 +91,7 @@ func TestImageTaskLeaseAuthFenceRollbackStillExpires(t *testing.T) {
 	reserved, err := TryReserveUserQuota(user.Id, 20)
 	require.NoError(t, err)
 	require.True(t, reserved)
-	require.Equal(t, 100, getUserQuotaFromDB(t, user.Id), "the cached balance includes a pending batch debit")
+	require.Equal(t, 80, getUserQuotaFromDB(t, user.Id), "the reservation is already durable")
 
 	rollback := errors.New("roll back auth update")
 	require.ErrorIs(t, DB.Transaction(func(tx *gorm.DB) error {

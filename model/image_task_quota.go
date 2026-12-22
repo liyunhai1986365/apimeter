@@ -128,7 +128,7 @@ func applyImageTaskQuota(accounts ImageTaskQuotaReservation, delta int, settleme
 			}
 		}
 	}
-	cacheReserved := false
+
 	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var adjustment TaskQuotaAdjustment
 		finish := func() error {
@@ -241,13 +241,13 @@ func applyImageTaskQuota(accounts ImageTaskQuotaReservation, delta int, settleme
 			if result == cacheQuotaInsufficient {
 				return fmt.Errorf("%w: insufficient token quota", ErrImageTaskTokenReservation)
 			}
-			cacheReserved = result == cacheQuotaOK
+
 		}
 		if tokenDelta == 0 || accounts.SkipToken {
 			return finish()
 		}
 		query := tx.Model(&Token{}).Where("id = ?", accounts.TokenID)
-		if !settlement && !accounts.TokenUnlimited && !cacheReserved {
+		if !settlement && !accounts.TokenUnlimited {
 			query = query.Where("remain_quota >= ?", tokenDelta)
 		}
 		result := query.Updates(map[string]any{

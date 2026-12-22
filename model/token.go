@@ -516,55 +516,9 @@ func changeTokenQuota(id int, key string, delta int) error {
 	if delta == 0 {
 		return nil
 	}
-	batch := common.BatchUpdateEnabled
-	cached := false
-	if common.RedisEnabled {
-		change := func() (cacheQuotaResult, error) {
-			return changeTokenQuotaCache(tokenQuotaDeltaScript, id, key, int64(delta), batch)
-		}
-		result, err := change()
-		if err == nil && result == cacheQuotaMiss {
-			result, err = reserveColdQuota(getTokenCacheKey(key), "token", id, -delta, change, debitTokenQuotaDB)
-			if err != nil {
-				return err
-			}
-			if result == quotaReservedInDB {
-				return nil
-			}
-			if result == cacheQuotaInsufficient {
-				return gorm.ErrRecordNotFound
-			}
-		}
-		if err != nil {
-			common.SysLog("failed to update token quota cache: " + err.Error())
-		}
-		cached = err == nil && (result == cacheQuotaOK || result == cacheQuotaWriteThrough)
-		batch = batch && result == cacheQuotaOK
-	} else if batch {
-		var token Token
-		if err := DB.Select("billing_source").First(&token, id).Error; err != nil {
-			return err
-		}
-		batch = token.BillingSource != "subscription"
-	}
-	err := persistTokenQuotaDelta(id, delta, !batch)
-	if err != nil && cached {
-		result, undoErr := cacheApplyTokenQuotaDelta(id, key, -int64(delta))
-		if undoErr != nil || result != cacheQuotaOK {
-			common.SysError(fmt.Sprintf("failed to compensate token quota change: result=%d error=%v", result, undoErr))
-		}
-	}
-	return err
-}
-
-func increaseTokenQuota(id int, quota int) (err error) {
-	err = DB.Model(&Token{}).Where("id = ?", id).Updates(
-		map[string]interface{}{
-			"remain_quota":  gorm.Expr("remain_quota + ?", quota),
-			"used_quota":    gorm.Expr("used_quota - ?", quota),
-			"accessed_time": common.GetTimestamp(),
-		},
-	).Error
+	_, err := writeBalance(getTokenCacheKey(key), "token", id, delta, false, func(db *gorm.DB) (bool, error) {
+		return debitTokenQuotaDB(db, id, -delta)
+	})
 	return err
 }
 

@@ -385,10 +385,10 @@ func TestSubscriptionResetDoesNotLoseQueuedTokenDebit(t *testing.T) {
 	require.NoError(t, err)
 
 	// A previous gateway queued this ordinary debit before the new version started.
-	result, err := cacheTryReserveTokenQuota(token.Id, token.Key, 70)
+	result, err := cacheApplyTokenQuotaDelta(token.Id, token.Key, -70)
 	require.NoError(t, err)
 	require.Equal(t, cacheQuotaOK, result)
-	addNewRecord(BatchUpdateTypeTokenQuota, token.Id, -70)
+	// Only the simulated old process still holds an unflushed debit.
 	before := int(plan.TotalAmount) - 70
 	_, err = PreConsumeUserSubscriptionForSubscription("reset-aborts", user.Id, sub.Id, "test", plan.TotalAmount+1)
 	require.ErrorIs(t, err, errQuotaCacheMutationPending)
@@ -421,7 +421,9 @@ func TestSubscriptionResetDoesNotLoseQueuedTokenDebit(t *testing.T) {
 	require.Equal(t, before, cached.RemainQuota)
 	require.Equal(t, 70, cached.UsedQuota)
 
-	batchUpdate()
+	changed, err := debitTokenQuotaDB(DB, token.Id, 70)
+	require.NoError(t, err)
+	require.True(t, changed)
 	require.Equal(t, before, getTokenFromDB(t, token.Id).RemainQuota)
 	// A failed request can also roll back after a clean marker has been placed.
 	_, err = PreConsumeUserSubscriptionForSubscription("insufficient-after-flush", user.Id, sub.Id, "test", plan.TotalAmount+1)

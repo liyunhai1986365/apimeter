@@ -320,7 +320,7 @@ func commitSubscriptionRequest(requestID, owner string, apply func(*gorm.DB, *im
 
 func reserveSubscriptionTokenTx(tx *gorm.DB, ctx context.Context, accounts ImageTaskQuotaReservation, quota int) (*imageQuotaCacheMutation, error) {
 	var guard *imageQuotaCacheMutation
-	cached := false
+
 	if common.RedisEnabled {
 		var err error
 		guard, err = beginImageQuotaCacheMutation(ctx, getTokenCacheKey(accounts.TokenKey), accounts.TokenID, "token")
@@ -334,10 +334,10 @@ func reserveSubscriptionTokenTx(tx *gorm.DB, ctx context.Context, accounts Image
 		if result == cacheQuotaInsufficient {
 			return guard, ErrImageTaskTokenReservation
 		}
-		cached = result == cacheQuotaOK
+
 	}
 	q := tx.Where("user_id = ?", accounts.UserID)
-	if !accounts.TokenUnlimited && !cached {
+	if !accounts.TokenUnlimited {
 		q = q.Where("remain_quota >= ?", quota)
 	}
 	changed, err := debitTokenQuotaDB(q, accounts.TokenID, quota)
@@ -465,12 +465,12 @@ func reserveSubmission(issue *TaskSubmissionIssue, previous int, tokenKey string
 			}
 			issue.ChargeData = string(raw)
 		} else {
-			cached, err := reserveCache(getUserCacheKey(issue.UserID), issue.UserID, "wallet", allowDebt, &walletGuard)
+			_, err := reserveCache(getUserCacheKey(issue.UserID), issue.UserID, "wallet", allowDebt, &walletGuard)
 			if err != nil {
 				return err
 			}
 			q := tx.Model(&User{}).Where("id = ?", issue.UserID)
-			if !cached && !allowDebt {
+			if !allowDebt {
 				q = q.Where("quota >= ?", delta)
 			}
 			result := q.UpdateColumn("quota", gorm.Expr("quota - ?", delta))

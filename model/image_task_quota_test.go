@@ -100,7 +100,7 @@ func TestImageTaskQuotaReservationCachedBalanceWinsOverBatchDatabase(t *testing.
 	won, err := TryReserveTokenQuota(token.Id, token.Key, 80, false)
 	require.NoError(t, err)
 	require.True(t, won)
-	require.Equal(t, 100, getTokenFromDB(t, token.Id).RemainQuota)
+	require.Equal(t, 20, getTokenFromDB(t, token.Id).RemainQuota)
 	task := Task{TaskID: common.GetRandomString(16), Status: TaskStatusInProgress, Quota: 80}
 	require.NoError(t, task.Insert())
 	version := task.ImageBase64Version
