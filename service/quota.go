@@ -379,6 +379,8 @@ func recordSubscriptionUsage(ctx *gin.Context, session *BillingSession, info *re
 			TrackUsage: hasUsage || final > 0, ReplayedUsage: result.Replayed}
 		if session.realtimeRecorded {
 			issue.Status = model.RealtimeActive
+		} else if session.tracksSubscriptionDispatch() {
+			issue.Status = model.SubscriptionInFlight
 		}
 		return model.StageSubscriptionUsage(tx, &issue, &work)
 	})

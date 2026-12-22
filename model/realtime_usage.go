@@ -38,7 +38,7 @@ func SaveRealtimeUsage(issue TaskSubmissionIssue, work TaskSubmissionCharge) err
 			if err != nil {
 				return err
 			}
-			if row.Status != "" && (row.Status != RealtimeActive || row.SubscriptionID != issue.SubscriptionID || row.TokenID != issue.TokenID) {
+			if row.Status != "" && ((row.Status != RealtimeActive && row.Status != SubscriptionInFlight && row.Status != SyncReview) || row.UserID != issue.UserID || row.SubscriptionID != issue.SubscriptionID || row.TokenID != issue.TokenID) {
 				return errors.New("realtime subscription is closed")
 			}
 			held = issue
@@ -47,7 +47,7 @@ func SaveRealtimeUsage(issue TaskSubmissionIssue, work TaskSubmissionCharge) err
 			if err := lockTaskSubmission(tx, issue.RequestID, &held); err != nil {
 				return err
 			}
-			if (held.Status != WalletUsageInFlight && held.Status != RealtimeActive) || held.UserID != issue.UserID || held.TokenID != issue.TokenID || held.FundingSource != BillingSourceWallet {
+			if (held.Status != WalletUsageInFlight && held.Status != SyncReview && held.Status != RealtimeActive) || held.UserID != issue.UserID || held.TokenID != issue.TokenID || held.FundingSource != BillingSourceWallet {
 				return errors.New("realtime wallet is closed")
 			}
 		}
@@ -119,6 +119,11 @@ func RecoverRealtimeUsage(ctx context.Context, requestID string) error {
 		accounts.TokenKey = token.Key
 	}
 	_, err = SettleSubscriptionRequestWithUsage(requestID, accounts, *work.SubscriptionHold, issue.ReservedQuota, work.Quota, func(tx *gorm.DB, result types.SubscriptionSettlement) error {
+		// Another node committed the subscription and its accounting work
+		// together. Its pending row may already have been posted and removed.
+		if result.Replayed {
+			return nil
+		}
 		var saved TaskSubmissionIssue
 		if err := lockTaskSubmission(tx, requestID, &saved); err != nil {
 			return err
@@ -133,9 +138,16 @@ func RecoverRealtimeUsage(ctx context.Context, requestID string) error {
 			if err != nil {
 				return err
 			}
+			if other == nil {
+				other = make(map[string]any)
+			}
 			other["subscription_consumed"] = result.Consumed
+			other["subscription_used"] = result.Used
+			other["subscription_total"] = result.Total
+			other["subscription_post_delta"] = result.Applied
 			other["subscription_remain"] = max(result.Total-result.Used, 0)
 			if result.Uncollected > 0 {
+				other["requested_quota"] = result.Consumed + result.Uncollected
 				other["uncollected_quota"] = result.Uncollected
 				other["settlement_error"] = "subscription_limit"
 			}

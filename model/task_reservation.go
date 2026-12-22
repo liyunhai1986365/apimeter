@@ -121,6 +121,22 @@ func ReserveSubscriptionRequest(requestID string, accounts ImageTaskQuotaReserva
 			return nil, err
 		}
 		receipt.subscriptionReceiptID = int64(sub.Hold.ReceiptID)
+		if accounts.TrackSyncDispatch {
+			if sub.reused {
+				return nil, errors.New("duplicate synchronous subscription request")
+			}
+			data, err := common.Marshal(sub.Hold)
+			if err != nil {
+				return nil, err
+			}
+			issue := TaskSubmissionIssue{RequestID: requestID, Status: SyncReady, NextRetryAt: syncDeadline(), UserID: accounts.UserID, TokenID: accounts.TokenID, FundingSource: BillingSourceSubscription, SubscriptionID: sub.UserSubscriptionId, ReservedQuota: quota, ChargeData: string(data)}
+			if !accounts.SkipToken {
+				issue.TokenQuota = quota
+			}
+			if err := CreateTaskSubmissionTx(tx, &issue); err != nil {
+				return nil, err
+			}
+		}
 		if sub.reused || accounts.SkipToken {
 			return nil, nil
 		}
@@ -354,7 +370,10 @@ func ReserveTaskSubmission(issue *TaskSubmissionIssue, previous int, tokenKey st
 // ReserveWalletUsage leaves an in-flight receipt even for a trust-bypassed
 // request. Only a retry after paid admission may reserve additional wallet debt.
 func ReserveWalletUsage(issue *TaskSubmissionIssue, previous int, tokenKey string, unlimited, skipToken, allowDebt bool) error {
-	issue.Status = WalletUsageInFlight
+	if issue.Status != SyncReady {
+		issue.Status = WalletUsageInFlight
+	}
+	issue.NextRetryAt = syncDeadline()
 	_, err := reserveSubmission(issue, previous, tokenKey, unlimited, skipToken, allowDebt)
 	return err
 }
@@ -363,7 +382,7 @@ func reserveSubmission(issue *TaskSubmissionIssue, previous int, tokenKey string
 	ctx, cancel := context.WithTimeout(context.Background(), imageQuotaTransactionTimeout)
 	defer cancel()
 	delta := issue.ReservedQuota - max(previous, 0)
-	walletUsage := issue.Status == WalletUsageInFlight && issue.FundingSource == BillingSourceWallet
+	walletUsage := (issue.Status == WalletUsageInFlight || issue.Status == SyncReady) && issue.FundingSource == BillingSourceWallet
 	if issue.RequestID == "" || delta < 0 || delta == 0 && (!walletUsage || previous >= 0) {
 		return nil, errors.New("invalid task reservation")
 	}
@@ -394,6 +413,9 @@ func reserveSubmission(issue *TaskSubmissionIssue, previous int, tokenKey string
 			var saved TaskSubmissionIssue
 			if err := lockTaskSubmission(tx, issue.RequestID, &saved); err != nil {
 				return err
+			}
+			if walletUsage && (saved.Status == SyncReady || saved.Status == SyncReview || saved.Status == WalletUsageInFlight) {
+				issue.Status = saved.Status
 			}
 			if walletUsage && saved.Status == RealtimeActive {
 				issue.Status, issue.NextRetryAt = saved.Status, saved.NextRetryAt

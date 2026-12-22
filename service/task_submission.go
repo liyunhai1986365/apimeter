@@ -211,12 +211,13 @@ func completeTaskSubmission(ctx context.Context, requestID string, c *gin.Contex
 
 func RetryTaskSubmissionAccounting(ctx context.Context, limit int) error {
 	restoreErr := model.RestoreWalletOutcomes(ctx, limit)
+	reviewErr := model.ReviewUnconfirmedUsage(ctx, limit)
 	realtimeErr := model.RetryDueSubmissionIssues(ctx, limit, []string{model.RealtimeActive}, model.RecoverRealtimeUsage)
 	postErr := model.RetryDueSubmissionIssues(ctx, limit, model.RecoverableTaskIssueStatuses(), func(ctx context.Context, id string) error {
 		_, err := completeTaskSubmission(ctx, id, nil)
 		return err
 	})
-	return errors.Join(restoreErr, realtimeErr, postErr)
+	return errors.Join(restoreErr, reviewErr, realtimeErr, postErr)
 }
 
 // The balance change and its frozen accounting work share the task CAS. A

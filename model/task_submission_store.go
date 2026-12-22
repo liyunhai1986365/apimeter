@@ -211,7 +211,7 @@ func deleteTaskSubmissionTx(tx *gorm.DB, issue *TaskSubmissionIssue) error {
 }
 
 func pendingSubscriptionRecoveries(tx *gorm.DB) *gorm.DB {
-	return submissionRows(tx).Where("status IN ? AND state <> '0'", []string{TaskRefundPending, SubscriptionUsagePending})
+	return submissionRows(tx).Where("status IN ? AND state <> '0'", []string{TaskRefundPending, SubscriptionUsagePending, SyncReady, SubscriptionInFlight, SyncReview, RealtimeActive})
 }
 
 func pendingRecoverySubscriptionIDs(tx *gorm.DB) *gorm.DB {

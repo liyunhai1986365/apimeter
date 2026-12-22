@@ -28,12 +28,12 @@ func StageSubscriptionUsage(tx *gorm.DB, issue *TaskSubmissionIssue, work *TaskS
 	if err != nil {
 		return err
 	}
-	if issue.Status == RealtimeActive && !work.ReplayedUsage {
+	if (issue.Status == RealtimeActive || issue.Status == SubscriptionInFlight) && !work.ReplayedUsage {
 		var saved TaskSubmissionIssue
 		if err := lockTaskSubmission(tx, issue.RequestID, &saved); err != nil {
 			return err
 		}
-		if saved.Status != RealtimeActive || saved.UserID != issue.UserID || saved.TokenID != issue.TokenID || saved.SubscriptionID != issue.SubscriptionID {
+		if (saved.Status != issue.Status && !(issue.Status == SubscriptionInFlight && saved.Status == SyncReview)) || saved.UserID != issue.UserID || saved.TokenID != issue.TokenID || saved.SubscriptionID != issue.SubscriptionID {
 			return gorm.ErrRecordNotFound
 		}
 		saved.Status, saved.ChargeData, saved.NextRetryAt = SubscriptionUsagePending, string(data), 0

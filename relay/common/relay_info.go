@@ -140,6 +140,7 @@ type RelayInfo struct {
 	ForcePreConsume bool
 	// WalletUsageRequest uses a request receipt through synchronous relay settlement.
 	WalletUsageRequest bool
+	TrackSyncDispatch  bool // Controller must claim the receipt before invoking an adaptor.
 	// DeliverWalletResponse releases the current attempt after its exact charge is durable.
 	DeliverWalletResponse func() `json:"-"`
 	// Billing 是计费会话，封装了预扣费/结算/退款的统一生命周期。

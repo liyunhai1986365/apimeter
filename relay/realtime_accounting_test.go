@@ -110,3 +110,46 @@ func TestRealtimeCumulativeSettlement(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncLateOutcomeAndExpiry(t *testing.T) {
+	for _, sub := range []bool{false, true} {
+		for _, refund := range []bool{false, true} {
+			t.Run(fmt.Sprintf("sub=%t/refund=%t", sub, refund), func(t *testing.T) {
+				c, info := setupImageReservationAccounts(t, sub, sub)
+				common.LogConsumeEnabled = true
+				info.TrackSyncDispatch, info.WalletUsageRequest, info.StartTime = true, true, time.Now()
+				info.PriceData.ModelPrice = 70 / float64(common.QuotaPerUnit)
+				info.OriginModelName = "ws-fixed"
+				db := model.DB
+				require.NoError(t, db.AutoMigrate(&model.BillingStatementEvent{}, &model.AccountLedgerEntry{}))
+				require.Nil(t, service.PreConsumeBilling(c, 40, info))
+				require.NoError(t, service.BeginSyncDispatch(info, 723))
+				require.NoError(t, db.Model(&model.SystemTask{}).Where("locked_by = ?", info.RequestId).UpdateColumns(map[string]any{"updated_at": 0, "created_at": 1}).Error)
+				require.NoError(t, service.RetryTaskSubmissionAccounting(t.Context(), 10))
+				receipt, err := model.GetTaskSubmission(db, info.RequestId)
+				require.NoError(t, err)
+				require.Equal(t, model.SyncReview, receipt.Status)
+				want := 70
+				if refund {
+					want = 0
+					require.NoError(t, info.Billing.RefundNow(c))
+				} else {
+					service.PostWssConsumeQuota(c, info, "ws-fixed", &dto.RealtimeUsage{TotalTokens: 10, InputTokens: 10}, "")
+				}
+				require.NoError(t, service.RetryTaskSubmissionAccounting(t.Context(), 10))
+				var k model.Token
+				require.NoError(t, db.First(&k, 722).Error)
+				require.Equal(t, 100000-want, k.RemainQuota)
+				if sub {
+					var plan model.UserSubscription
+					require.NoError(t, db.First(&plan, 725).Error)
+					require.EqualValues(t, want, plan.AmountUsed)
+				} else {
+					var u model.User
+					require.NoError(t, db.First(&u, 721).Error)
+					require.Equal(t, 100000-want, u.Quota)
+				}
+			})
+		}
+	}
+}

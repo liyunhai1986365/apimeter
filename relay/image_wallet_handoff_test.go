@@ -17,8 +17,9 @@ func TestImageWalletHandoff(t *testing.T) {
 			t.Run(fmt.Sprintf("batch=%t/local=%t", batch, local), func(t *testing.T) {
 				c, info := setupImageReservationAccounts(t, false, false)
 				common.BatchUpdateEnabled = batch
-				info.IsAsyncImageRequest = true
+				info.IsAsyncImageRequest, info.WalletUsageRequest, info.TrackSyncDispatch = true, true, true
 				require.Nil(t, service.PreConsumeBilling(c, 10000, info))
+				require.NoError(t, service.BeginSyncDispatch(info, 723))
 				receipt, err := model.GetTaskSubmission(model.DB, info.RequestId)
 				require.NoError(t, err)
 				require.Equal(t, model.WalletUsageInFlight, receipt.Status)

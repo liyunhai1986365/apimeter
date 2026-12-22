@@ -20,6 +20,7 @@ type ImageTaskQuotaReservation struct {
 	SubscriptionHold  *SubscriptionHold
 	SkipToken         bool
 	TokenUnlimited    bool
+	TrackSyncDispatch bool
 	WalletReserved    bool // An unchanged paid reservation still needs a live wallet before delivery.
 	RefundUndelivered bool // Return the original reservation even if its funding account was deleted.
 	AfterSettlement   func(*gorm.DB, TaskQuotaAdjustment) error
@@ -316,7 +317,7 @@ func (t *Task) InsertWithWalletReservation(requestID string, skipToken bool) err
 		if skipToken {
 			tokenHold = 0
 		}
-		if held.Status != WalletUsageInFlight || held.FundingSource != BillingSourceWallet ||
+		if (held.Status != WalletUsageInFlight && held.Status != SyncReview) || held.FundingSource != BillingSourceWallet ||
 			held.UserID != t.UserId || held.TokenID != t.TokenId || held.ReservedQuota != t.Quota || held.TokenQuota != tokenHold {
 			return errors.New("image task does not own an open wallet reservation")
 		}
@@ -355,7 +356,7 @@ func MarkImagePersistenceFailure(requestID string, t *Task) error {
 		if err := lockTaskSubmission(tx, requestID, &held); err != nil {
 			return err
 		}
-		if held.Status != WalletUsageInFlight || held.UserID != t.UserId || held.TokenID != t.TokenId {
+		if (held.Status != WalletUsageInFlight && held.Status != SyncReview) || held.UserID != t.UserId || held.TokenID != t.TokenId {
 			return nil
 		}
 		held.Status, held.PublicTaskID, held.UpstreamTaskID = TaskPersistenceFailed, t.TaskID, t.PrivateData.UpstreamTaskID

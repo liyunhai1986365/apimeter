@@ -147,7 +147,7 @@ func (issue *TaskSubmissionIssue) finishWalletUsageTx(tx *gorm.DB) error {
 		return fmt.Errorf("%w: different funding account", errWalletOutcomeConflict)
 	}
 	switch stored.Status {
-	case WalletUsageInFlight, RealtimeActive:
+	case SyncReady, SyncReview, WalletUsageInFlight, RealtimeActive:
 		if stored.Status == RealtimeActive && issue.Status != WalletUsagePending {
 			return errWalletOutcomeConflict
 		}
@@ -204,6 +204,10 @@ func (issue *TaskSubmissionIssue) recordTx(tx *gorm.DB, charge *TaskSubmissionCh
 		allowed := stored.Status == TaskReserved || stored.Status == TaskSubmissionUnconfirmed
 		if issue.Status == TaskRefundPending || issue.Status == ResourceChargePending {
 			allowed = stored.Status == TaskReserved || stored.Status == ResourceInFlight
+			if issue.Status == TaskRefundPending && issue.SubscriptionID > 0 && stored.SubscriptionID == issue.SubscriptionID && (stored.Status == SyncReady || stored.Status == SubscriptionInFlight || stored.Status == SyncReview) {
+				allowed = true
+				stored.ReservedQuota, stored.TokenQuota = issue.ReservedQuota, issue.TokenQuota
+			}
 		}
 		if allowed {
 			stored.Status, stored.ChannelID, stored.ModelName = issue.Status, issue.ChannelID, issue.ModelName
@@ -226,16 +230,16 @@ func (issue *TaskSubmissionIssue) recordTx(tx *gorm.DB, charge *TaskSubmissionCh
 
 func HasPendingTaskRefunds() bool {
 	var row SystemTask
-	return dueTaskIssues(DB, append(RecoverableTaskIssueStatuses(), RealtimeActive)).Select("id").Limit(1).Find(&row).RowsAffected > 0 || hasWalletOutcome()
+	return dueTaskIssues(DB, append(RecoverableTaskIssueStatuses(), RealtimeActive, WalletUsageInFlight, SubscriptionInFlight)).Select("id").Limit(1).Find(&row).RowsAffected > 0 || hasWalletOutcome()
 }
 
 func RecoverableTaskIssueStatuses() []string {
-	return []string{TaskReserved, ResourceInFlight, TaskRefundPending, TaskChargePending, TaskTerminalPending, ResourceChargePending, SubscriptionUsagePending, WalletUsagePending, MidjourneyChargePending}
+	return []string{SyncReady, TaskReserved, ResourceInFlight, TaskRefundPending, TaskChargePending, TaskTerminalPending, ResourceChargePending, SubscriptionUsagePending, WalletUsagePending, MidjourneyChargePending}
 }
 
 func dueTaskIssues(db *gorm.DB, statuses []string) *gorm.DB {
 	now := common.GetTimestamp()
-	return submissionRows(db).Where("status IN ? AND updated_at <= ? AND (status <> ? OR created_at <= ?)", statuses, now, ResourceInFlight, now-int64(taskReservationTTL/time.Second))
+	return submissionRows(db).Where("status IN ? AND updated_at <= ? AND (status NOT IN ? OR created_at <= ?)", statuses, now, []string{ResourceInFlight, WalletUsageInFlight, SubscriptionInFlight}, now-int64(taskReservationTTL/time.Second))
 }
 
 func RetryPendingTaskRefunds(ctx context.Context, limit int) error {
@@ -335,7 +339,12 @@ func ApplyTaskSubmission(ctx context.Context, requestID string, post func(*gorm.
 				return nil
 			}
 			return errors.New("submission requires reconciliation")
-		case TaskReserved, ResourceInFlight:
+		case WalletUsageInFlight, SubscriptionInFlight, SyncReview, RealtimeActive:
+			if post != nil {
+				return nil
+			} // dispatch won after an expiry scan
+			return errors.New("cannot refund an unconfirmed request")
+		case SyncReady, TaskReserved, ResourceInFlight:
 			now := common.GetTimestamp()
 			if issue.NextRetryAt > now || issue.Status == ResourceInFlight && issue.UpdatedAt > now-int64(taskReservationTTL/time.Second) {
 				return nil

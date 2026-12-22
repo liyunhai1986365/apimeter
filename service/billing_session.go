@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -27,6 +28,7 @@ import (
 // BillingSession 封装单次请求的预扣费/结算/退款生命周期。
 // 实现 relaycommon.BillingSettler 接口。
 type BillingSession struct {
+	dispatched          bool
 	realtimeRecorded    bool
 	imageTransferred    bool // The task now owns the reservation and its refund.
 	freeWalletAdmission bool // A free route may later retry on a paid group.
@@ -523,7 +525,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	if funding, ok := s.funding.(*SubscriptionFunding); ok {
 		info := s.relayInfo
 		result, err := model.ReserveSubscriptionRequest(info.RequestId, model.ImageTaskQuotaReservation{
-			UserID: info.UserId, TokenID: info.TokenId, TokenKey: info.TokenKey, SubscriptionID: funding.userSubscriptionId,
+			UserID: info.UserId, TokenID: info.TokenId, TokenKey: info.TokenKey, SubscriptionID: funding.userSubscriptionId, TrackSyncDispatch: s.tracksSubscriptionDispatch(),
 			TokenUnlimited: info.TokenUnlimited, SkipToken: info.IsPlayground,
 		}, effectiveQuota)
 		if err != nil {
@@ -622,6 +624,9 @@ func (s *BillingSession) reserveSubmission(target int, initial bool) *types.NewA
 	var result *model.SubscriptionPreConsumeResult
 	var err error
 	if s.walletUsage {
+		if info.TrackSyncDispatch && initial {
+			issue.Status = model.SyncReady
+		}
 		err = model.ReserveWalletUsage(issue, previous, info.TokenKey, info.TokenUnlimited, info.IsPlayground, !initial)
 	} else {
 		result, err = model.ReserveTaskSubmission(issue, previous, info.TokenKey, info.TokenUnlimited, info.IsPlayground)
@@ -872,5 +877,29 @@ func InsertImageTask(info *relaycommon.RelayInfo, task *model.Task) error {
 		return err
 	}
 	session.imageTransferred = true
+	return nil
+}
+
+// Asynchronous images transfer a subscription hold to the task itself.
+func (s *BillingSession) tracksSubscriptionDispatch() bool {
+	info := s.relayInfo
+	asyncImage := info.IsAsyncImageRequest && (info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits)
+	return info.TrackSyncDispatch && !asyncImage && s.funding.Source() == BillingSourceSubscription && !info.IsDurableTaskSubmission()
+}
+
+func BeginSyncDispatch(info *relaycommon.RelayInfo, channelID int) error {
+	s, ok := info.Billing.(*BillingSession)
+	if !ok || !info.TrackSyncDispatch {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dispatched || (!s.walletUsage && !s.tracksSubscriptionDispatch()) {
+		return nil
+	}
+	if err := model.BeginSyncDispatch(info.RequestId, info.UserId, info.TokenId, channelID, info.OriginModelName); err != nil {
+		return err
+	}
+	s.dispatched = true
 	return nil
 }

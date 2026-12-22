@@ -169,6 +169,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.ForcePreConsume = true
 	}
 	relayInfo.WalletUsageRequest = true
+	relayInfo.TrackSyncDispatch = true
 	if relayFormat == types.RelayFormatOpenAIRealtime {
 		relayInfo.ForcePreConsume = true
 	}
@@ -299,6 +300,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			c.Request.Body = io.NopCloser(bodyStorage)
 
 			service.RecordSmartRetryGroupAttempt(c, common.GetContextKeyString(c, constant.ContextKeyAutoGroup))
+			if err := service.BeginSyncDispatch(relayInfo, channel.Id); err != nil {
+				newAPIError = types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+				break
+			}
 			relayInfo.BeginAttempt()
 			var response *helper.WalletResponse
 			if wallet, _ := service.WalletResponseState(relayInfo); wallet && relayFormat != types.RelayFormatOpenAIRealtime {
