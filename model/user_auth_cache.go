@@ -82,8 +82,15 @@ local current = tonumber(redis.call('HGET', KEYS[1], 'AuthVersion') or '0')
 if pending > incoming or committed > incoming or current > incoming then
   return 0
 end
-if ARGV[10] == '1' and redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
+if ARGV[10] == '1' then
+  local live = redis.call('HGET', KEYS[1], 'Quota')
+  if live then
+    -- A profile edit can retire the snapshot even when a live wallet
+    -- already exists. Return that balance without republishing old fields.
+    if redis.call('GET', KEYS[4]) ~= ARGV[#ARGV] then return live end
+  else
 ` + quotaCacheHydrationGuardScript + `
+  end
 end
 if committed < incoming then
   redis.call('SET', KEYS[3], ARGV[1])
@@ -303,18 +310,23 @@ end
 if pending > 0 and pending <= incoming then
   redis.call('DEL', KEYS[2])
 end
-if redis.call('EXISTS', KEYS[1]) == 0 then
+-- Fence readers that took a SQL snapshot before this edit, including
+-- readers that will populate a currently absent hash after this script.
+redis.call('DEL', KEYS[4])
+if current ~= incoming then return 1 end
+if ARGV[4] == '' or ARGV[5] == '' then
+  -- HGETALL failed or another reader filled the hash after a miss. Never
+  -- sign unverified fields. Invalidate just the signature so the next
+  -- read reloads SQL without discarding live quota or reservation markers.
+  redis.call('HDEL', KEYS[1], 'CacheMAC')
   return 1
 end
-if current ~= incoming then
-  return 1
-end
-if ARGV[4] == '' or ARGV[5] == '' then return 1 end
 if redis.call('HGET', KEYS[1], 'CacheMAC') ~= ARGV[4] then return 2 end
 redis.call('HSET', KEYS[1], ARGV[2], ARGV[3], 'CacheMAC', ARGV[5])
 return 1`
 	result, err := common.RDB.Eval(context.Background(), script,
-		[]string{getUserCacheKey(userId), getUserAuthFenceKey(userId), getUserAuthVersionKey(userId)},
+		[]string{getUserCacheKey(userId), getUserAuthFenceKey(userId), getUserAuthVersionKey(userId),
+			quotaCacheEpochKey(getUserCacheKey(userId))},
 		authVersion, field, value, before, after,
 	).Int()
 	if err != nil {
