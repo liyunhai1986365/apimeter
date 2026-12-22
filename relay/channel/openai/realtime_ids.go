@@ -25,6 +25,8 @@ type realtimeIDFile struct {
 	size  uint64
 }
 
+// The boolean reports proven novelty, even if saving that new ID fails.
+// Any error is terminal: another frame would require a complete index.
 func (ids *realtimeIDs) add(id [32]byte) (bool, error) {
 	if _, ok := ids.first[id]; ok {
 		return false, nil
@@ -39,7 +41,7 @@ func (ids *realtimeIDs) add(id [32]byte) (bool, error) {
 	if ids.spill == nil {
 		f, err := os.CreateTemp("", "apimeter-realtime-*")
 		if err != nil {
-			return false, err
+			return true, err // no disk IDs exist yet
 		}
 		ids.spill = &realtimeIDFile{file: f}
 		// On Unix, closing the last descriptor (including on process exit)
@@ -70,7 +72,7 @@ func (s *realtimeIDFile) add(id [32]byte) (bool, error) {
 	copy(row[:32], id[:])
 	binary.LittleEndian.PutUint64(row[32:], s.heads[bucket])
 	if _, err := s.file.WriteAt(row[:], int64(s.size)); err != nil {
-		return false, err
+		return true, err // the entire bucket was checked
 	}
 	s.heads[bucket] = s.size + 1
 	s.size += uint64(len(row))

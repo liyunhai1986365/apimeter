@@ -3,11 +3,13 @@ package openai
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -555,15 +557,20 @@ type realtimeAccounting struct {
 	mu        sync.Mutex
 	local     dto.RealtimeUsage
 	completed realtimeIDs
+	stopped   bool
 }
 
 func (a *realtimeAccounting) record(c *gin.Context, info *relaycommon.RelayInfo, event dto.RealtimeEvent, fromClient bool) (*dto.RealtimeUsage, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-
+	if a.stopped {
+		a.mu.Unlock()
+		return nil, errors.New("realtime ID tracking stopped")
+	}
+	var trackErr error
 	done := !fromClient && event.Type == dto.RealtimeEventTypeResponseDone
 	if done {
 		if event.Response == nil {
+			a.mu.Unlock()
 			return nil, fmt.Errorf("missing realtime response")
 		}
 		key, prefix := event.Response.ID, "response:"
@@ -571,19 +578,31 @@ func (a *realtimeAccounting) record(c *gin.Context, info *relaycommon.RelayInfo,
 			key, prefix = event.EventId, "event:"
 		}
 		if key != "" {
-			added, err := a.completed.add(sha256.Sum256([]byte(prefix + key)))
+			digest := sha256.Sum256([]byte(prefix + key))
+			fresh, err := a.completed.add(digest)
 			if err != nil {
-				return nil, fmt.Errorf("track realtime response ID: %w", err)
-			}
-			if !added {
+				a.stopped = true
+				trackErr = fmt.Errorf("track realtime response ID: %w", err)
+				if !fresh {
+					// A failed lookup could be a replay. Neither its usage nor the
+					// local estimate may be charged on disconnect.
+					estimate := a.local
+					a.local = dto.RealtimeUsage{}
+					a.mu.Unlock()
+					return nil, errors.Join(trackErr, reviewRealtimeTurn(info, digest, event.Response.Usage, estimate))
+				}
+			} else if !fresh {
+				a.mu.Unlock()
 				return nil, nil
 			}
 		}
-		if event.Response.Usage != nil {
-			// Upstream usage supersedes the local estimate for this turn.
-			a.local = dto.RealtimeUsage{}
-			return event.Response.Usage, nil
-		}
+	}
+	defer a.mu.Unlock()
+	if done && event.Response.Usage != nil {
+		// A creation/append error follows a conclusive miss. Settle this
+		// last turn normally, then stop before accepting another frame.
+		a.local = dto.RealtimeUsage{}
+		return event.Response.Usage, trackErr
 	}
 	if fromClient && event.Type == dto.RealtimeEventTypeSessionUpdate && event.Session != nil && event.Session.Tools != nil {
 		info.RealtimeTools = event.Session.Tools
@@ -616,7 +635,7 @@ func (a *realtimeAccounting) record(c *gin.Context, info *relaycommon.RelayInfo,
 		// must not replay this same turn in the disconnect fallback.
 		usage := a.local
 		a.local = dto.RealtimeUsage{}
-		return &usage, nil
+		return &usage, trackErr
 	}
 	return nil, nil
 }
@@ -658,20 +677,30 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 			if err = common.Unmarshal(message, &event); err != nil {
 				return
 			}
-			var completed *dto.RealtimeUsage
-			completed, err = accounting.record(c, info, event, fromClient)
-			if err != nil {
-				return
-			}
+			completed, recordErr := accounting.record(c, info, event, fromClient)
 			// Only upstream response.done events produce a completed turn.
 			// Neither settlement nor socket I/O runs under the accounting lock.
 			if completed != nil {
 				if err = preConsumeUsage(c, info, completed, sumUsage); err != nil {
+					err = errors.Join(recordErr, err)
 					return
 				}
 				logger.LogInfo(c, fmt.Sprintf("realtime streaming sumUsage: %v", sumUsage))
 			}
-			if err = dst.WriteMessage(websocket.TextMessage, message); err != nil {
+			if recordErr != nil {
+				err = recordErr
+				// Only try to forward a confirmed turn. A stalled peer must
+				// not prevent shutdown after losing the index.
+				if completed == nil {
+					return
+				}
+				if deadlineErr := dst.SetWriteDeadline(time.Now().Add(2 * time.Second)); deadlineErr != nil {
+					err = errors.Join(err, deadlineErr)
+					return
+				}
+			}
+			if writeErr := dst.WriteMessage(websocket.TextMessage, message); writeErr != nil || recordErr != nil {
+				err = errors.Join(recordErr, writeErr)
 				return
 			}
 		}
