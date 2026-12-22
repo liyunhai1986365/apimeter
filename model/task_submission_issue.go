@@ -375,6 +375,15 @@ func ApplyTaskSubmission(ctx context.Context, requestID string, post func(*gorm.
 				return err
 			}
 		}
+		// Match applyPendingTaskFunding: lock the wallet before the token.
+		// Redis staging below already locks the token with FOR UPDATE.
+		// The credit is still rolled back if either cache guard fails.
+		if issue.SubscriptionID == 0 && walletCredit != 0 && charge == nil {
+			result := tx.Unscoped().Model(&User{}).Where("id = ?", issue.UserID).UpdateColumn("quota", gorm.Expr("quota + ?", walletCredit))
+			if result.Error != nil {
+				return result.Error
+			}
+		}
 		if common.RedisEnabled {
 			receipt = &imageQuotaReceipt{owner: common.GetUUID(), refundID: issue.ID}
 			cacheCtx := context.WithValue(ctx, imageQuotaReceiptKey{}, receipt)
@@ -418,12 +427,6 @@ func ApplyTaskSubmission(ctx context.Context, requestID string, post func(*gorm.
 				}
 			}
 			issue.CacheOwner = receipt.owner
-		}
-		if issue.SubscriptionID == 0 && walletCredit != 0 && charge == nil {
-			result := tx.Unscoped().Model(&User{}).Where("id = ?", issue.UserID).UpdateColumn("quota", gorm.Expr("quota + ?", walletCredit))
-			if result.Error != nil {
-				return result.Error
-			}
 		}
 		if tokenCredit != 0 {
 			result := tx.Unscoped().Model(&Token{}).Where("id = ? AND user_id = ?", issue.TokenID, issue.UserID).
