@@ -48,7 +48,11 @@ func quotaRetryDir() string {
 // Keep file IO outside CacheQuotaDataLock. Publish only complete files;
 // their IDs survive an ambiguous commit, process exit and later replay.
 func (batch quotaBatch) store(dir string) error {
-	data, err := common.Marshal(batch.rows)
+	return storeQuotaRetryFile(dir, batch.id, batch.rows)
+}
+
+func storeQuotaRetryFile(dir, id string, rows any) error {
+	data, err := common.Marshal(rows)
 	if err != nil {
 		return err
 	}
@@ -69,15 +73,26 @@ func (batch quotaBatch) store(dir string) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(dir, batch.id+".json"))
+	return os.Rename(f.Name(), filepath.Join(dir, id+".json"))
 }
 
 // If another writer committed first, a duplicate-key error aborts this
 // transaction on every dialect. Verify the receipt outside the transaction,
 // including after a connection error from COMMIT itself.
 func (batch quotaBatch) apply(db *gorm.DB, path string) error {
+	return applyQuotaBatchOnce(db, path, batch.id, func(tx *gorm.DB) error {
+		for _, delta := range batch.rows {
+			if err := saveQuotaDelta(tx, delta); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func applyQuotaBatchOnce(db *gorm.DB, path, id string, write func(*gorm.DB) error) error {
 	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&QuotaFlushReceipt{BatchID: batch.id}).Error; err != nil {
+		if err := tx.Create(&QuotaFlushReceipt{BatchID: id}).Error; err != nil {
 			return err
 		}
 		if path != "" {
@@ -87,18 +102,13 @@ func (batch quotaBatch) apply(db *gorm.DB, path string) error {
 				return err
 			}
 		}
-		for _, delta := range batch.rows {
-			if err := saveQuotaDelta(tx, delta); err != nil {
-				return err
-			}
-		}
-		return nil
+		return write(tx)
 	})
 	if err == nil {
 		return nil
 	}
 	var count int64
-	if check := db.Model(&QuotaFlushReceipt{}).Where("batch_id = ?", batch.id).Count(&count).Error; check == nil && count == 1 {
+	if check := db.Model(&QuotaFlushReceipt{}).Where("batch_id = ?", id).Count(&count).Error; check == nil && count == 1 {
 		return nil
 	}
 	return err
@@ -273,6 +283,16 @@ func readQuotaBatch(path, id string) (quotaBatch, error) {
 }
 
 func walkQuotaRetry(dir string, apply func(quotaBatch, string) bool) error {
+	return walkQuotaFiles(dir, func(path, id string) (bool, error) {
+		batch, err := readQuotaBatch(path, id)
+		if err != nil {
+			return false, err
+		}
+		return apply(batch, path), nil
+	})
+}
+
+func walkQuotaFiles(dir string, visit func(path, id string) (bool, error)) error {
 	d, err := os.Open(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -301,14 +321,14 @@ func walkQuotaRetry(dir string, apply func(quotaBatch, string) bool) error {
 				continue
 			}
 			path := filepath.Join(dir, name)
-			batch, err := readQuotaBatch(path, id)
+			ok, err = visit(path, id)
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
 				continue
 			}
-			if apply(batch, path) {
+			if ok {
 				failures = 0
 			} else {
 				failures++
