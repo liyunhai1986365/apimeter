@@ -54,6 +54,7 @@ type SandDispatch struct {
 }
 
 type TaskSubmissionIssue struct {
+	ImageTaskRowID    int64         `json:"image_task_row_id,omitempty"`
 	SandDispatch      *SandDispatch `json:"sand_dispatch,omitempty"`
 	ID                int64         `json:"-"`
 	CreatedAt         int64         `json:"created_at"`

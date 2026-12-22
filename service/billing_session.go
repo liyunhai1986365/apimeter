@@ -27,6 +27,7 @@ import (
 // BillingSession 封装单次请求的预扣费/结算/退款生命周期。
 // 实现 relaycommon.BillingSettler 接口。
 type BillingSession struct {
+	imageTransferred    bool // The task now owns the reservation and its refund.
 	freeWalletAdmission bool // A free route may later retry on a paid group.
 	walletUsage         bool // The request owns a durable synchronous wallet reservation.
 	relayInfo           *relaycommon.RelayInfo
@@ -50,7 +51,7 @@ func WalletResponseState(info *relaycommon.RelayInfo) (admitted bool, recorded b
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	return session.walletUsage, session.settled
+	return session.walletUsage, session.settled || session.imageTransferred
 }
 
 // Settle 根据实际消耗额度进行结算。
@@ -63,6 +64,9 @@ func (s *BillingSession) Settle(actualQuota int) error {
 func (s *BillingSession) settle(actualQuota int, stage func(*gorm.DB, hosttypes.SubscriptionSettlement) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.imageTransferred {
+		return errors.New("image task owns the reservation")
+	}
 	if s.refundRequested {
 		return errors.New("task reservation is being refunded")
 	}
@@ -140,7 +144,7 @@ func (s *BillingSession) RefundNow(c *gin.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.settled || s.refunded || !s.walletUsage && !s.needsRefundLocked() {
+	if s.imageTransferred || s.settled || s.refunded || !s.walletUsage && !s.needsRefundLocked() {
 		return nil
 	}
 	if s.walletUsage {
@@ -338,6 +342,9 @@ func (s *BillingSession) NeedsRefund() bool {
 }
 
 func (s *BillingSession) needsRefundLocked() bool {
+	if s.imageTransferred {
+		return false
+	}
 	if s.settled || s.refunded || s.fundingSettled {
 		// fundingSettled 时资金来源已提交结算，不能再退预扣费
 		return false
@@ -425,6 +432,9 @@ func (s *BillingSession) recordImageReservationLocked(reserved int) {
 }
 
 func (s *BillingSession) reserveLocked(targetQuota int) error {
+	if s.imageTransferred {
+		return errors.New("image task owns the reservation")
+	}
 	if s.refundRequested {
 		return errors.New("task reservation is being refunded")
 	}
@@ -794,7 +804,10 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		session := &BillingSession{
 			relayInfo:   relayInfo,
 			funding:     &WalletFunding{userId: relayInfo.UserId, durable: relayInfo.IsDurableTaskSubmission()},
-			walletUsage: relayInfo.WalletUsageRequest,
+			walletUsage: relayInfo.WalletUsageRequest || relayInfo.IsAsyncImageRequest && !relayInfo.IsDurableTaskSubmission(),
+		}
+		if session.walletUsage && relayInfo.RequestId == "" {
+			relayInfo.RequestId = common.NewRequestId()
 		}
 		if apiErr := session.preConsume(c, preConsumedQuota); apiErr != nil {
 			return nil, apiErr
@@ -829,4 +842,23 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		return trySubscription()
 	}
 	return tryWallet()
+}
+
+// InsertImageTask publishes the initial reservation, not an additional charge.
+// The local worker can still grow it via ReserveWithCommit after handoff.
+func InsertImageTask(info *relaycommon.RelayInfo, task *model.Task) error {
+	session, ok := info.Billing.(*BillingSession)
+	if !ok || !session.walletUsage {
+		return task.Insert()
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.refundRequested || session.refunded || session.settled || session.imageTransferred {
+		return errors.New("image reservation already closed")
+	}
+	if err := task.InsertWithWalletReservation(info.RequestId, info.IsPlayground); err != nil {
+		return err
+	}
+	session.imageTransferred = true
+	return nil
 }

@@ -285,7 +285,7 @@ func insertImageAsyncTask(info *relaycommon.RelayInfo, upstreamTaskID string, re
 	task.Status = model.TaskStatusSubmitted
 	task.Progress = "0%"
 
-	if err := task.Insert(); err != nil {
+	if err := service.InsertImageTask(info, task); err != nil {
 		return newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	return nil
@@ -334,7 +334,7 @@ func insertLocalImageAsyncTask(info *relaycommon.RelayInfo, requestBody []byte) 
 	task.Action = constant.TaskActionGenerate
 	task.Status = model.TaskStatusSubmitted
 	task.Progress = "0%"
-	if err := task.Insert(); err != nil {
+	if err := service.InsertImageTask(info, task); err != nil {
 		return nil, newImageSubmitUncertainError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	return task, nil

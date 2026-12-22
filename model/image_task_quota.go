@@ -296,3 +296,52 @@ func (t *Task) UpdateWithStatusTx(tx *gorm.DB, fromStatus TaskStatus) (bool, err
 	}
 	return t.updateWithImageVersion(taskStatusIs(tx.Where("id = ?", t.ID), fromStatus))
 }
+
+// InsertWithWalletReservation transfers a request's existing hold to exactly
+// one task. Closing the request receipt and publishing the task must commit
+// together so a deferred HTTP refund cannot race the task's terminal CAS.
+func (t *Task) InsertWithWalletReservation(requestID string, skipToken bool) error {
+	hydrateTaskTokenFields(t)
+	if err := t.prepareImageRetention(common.GetTimestamp(), false); err != nil {
+		return err
+	}
+	staged := *t
+	atCommit := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var held TaskSubmissionIssue
+		if err := lockTaskSubmission(tx, requestID, &held); err != nil {
+			return err
+		}
+		tokenHold := t.Quota
+		if skipToken {
+			tokenHold = 0
+		}
+		if held.Status != WalletUsageInFlight || held.FundingSource != BillingSourceWallet ||
+			held.UserID != t.UserId || held.TokenID != t.TokenId || held.ReservedQuota != t.Quota || held.TokenQuota != tokenHold {
+			return errors.New("image task does not own an open wallet reservation")
+		}
+		if err := tx.Create(&staged).Error; err != nil {
+			return err
+		}
+		held.Status, held.PublicTaskID, held.UpstreamTaskID = TaskChargeSettled, t.TaskID, t.PrivateData.UpstreamTaskID
+		held.ChannelID, held.UpdatedAt = t.ChannelId, common.GetTimestamp()
+		held.ImageTaskRowID = staged.ID
+		if err := SaveTaskSubmissionTx(tx, &held); err != nil {
+			return err
+		}
+		atCommit = true
+		return nil
+	})
+	if err != nil && atCommit {
+		// A concurrent rollback/refund must use the same receipt lock. Never
+		// insert again or infer rollback just from a missing COMMIT reply.
+		saved, check := GetTaskSubmission(DB, requestID)
+		if check == nil && saved.Status == TaskChargeSettled && saved.ImageTaskRowID == staged.ID && saved.PublicTaskID == t.TaskID {
+			err = nil
+		}
+	}
+	if err == nil {
+		*t = staged
+	}
+	return err
+}
