@@ -239,12 +239,15 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
-		reports.observeCache(info.ChannelType, data)
-		if streamErr = reports.observeError(data); streamErr != nil {
+		if streamErr = reports.observeError(data, !reports.hasOutput); streamErr != nil {
 			rejected = true
+			if reports.hasOutput {
+				reports.observeCache(info.ChannelType, data)
+			}
 			sr.Stop(streamErr)
 			return
 		}
+		reports.observeCache(info.ChannelType, data)
 		if raw := gjson.Get(data, "usage"); raw.IsObject() {
 			if err := reports.observe(raw); err != nil {
 				streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)

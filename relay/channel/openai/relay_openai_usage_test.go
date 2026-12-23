@@ -444,6 +444,9 @@ func TestChatFailuresAcrossProtocols(t *testing.T) {
 		{"chat", false, OpenaiHandler}, {"responses", false, OaiChatToResponsesHandler},
 		{"chat stream", true, OaiStreamHandler}, {"responses stream", true, OaiChatToResponsesStreamHandler},
 	} {
+		// Only the native Chat stream settled a typed error frame's own
+		// Chat counters. JSON and the Responses conversion rejected it.
+		nativeStream := route.name == "chat stream"
 		for _, tc := range []struct {
 			name, body string
 			billable   bool
@@ -451,13 +454,14 @@ func TestChatFailuresAcrossProtocols(t *testing.T) {
 			{"rejected", `{"error":{"message":"busy","code":429}}`, false},
 			{"zero overrides timing", `{"error":{"message":"busy","code":429},"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0}},"timings":{"cache_n":99}}`, false},
 			{"zero overrides cache alias", `{"error":{"message":"busy","code":429},"usage":{"prompt_tokens":0,"completion_tokens":0,"prompt_cache_hit_tokens":99}}`, false},
-			{"reported", `{"error":{"type":"rate_limit_exceeded","message":"busy","code":429},"usage":{"prompt_tokens":12,"total_tokens":15}}`, true},
-			{"nested", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":12,"output_tokens":3,"prompt_tokens":0,"completion_tokens":0}}}`, true},
+			{"reported", `{"error":{"type":"rate_limit_exceeded","message":"busy","code":429},"usage":{"prompt_tokens":12,"total_tokens":15}}`, nativeStream},
+			{"native usage", `{"error":{"message":"busy","code":429},"usage":{"prompt_tokens":12,"total_tokens":15}}`, true},
+			{"nested", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":12,"output_tokens":3,"prompt_tokens":0,"completion_tokens":0}}}`, false},
 			{"nested explicit zero", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":0,"output_tokens":0,"prompt_tokens":12,"completion_tokens":3}}}`, false},
 			{"nested zero overrides envelope", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":0,"output_tokens":0}},"usage":{"input_tokens":999,"output_tokens":1}}`, false},
 			{"nested zero overrides cache hint", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":0,"output_tokens":0}},"timings":{"cache_n":99}}`, false},
-			{"nested omits envelope details", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":12,"output_tokens":3}},"usage":{"input_tokens":999,"input_tokens_details":{"cached_tokens":990}}}`, true},
-			{"nested null uses envelope", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":null},"usage":{"input_tokens":12,"output_tokens":3}}`, true},
+			{"nested omits envelope details", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":12,"output_tokens":3}},"usage":{"input_tokens":999,"input_tokens_details":{"cached_tokens":990}}}`, false},
+			{"nested null uses envelope", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":null},"usage":{"input_tokens":12,"output_tokens":3}}`, false},
 		} {
 			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
 				body := tc.body
@@ -469,8 +473,14 @@ func TestChatFailuresAcrossProtocols(t *testing.T) {
 				info.SetEstimatePromptTokens(50)
 				usage, failure := route.handle(c, info, resp)
 				require.ErrorContains(t, failure, "busy")
-				require.Equal(t, http.StatusTooManyRequests, failure.StatusCode)
-				require.Equal(t, tc.billable, types.IsSkipRetryError(failure))
+				status := http.StatusTooManyRequests
+				if tc.name == "reported" && !route.stream {
+					status = http.StatusOK
+				}
+				require.Equal(t, status, failure.StatusCode)
+				guarded := tc.name == "nested" || tc.name == "nested omits envelope details" || tc.name == "nested null uses envelope" ||
+					(tc.name == "reported" && route.stream)
+				require.Equal(t, tc.billable || guarded, types.IsSkipRetryError(failure))
 				require.Empty(t, w.Body.String())
 				if !tc.billable {
 					require.Nil(t, usage)
@@ -488,8 +498,9 @@ func TestChatFailuresAcrossProtocols(t *testing.T) {
 			name, body string
 			billable   bool
 		}{
-			{"failed", `{"object":"response","status":"failed","error":null,"usage":{"input_tokens":12,"output_tokens":3}}`, true},
-			{"cancelled", `{"type":"response.cancelled","response":{"status":"cancelled","usage":{"input_tokens":12,"output_tokens":3}}}`, true},
+			{"failed", `{"object":"response","status":"failed","error":null,"usage":{"input_tokens":12,"output_tokens":3}}`, false},
+			{"cancelled", `{"type":"response.cancelled","response":{"status":"cancelled","usage":{"input_tokens":12,"output_tokens":3}}}`, false},
+			{"native counters", `{"status":"failed","usage":{"prompt_tokens":12,"completion_tokens":3}}`, true},
 			{"canceled", `{"type":"response.canceled"}`, false},
 			{"nested status", `{"type":"response.done","response":{"status":"canceled"}}`, false},
 			{"top level status", `{"status":"failed"}`, false},
@@ -505,7 +516,7 @@ func TestChatFailuresAcrossProtocols(t *testing.T) {
 				require.NotNil(t, failure)
 				require.Equal(t, http.StatusBadGateway, failure.StatusCode)
 				require.Empty(t, w.Body.String())
-				require.Equal(t, tc.billable, types.IsSkipRetryError(failure))
+				require.Equal(t, tc.billable || tc.name == "cancelled" || tc.name == "failed", types.IsSkipRetryError(failure))
 				require.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
 				if tc.billable {
 					require.NotNil(t, usage)

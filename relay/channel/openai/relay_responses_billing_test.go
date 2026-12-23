@@ -356,6 +356,12 @@ func TestResponsesJSONStatusAndRetry(t *testing.T) {
 	for name, handler := range map[string]func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError){
 		"native": OaiResponsesHandler, "chat": OaiResponsesToChatHandler,
 	} {
+		native := name == "native"
+		invalidRequest, serverError := http.StatusBadRequest, http.StatusServiceUnavailable
+		if native {
+			// A typed JSON rejection preserves the upstream HTTP status.
+			invalidRequest, serverError = http.StatusOK, http.StatusOK
+		}
 		for _, tc := range []struct {
 			name, body string
 			status     int
@@ -363,14 +369,14 @@ func TestResponsesJSONStatusAndRetry(t *testing.T) {
 		}{
 			{"status only", `{"status":"failed"}`, 502, false},
 			{"nested rejection", `{"type":"response.failed","response":{"status":"failed","error":{"code":429,"message":"busy"},"usage":{"input_tokens":0,"output_tokens":0}},"usage":{"input_tokens":999,"output_tokens":1}}`, 429, false},
-			{"nested cancellation", `{"type":"response.cancelled","response":{"status":"cancelled","usage":{"input_tokens":10,"output_tokens":2}},"usage":{"input_tokens":999,"output_tokens":1}}`, 502, true},
+			{"nested cancellation", `{"type":"response.cancelled","response":{"status":"cancelled","usage":{"input_tokens":10,"output_tokens":2}},"usage":{"input_tokens":999,"output_tokens":1}}`, 502, !native},
 			{"nested null fallback", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":null},"usage":{"input_tokens":10,"total_tokens":12}}`, 429, true},
 			{"nested empty", `{"response":{"status":"failed","usage":{}},"usage":{"input_tokens":999}}`, 502, false},
-			{"nested error only", `{"response":{"error":{"message":"busy","code":429},"usage":{"input_tokens":10,"output_tokens":2}},"usage":"ignored"}`, 429, true},
+			{"nested error only", `{"response":{"error":{"message":"busy","code":429},"usage":{"input_tokens":10,"output_tokens":2}},"usage":"ignored"}`, 429, !native},
 			{"typed error", `{"type":"error","code":429,"message":"busy"}`, 429, false},
 			{"no type", `{"status":"failed","error":{"message":"stopped","code":"server_error"}}`, 502, false},
-			{"numeric code", `{"status":"failed","error":{"type":"server_error","code":503}}`, 503, false},
-			{"invalid request", `{"error":{"type":"invalid_request_error","message":"bad"}}`, 400, false},
+			{"numeric code", `{"status":"failed","error":{"type":"server_error","code":503}}`, serverError, false},
+			{"invalid request", `{"error":{"type":"invalid_request_error","message":"bad"}}`, invalidRequest, false},
 			{"usage", `{"status":"failed","error":{"message":"stopped"},"usage":{"input_tokens":10,"output_tokens":2}}`, 502, true},
 			{"image only", `{"status":"failed","usage":{"input_tokens_details":{},"prompt_tokens_details":{"image_tokens":7}}}`, 502, true},
 			{"empty error", `{"status":"completed","error":{},"usage":{"input_tokens":10,"output_tokens":2}}`, 200, false},
@@ -379,7 +385,7 @@ func TestResponsesJSONStatusAndRetry(t *testing.T) {
 				c, w, resp, info := newResponsesChatTestContext(t, tc.body, false)
 				resp.Header.Set("Content-Type", "application/json")
 				usage, failure := handler(c, info, resp)
-				if tc.status == http.StatusOK {
+				if tc.name == "empty error" {
 					require.Nil(t, failure)
 					require.NotEmpty(t, w.Body.String())
 					require.Equal(t, 12, usage.TotalTokens)
@@ -388,7 +394,8 @@ func TestResponsesJSONStatusAndRetry(t *testing.T) {
 				require.NotNil(t, failure)
 				require.Equal(t, tc.status, failure.StatusCode)
 				require.Empty(t, w.Body.String())
-				require.Equal(t, tc.billable, types.IsSkipRetryError(failure))
+				guarded := tc.name == "nested cancellation" || tc.name == "nested error only"
+				require.Equal(t, tc.billable || guarded, types.IsSkipRetryError(failure))
 				require.Equal(t, tc.billable, usage != nil)
 				if tc.name == "image only" {
 					require.Equal(t, 7, usage.PromptTokensDetails.ImageTokens)
@@ -481,6 +488,13 @@ func TestResponsesInterruptedStreamKeepsConfirmedUsage(t *testing.T) {
 				c, _, resp, info := newResponsesChatTestContext(t, body, true)
 				info.SetEstimatePromptTokens(999)
 				usage, apiErr := handler(c, info, resp)
+				switch ending {
+				case "top-level", "untyped error", "chat envelope", "failed status":
+					require.NotNil(t, apiErr)
+					require.Equal(t, name == "native", types.IsSkipRetryError(apiErr))
+					require.Nil(t, usage)
+					return
+				}
 				var billable *relaycommon.StreamUsageError
 				require.ErrorAs(t, apiErr, &billable)
 				require.True(t, types.IsSkipRetryError(apiErr))

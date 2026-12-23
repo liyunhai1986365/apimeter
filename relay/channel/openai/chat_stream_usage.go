@@ -381,12 +381,25 @@ func chatDetailCounts(in dto.InputTokenDetails, out dto.OutputTokenDetails) (int
 // Keep the latest reported value of each field, not a sum of snapshots.
 // Raw values distinguish absent/null from zero and preserve provider extensions.
 func (s *chatStreamUsage) observe(raw gjson.Result) error {
+	return s.observeChatUsage(raw, true)
+}
+
+func (s *chatStreamUsage) observeChatUsage(raw gjson.Result, allowAliases bool) error {
 	var incoming map[string]json.RawMessage
 	if err := common.UnmarshalJsonStr(raw.Raw, &incoming); err != nil {
 		return err
 	}
-	if err := relaycommon.NormalizeUsageAliases(incoming, true); err != nil {
-		return err
+	if allowAliases {
+		if err := relaycommon.NormalizeUsageAliases(incoming, true); err != nil {
+			return err
+		}
+	} else {
+		// Before any output a rejection can only report native Chat counters.
+		// In particular, a total alone must not be repriced as output tokens.
+		delete(incoming, "input_tokens")
+		delete(incoming, "output_tokens")
+		delete(incoming, "input_tokens_details")
+		delete(incoming, "output_tokens_details")
 	}
 	take := func(key string) (*int, error) {
 		raw := incoming[key]
@@ -447,47 +460,46 @@ func failureUsageReport(data string) (gjson.Result, bool) {
 	return gjson.Get(data, "usage"), false
 }
 
-// Compatible Chat servers can put a final Responses snapshot on a rejection.
-func (s *chatStreamUsage) observeError(data string) *types.NewAPIError {
+// A non-native report in an HTTP 200 event can indicate work upstream
+// without being a billable snapshot for this protocol. Dropping it must not
+// replay the attempt. Direct HTTP rejections never enter this path.
+func guardInBandReplay(failure *types.NewAPIError, raw gjson.Result) {
+	if !raw.IsObject() {
+		return
+	}
+	var snapshot responsesUsageSnapshot
+	if snapshot.observeUsage(raw, &dto.Usage{}) == nil && dto.HasOpenAIUsageTokens(snapshot.reported) {
+		types.ErrOptionWithSkipRetry()(failure)
+	}
+}
+
+func (s *chatStreamUsage) observeError(data string, rejectTyped bool) *types.NewAPIError {
 	failure := streamEnvelopeError(data, nil)
 	if failure == nil {
 		return nil
 	}
-	if err := s.observeFailureUsage(data, false); err != nil {
-		return types.NewError(err, types.ErrorCodeBadResponseBody)
-	}
-	return failure
-}
-
-func (s *chatStreamUsage) observeFailureUsage(data string, responses bool) error {
 	usage, nested := failureUsageReport(data)
 	if !usage.IsObject() {
-		return nil
+		return failure
 	}
-	if responses || nested || gjson.Get(data, "object").Str == "response" {
+	if !s.hasOutput {
+		if nested || (rejectTyped && jsonRejection(data) != nil) {
+			guardInBandReplay(failure, usage)
+			return failure
+		}
+		if !usage.Get("prompt_tokens").Exists() && !usage.Get("completion_tokens").Exists() {
+			guardInBandReplay(failure, usage)
+		}
+	} else if nested || gjson.Get(data, "object").Str == "response" {
 		var err error
 		usage, err = relaycommon.CanonicalResponsesUsage(usage)
 		if err != nil {
-			return err
+			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 	}
-	return s.observe(usage)
-}
-
-// A non-2xx body can carry the same final usage as an in-band failure.
-// Preserve the original HTTP error and never estimate work on a rejection.
-func WithHTTPErrorUsage(info *relaycommon.RelayInfo, body []byte, failure *types.NewAPIError) *types.NewAPIError {
-	if !gjson.ValidBytes(body) {
-		return failure
+	if err := s.observeChatUsage(usage, s.hasOutput); err != nil {
+		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	var reports chatStreamUsage
-	data := string(body)
-	responses := info.GetFinalRequestRelayFormat() != types.RelayFormatOpenAI
-	if err := reports.observeFailureUsage(data, responses); err != nil || reports.fields == nil {
-		return failure
-	}
-	reports.observeCache(info.ChannelType, data)
-	_, failure = reports.failure(info, failure)
 	return failure
 }
 

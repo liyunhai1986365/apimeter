@@ -28,6 +28,18 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 	outcome := responsesStreamOutcome{info: info}
 	if failure := outcome.decodeBody(responseBody, &responsesResponse); failure != nil {
+		data := string(responseBody)
+		if rejection := jsonRejection(data); rejection != nil {
+			return nil, rejection
+		}
+		// Native JSON only reports usage at the top level. A provider may
+		// return a failed stream event in its place, without starting a stream.
+		if _, nested := failureUsageReport(data); nested {
+			if dto.HasOpenAIUsageTokens(responsesResponse.Usage) {
+				types.ErrOptionWithSkipRetry()(failure)
+			}
+			return nil, failure
+		}
 		return failedResponsesUsage(info, responsesResponse.Usage, failure)
 	}
 
@@ -91,9 +103,14 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if isCancellation && helper.ResponseStarted(c) {
 			streamErr = outcome.observeEventUsage(&streamResponse, data, true)
 		} else {
-			streamErr = outcome.observe(&streamResponse, data)
+			streamErr = outcome.observe(c, &streamResponse, data)
 		}
 		if streamErr != nil {
+			if outcome.rejected && !helper.ResponseStarted(c) {
+				if usage, nested := failureUsageReport(data); !nested {
+					guardInBandReplay(streamErr, usage)
+				}
+			}
 			// Once output has started, preserve the original protocol failure
 			// and suppress the controller's second error event.
 			if helper.ResponseStarted(c) && streamResponse.StreamError() != nil {

@@ -200,6 +200,12 @@ func TestResponsesJSONFailureUsesExplicitUsageAliases(t *testing.T) {
 			c, _, resp, info := newResponsesChatTestContext(t, body, false)
 			usage, failure := handler(c, info, resp)
 			require.NotNil(t, failure)
+			if name == "native" {
+				require.Equal(t, http.StatusOK, failure.StatusCode)
+				require.Nil(t, usage)
+				require.False(t, types.IsSkipRetryError(failure))
+				return
+			}
 			require.True(t, types.IsSkipRetryError(failure))
 			require.NotNil(t, usage)
 			require.Equal(t, 100, usage.PromptTokens)

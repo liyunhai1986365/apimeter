@@ -106,7 +106,7 @@ func TestFailedResponseSettlement(t *testing.T) {
 		estimated             bool
 	}{
 		{"nested zero", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":0,"output_tokens":0}},"usage":{"input_tokens":999,"output_tokens":1}}`, 429, 0, 0, false},
-		{"nested cancellation", `{"type":"response.cancelled","response":{"usage":{"input_tokens":12,"output_tokens":3}}}`, 502, 12, 3, false},
+		{"nested cancellation", `{"type":"response.cancelled","response":{"usage":{"input_tokens":12,"output_tokens":3}}}`, 502, 0, 0, false},
 		{"only total", `{"status":"failed","usage":{"total_tokens":1000}}`, 502, 1000, 0, true},
 		{"only cache", `{"status":"failed","usage":{"input_tokens_details":{"cached_tokens":1000}}}`, 502, 1000, 0, false},
 		{"only reasoning", `{"status":"failed","usage":{"output_tokens_details":{"reasoning_tokens":60}}}`, 502, 0, 60, false},
@@ -640,10 +640,12 @@ func TestReportedUsageSettlementAcrossHTTPStatus(t *testing.T) {
 		status, input, output int
 	}{
 		{"responses in-band", responses, failure, 200, 12, 3},
-		{"responses HTTP error", responses, failure, 502, 12, 3},
-		{"chat HTTP error", chat, `{"error":{"message":"busy"},"usage":{"prompt_tokens":12,"completion_tokens":3}}`, 502, 12, 3},
+		{"responses HTTP error", responses, failure, 502, 0, 0},
+		{"chat HTTP error", chat, `{"error":{"message":"busy"},"usage":{"prompt_tokens":12,"completion_tokens":3}}`, 502, 0, 0},
+		{"typed chat rejection", chat, `{"error":{"type":"server_error","code":"503","message":"busy"},"usage":{"prompt_tokens":12,"completion_tokens":3}}`, 200, 0, 0},
+		{"typed responses rejection", responses, `{"error":{"type":"server_error","code":"503","message":"busy"},"usage":{"input_tokens":12,"output_tokens":3}}`, 200, 0, 0},
 		{"nested zero", responses, `{"response":{"usage":{"input_tokens":0,"output_tokens":0}},"usage":{"input_tokens":555}}`, 400, 0, 0},
-		{"nested positive", responses, `{"response":{"usage":{"input_tokens":12,"output_tokens":3}},"usage":{"input_tokens":555}}`, 502, 12, 3},
+		{"nested positive", responses, `{"response":{"usage":{"input_tokens":12,"output_tokens":3}},"usage":{"input_tokens":555}}`, 502, 0, 0},
 		{"malformed", chat, `{"error":{"message":"busy"},"usage":{"prompt_tokens":12,"completion_tokens":"bad"}}`, 400, 0, 0},
 		{"explicit zero output", chat, `{"choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":12,"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":700}}}`, 200, 12, 0},
 		{"chat reasoning", chat, completed, 200, 12, 700},
@@ -663,8 +665,9 @@ func TestReportedUsageSettlementAcrossHTTPStatus(t *testing.T) {
 			}
 			resp := seedanceCall(r, http.MethodPost, path, tc.request, 1)
 			require.EqualValues(t, 1, calls.Load())
-			if tc.status != 200 {
+			if tc.status != 200 || tc.input+tc.output == 0 {
 				require.Equal(t, tc.status, resp.Code)
+				require.Contains(t, resp.Body.String(), `"error"`)
 			}
 			var user model.User
 			var token model.Token
@@ -683,9 +686,6 @@ func TestReportedUsageSettlementAcrossHTTPStatus(t *testing.T) {
 			require.Len(t, logs, 1)
 			require.Equal(t, tc.input, logs[0].PromptTokens)
 			require.Equal(t, tc.output, logs[0].CompletionTokens)
-			if tc.status != http.StatusOK {
-				require.Contains(t, logs[0].Content, "请求失败，按已产生的用量结算")
-			}
 		})
 	}
 }
@@ -730,4 +730,100 @@ func TestGeminiChatRetryAfterFirstFrameRejection(t *testing.T) {
 		require.NotContains(t, w.Body.String(), "first upstream rejected")
 		require.NotContains(t, w.Body.String(), "rejected-attempt")
 	}
+}
+
+func TestHTTPRejectionUsageNeverCommitsAttempt(t *testing.T) {
+	const rejection = `{"error":{"type":"server_error","message":"overloaded"},"usage":{"prompt_tokens":400,"completion_tokens":100,"total_tokens":500}}`
+	const success = `{"choices":[{"message":{"role":"assistant","content":"backup"}}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`
+	for _, tc := range []struct {
+		name                     string
+		status, attempts, charge int
+	}{
+		{"backup succeeds", 200, 2, 12},
+		{"both rejected", 503, 2, 0},
+		{"bad request", 400, 1, 0},
+		{"forbidden", 403, 2, 0},
+		{"rate limited", 429, 2, 0},
+		{"server error", 500, 2, 0},
+		{"bad gateway", 502, 2, 0},
+		{"gateway timeout", 504, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := rejectionTestRouter(t, "application/json", "")
+			useStreamTestTokenPricing(t)
+			common.RetryTimes = 1 // restored by seedanceTestRouter
+			backup := "https://backup.test"
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 20).Update("retry_enabled", true).Error)
+			require.NoError(t, model.DB.Create(&model.Channel{Id: 21, Name: "backup", Type: constant.ChannelTypeOpenAI, Group: "default", Models: "gpt-6.1-sol", Status: common.ChannelStatusEnabled, BaseURL: &backup, Key: "local"}).Error)
+			createConfigurableResourceAbility(t, model.DB, 21, "gpt-6.1-sol", true, 0)
+			var hosts []string
+			service.GetHttpClient().Transport = draftChannelTestTransport(func(req *http.Request) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				status, body := tc.status, rejection
+				if tc.status == http.StatusOK {
+					if req.URL.Host == "example.test" {
+						status = http.StatusServiceUnavailable
+					} else {
+						body = success
+					}
+				}
+				return &http.Response{Request: req, StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			resp := seedanceCall(r, http.MethodPost, "/v1/chat/completions", `{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"hello"}]}`, 1)
+			require.Equal(t, []string{"example.test", "backup.test"}[:tc.attempts], hosts)
+			require.Equal(t, tc.status, resp.Code, resp.Body.String())
+			var user model.User
+			var token model.Token
+			require.NoError(t, model.DB.First(&user, 1).Error)
+			require.NoError(t, model.DB.First(&token, 1).Error)
+			require.Equal(t, rejectionTestQuota-tc.charge, user.Quota)
+			require.Equal(t, user.Quota, token.RemainQuota)
+			require.Equal(t, tc.charge, user.UsedQuota)
+			require.Equal(t, tc.charge, token.UsedQuota)
+			var logs []model.Log
+			var items []model.BillingUsageItem
+			require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
+			require.NoError(t, model.DB.Find(&items).Error)
+			if tc.charge == 0 {
+				require.Contains(t, resp.Body.String(), "overloaded")
+				require.Empty(t, logs)
+				require.Empty(t, items)
+				return
+			}
+			require.Equal(t, "backup", gjson.Get(resp.Body.String(), "choices.0.message.content").String())
+			require.Len(t, logs, 1)
+			require.Equal(t, 21, logs[0].ChannelId)
+			require.Equal(t, tc.charge, logs[0].Quota)
+			require.Len(t, items, 1)
+			require.Equal(t, logs[0].Id, items[0].LogId)
+			require.EqualValues(t, tc.charge, items[0].SettlementAmount)
+		})
+	}
+}
+
+func TestHTTPRejectionUsageKeepsOnlyViolationFee(t *testing.T) {
+	const body = `{"error":{"message":"Content violates usage guidelines","type":"invalid_request_error","code":"policy"},"usage":{"prompt_tokens":400,"completion_tokens":100,"total_tokens":500}}`
+	r := rejectionTestRouter(t, "application/json", body)
+	useStreamTestTokenPricing(t)
+	service.GetHttpClient().Transport = draftChannelTestTransport(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{Request: req, StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	resp := seedanceCall(r, http.MethodPost, "/v1/chat/completions", `{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"hello"}]}`, 1)
+	require.Equal(t, http.StatusBadRequest, resp.Code)
+	require.Contains(t, resp.Body.String(), "violation_fee.")
+	var user model.User
+	var token model.Token
+	var logs []model.Log
+	var items []model.BillingUsageItem
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	require.NoError(t, model.DB.First(&token, 1).Error)
+	require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
+	require.NoError(t, model.DB.Find(&items).Error)
+	require.Equal(t, rejectionTestQuota-25000, user.Quota)
+	require.Equal(t, user.Quota, token.RemainQuota)
+	require.Len(t, logs, 1)
+	require.Equal(t, 25000, logs[0].Quota)
+	require.Len(t, items, 1)
+	require.Equal(t, logs[0].Id, items[0].LogId)
+	require.EqualValues(t, 25000, items[0].SettlementAmount)
 }

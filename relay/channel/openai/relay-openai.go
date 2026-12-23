@@ -152,7 +152,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 		lastFrame = data
 		reports.observeCache(info.ChannelType, data)
-		if streamErr = reports.observeError(data); streamErr != nil {
+		if streamErr = reports.observeError(data, false); streamErr != nil {
 			sr.Stop(streamErr)
 			return
 		}
@@ -386,12 +386,26 @@ func failedChatConversion(info *relaycommon.RelayInfo, body []byte, failure *typ
 	return reports.failure(info, failure)
 }
 
+// The original Chat and native Responses JSON handlers returned a typed
+// top-level error with its HTTP status, without settling its usage.
+func jsonRejection(body string) *types.NewAPIError {
+	err := dto.GetOpenAIError(gjson.Get(body, "error").Value())
+	if err == nil || err.Type == "" {
+		return nil
+	}
+	return types.WithOpenAIError(*err, http.StatusOK)
+}
+
 // Both native Chat and Chat-to-Responses consume the same upstream JSON.
 // Detect in-band failures before filling missing counters or writing a reply.
 func decodeChatResponse(info *relaycommon.RelayInfo, body []byte, response *dto.OpenAITextResponse) ([]byte, *dto.Usage, *types.NewAPIError) {
 	var reports chatStreamUsage
-	if failure := reports.observeError(string(body)); failure != nil {
-		reports.observeCache(info.ChannelType, string(body))
+	data := string(body)
+	if failure := reports.observeError(data, false); failure != nil {
+		if rejection := jsonRejection(data); rejection != nil {
+			return nil, nil, rejection
+		}
+		reports.observeCache(info.ChannelType, data)
 		usage, failure := reports.failure(info, failure)
 		return nil, usage, failure
 	}

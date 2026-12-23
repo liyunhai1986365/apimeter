@@ -297,11 +297,17 @@ func (s *responsesStreamOutcome) observeEventUsage(event *dto.ResponsesStreamRes
 	return nil
 }
 
-func (s *responsesStreamOutcome) observe(event *dto.ResponsesStreamResponse, data string) *types.NewAPIError {
+func (s *responsesStreamOutcome) observe(c *gin.Context, event *dto.ResponsesStreamResponse, data string) *types.NewAPIError {
 	failure := streamEnvelopeError(data, event)
 	s.rejected = failure != nil
 	terminal := event.Type == "response.completed" || event.Type == "response.done" || event.Type == "response.incomplete"
-	if err := s.observeEventUsage(event, data, terminal || failure != nil); err != nil {
+	// A rejection before output may carry native response.usage. Only
+	// use an envelope to complete an already running stream on failure.
+	allowEnvelope := terminal
+	if failure != nil {
+		allowEnvelope = dto.HasOpenAIUsageTokens(s.reported) || helper.ResponseStarted(c)
+	}
+	if err := s.observeEventUsage(event, data, allowEnvelope); err != nil {
 		return err
 	}
 	if failure != nil {
@@ -526,7 +532,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			logger.LogError(c, "failed to unmarshal buffered responses stream event: "+err.Error())
 			return reported.failure(types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError))
 		}
-		if failure := reported.observe(&streamResp, data); failure != nil {
+		if failure := reported.observe(c, &streamResp, data); failure != nil {
 			return reported.failure(failure)
 		}
 		accumulator.ProcessEvent(&streamResp)
@@ -663,7 +669,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
-		if streamErr = reported.observe(&streamResp, data); streamErr != nil {
+		if streamErr = reported.observe(c, &streamResp, data); streamErr != nil {
 			sr.Stop(streamErr)
 			return
 		}
