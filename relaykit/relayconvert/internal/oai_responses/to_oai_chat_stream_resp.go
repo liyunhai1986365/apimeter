@@ -520,6 +520,16 @@ func (p *ResponsesTextParts) WriteOrderedText(dst *strings.Builder) {
 	}
 }
 
+// WriteOutputText restricts a rejected native response to visible text.
+// Do not estimate charges for reasoning or tool arguments on this path.
+func (p *ResponsesTextParts) WriteOutputText(dst *strings.Builder) {
+	for _, key := range p.sortedKeys() {
+		if key.kind == "output_text" {
+			dst.WriteString(p.parts[key].String())
+		}
+	}
+}
+
 // ChatBillingText matches the buffered message's field order. Call only after
 // successful delivery, since the state contains every converted part.
 func (s *ResponsesToChatStreamState) ChatBillingText() string {

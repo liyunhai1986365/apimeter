@@ -17,6 +17,7 @@ import (
 
 type chatStreamUsage struct {
 	hasOutput    bool
+	interrupted  bool
 	controls     []string
 	seenControls map[chatControl]bool
 	fields       map[string]json.RawMessage
@@ -596,14 +597,14 @@ func (s *chatStreamUsage) finish(c *gin.Context, info *relaycommon.RelayInfo, te
 	if err != nil {
 		return nil, nil, err
 	}
-	body, err = completeChatCounters(c, info, body, usage, text, tools)
+	body, err = completeChatCounters(c, info, body, usage, text, tools, s.interrupted)
 	if err != nil {
 		return nil, nil, err
 	}
 	return usage, json.RawMessage(gjson.GetBytes(body, "usage").Raw), nil
 }
 
-func completeChatCounters(c *gin.Context, info *relaycommon.RelayInfo, body []byte, usage *dto.Usage, text string, tools int) ([]byte, error) {
+func completeChatCounters(c *gin.Context, info *relaycommon.RelayInfo, body []byte, usage *dto.Usage, text string, tools int, interrupted bool) ([]byte, error) {
 	prompt := func() int {
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		return info.GetEstimatePromptTokens()
@@ -613,9 +614,8 @@ func completeChatCounters(c *gin.Context, info *relaycommon.RelayInfo, body []by
 			return 0
 		}
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
-		// Preserve the production estimate for a client-disconnected Chat
-		// stream. Only a missing completion count reaches this fallback.
-		if info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone {
+		// Only a missing completion count reaches this fallback.
+		if interrupted || info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone {
 			return service.EstimateTokenByModel(info.UpstreamModelName, text) + tools*7
 		}
 		return service.CountTextToken(text, info.UpstreamModelName) + tools*7

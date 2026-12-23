@@ -226,7 +226,7 @@ func TestStreamDeliverySettlement(t *testing.T) {
 		{"text done then EOF", responses, "data: " + `{"type":"response.output_text.done","text":"visible answer here"}` + "\n\n", 200, 3, 3, "local", true},
 		{"terminal tool arguments", responses, "data: " + `{"type":"response.completed","response":{"output":[{"type":"function_call","arguments":"some function arguments"}]}}` + "\n\n", 200, 3, 3, "local", false},
 		{"terminal summary", responses, "data: " + `{"type":"response.completed","response":{"output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"step by step arguments"}]}]}}` + "\n\n", 200, 3, 4, "local", false},
-		{"delivered then rejected", responses, delta + failed, 200, 0, 0, "", true},
+		{"delivered then rejected", responses, delta + failed, 200, 3, 3, "local", true},
 		{"rejected", responses, failed, 429, 0, 0, "", true},
 		{"nested", responses, delta + "data: " + `{"type":"response.completed","response":{"usage":{"input_tokens":20,"output_tokens":7}}}` + "\n\n", 200, 20, 7, "upstream", false},
 		{"envelope", responses, "data: " + `{"type":"response.completed","response":{"status":"completed"},"usage":{"input_tokens":20,"output_tokens":7}}` + "\n\n", 200, 20, 7, "upstream", false},

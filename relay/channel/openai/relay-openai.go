@@ -143,6 +143,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var reports chatStreamUsage
 	var streamErr *types.NewAPIError
 	var lastFrame, pendingChoice string
+	var deliveryFailed bool
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 
@@ -189,14 +190,27 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 		if data != "" {
 			if err := HandleStreamFormat(c, info, data, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				deliveryFailed = true
 				sr.Error(err)
 			}
 		}
 	})
 
+	// Restore the legacy estimate only for native Chat output already
+	// delivered before a rejection.
+	reports.interrupted = reports.hasOutput && !deliveryFailed && helper.ResponseStarted(c) &&
+		info.RelayMode == relayconstant.RelayModeChatCompletions && info.RelayFormat == types.RelayFormatOpenAI && streamErr != nil
 	if streamErr != nil {
 		usage, failure := reports.failure(info, streamErr)
-		if !reports.hasOutput && nativeBilledFailure(info, resp, usage, types.RelayFormatOpenAI) {
+		if reports.interrupted && usage == nil && reports.counts == (chatTokenCounts{}) && streamErr.GetErrorCode() != types.ErrorCodeBadResponseBody {
+			text, tools := output.billingText()
+			if text != "" {
+				if estimate, _, err := reports.finish(c, info, text, tools); err == nil {
+					usage, failure = failedStreamUsage(info, estimate, streamErr)
+				}
+			}
+		}
+		if nativeBilledFailure(info, resp, usage, types.RelayFormatOpenAI) {
 			writeChatFailure(c, info, lastFrame, usage)
 		}
 		return usage, failure
@@ -469,7 +483,7 @@ func finishChatJSON(c *gin.Context, info *relaycommon.RelayInfo, body []byte, u 
 		}
 		text, tools := output.billingText()
 		var err error
-		body, err = completeChatCounters(c, info, body, u, text, tools)
+		body, err = completeChatCounters(c, info, body, u, text, tools, false)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}

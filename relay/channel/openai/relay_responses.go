@@ -86,7 +86,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	defer service.CloseResponseBodyGracefully(resp)
 
 	outcome := responsesStreamOutcome{info: info}
-	var canceled bool
+	var canceled, deliveredText, deliveryFailed bool
 	var streamErr *types.NewAPIError
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -130,7 +130,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Stop(streamErr)
 			return
 		}
-		sendResponsesStreamData(c, streamResponse, data)
+		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
+			deliveryFailed = true
+		} else if streamResponse.Type == "response.output_text.delta" && streamResponse.Delta != "" {
+			deliveredText = true
+		}
 		outcome.delivered(&streamResponse)
 		switch streamResponse.Type {
 		case "response.completed", "response.done", "response.incomplete", "response.cancelled", "response.canceled":
@@ -152,6 +156,16 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	// A completed, delivered image survives a later failure or disconnect.
 	outcome.images.Commit(info)
+	// A native failure after visible text used to settle the text deltas.
+	// Keep explicit zeroes and earlier snapshots authoritative. In particular
+	// response.created and a failed event's own payload are not output.
+	if streamErr != nil && outcome.rejected && deliveredText && !deliveryFailed && info.RelayFormat == types.RelayFormatOpenAIResponses &&
+		outcome.counts == (chatTokenCounts{}) && !dto.HasOpenAIUsageTokens(outcome.reported) && streamErr.GetErrorCode() != types.ErrorCodeBadResponseBody {
+		outcome.parts.WriteOutputText(&outcome.output)
+		if outcome.output.Len() > 0 {
+			return failedStreamUsage(info, outcome.nativeUsage(c, false), streamErr)
+		}
+	}
 	if streamErr != nil || (outcome.terminal == nil && !canceled) {
 		return outcome.interrupted(c, streamErr)
 	}
