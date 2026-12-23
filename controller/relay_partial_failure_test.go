@@ -24,6 +24,11 @@ func TestPartialSSEFailureSettlement(t *testing.T) {
 	}{
 		{"177 reported", chat, text, `{` + reject + `,` + reported + `}`, 400, 100},
 		{"178 missing", chat, text, `{` + reject + `}`, 11, 2},
+		{"179 EOF", chat, text, "", 11, 2},
+		{"normal DONE", chat, text + "data: [DONE]\n\n", "", 11, 1},
+		{"normal finish reason", chat, text + "data: " + `{"choices":[{"delta":{},"finish_reason":"stop"}]}` + "\n\n", "", 11, 1},
+		{"EOF with report", chat, text + "data: {" + reported + "}\n\n", "", 400, 100},
+		{"EOF explicit zero", chat, text + "data: {" + zero + "}\n\n", "", 0, 0},
 		{"203 missing", responses, delta, `{"type":"response.failed","response":{` + reject + `}}`, 3, 1},
 		{"chat explicit zero", chat, text, `{` + reject + `,` + zero + `}`, 0, 0},
 		{"responses explicit zero", responses, delta, `{"type":"response.failed","response":{` + reject + `,"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`, 0, 0},
@@ -51,7 +56,7 @@ func TestPartialSSEFailureSettlement(t *testing.T) {
 			}
 			if tc.request == chat {
 				require.Equal(t, 1, strings.Count(got, "[DONE]"))
-				if tc.input > 0 {
+				if tc.input > 0 || tc.last == "" {
 					frames := strings.Split(strings.TrimSuffix(got, "\n\n"), "\n\n")
 					require.Equal(t, 1, strings.Count(got, `"usage":`), got)
 					require.GreaterOrEqual(t, len(frames), 2)
@@ -71,11 +76,12 @@ func TestPartialSSEFailureSettlement(t *testing.T) {
 			require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
 			require.Equal(t, rejectionTestQuota-tc.input-tc.output, user.Quota)
 			require.Equal(t, user.Quota, token.RemainQuota)
-			if tc.input+tc.output == 0 {
+			if tc.last != "" && tc.input+tc.output == 0 {
 				require.Empty(t, logs)
 				return
 			}
 			require.Len(t, logs, 1)
+			require.Equal(t, tc.input+tc.output, logs[0].Quota)
 			require.Equal(t, tc.input, logs[0].PromptTokens)
 			require.Equal(t, tc.output, logs[0].CompletionTokens)
 		})

@@ -197,9 +197,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	})
 
 	// Restore the legacy estimate only for native Chat output already
-	// delivered before a rejection.
+	// delivered before a rejection or an EOF without a terminal choice.
 	reports.interrupted = reports.hasOutput && !deliveryFailed && helper.ResponseStarted(c) &&
-		info.RelayMode == relayconstant.RelayModeChatCompletions && info.RelayFormat == types.RelayFormatOpenAI && streamErr != nil
+		info.RelayMode == relayconstant.RelayModeChatCompletions && info.RelayFormat == types.RelayFormatOpenAI &&
+		(streamErr != nil || !output.finished && info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF)
 	if streamErr != nil {
 		usage, failure := reports.failure(info, streamErr)
 		if reports.interrupted && usage == nil && reports.counts == (chatTokenCounts{}) && streamErr.GetErrorCode() != types.ErrorCodeBadResponseBody {

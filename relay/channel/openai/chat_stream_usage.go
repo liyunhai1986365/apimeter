@@ -98,6 +98,7 @@ func (calls *chatToolCalls) resolve(choice, position int, index *int, id string)
 }
 
 type chatStreamOutput struct {
+	finished                             bool
 	text, transcript, refusal, reasoning strings.Builder
 	tools                                chatToolCalls
 }
@@ -140,10 +141,13 @@ func (calls *chatToolCalls) hasModernEquivalent(legacy *chatToolCall) bool {
 // Collect billable text and decide whether a choice contains a real payload
 // together. Empty placeholders must not incur tool overhead or commit a retry.
 func chatChoicePayload(choice gjson.Result, output *chatStreamOutput) bool {
-	has := choice.Get("finish_reason").Str == "content_filter"
+	reason := choice.Get("finish_reason").Str
+	has := reason == "content_filter"
 	collect := output != nil
 	if !collect {
 		output = &chatStreamOutput{}
+	} else if reason != "" {
+		output.finished = true
 	}
 	write := func(dst *strings.Builder, s string) {
 		if s != "" {
