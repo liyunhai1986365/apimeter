@@ -131,7 +131,8 @@ func TestSyncFundingRestart(t *testing.T) {
 					}
 				}
 				check(40)
-				require.NoError(t, db.Model(&model.SystemTask{}).Where("locked_by = ?", id).UpdateColumns(map[string]any{"updated_at": 0, "created_at": 1}).Error)
+				// Expire a modern deadline. Zero denotes a legacy wallet hold.
+				require.NoError(t, db.Model(&model.SystemTask{}).Where("locked_by = ?", id).UpdateColumns(map[string]any{"updated_at": 1, "created_at": 1}).Error)
 				if phase == "realtime" && db.Dialector.Name() != "sqlite" {
 					a, b := child("recover"), child("recover")
 					require.NoError(t, a.Start())

@@ -128,14 +128,25 @@ func StartSystemTaskRunner() {
 
 		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
 
-		// Start a background goroutine to update active instances count
+		// Keep read-only monitoring independent of task claims and upstream calls.
 		gopool.Go(func() {
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
+			var lastCheck time.Time
+			var beforeID int64
 			for {
 				count, err := model.CountActiveSystemInstances(common.GetTimestamp())
 				if err == nil {
 					SetSystemTaskInstancesActive(float64(count))
+				}
+				if time.Since(lastCheck) >= time.Minute {
+					lastCheck = time.Now()
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					beforeID, err = model.CheckLegacySyncUsage(ctx, beforeID)
+					cancel()
+					if err != nil {
+						common.SysError("check legacy synchronous settlements: " + err.Error())
+					}
 				}
 				<-ticker.C
 			}

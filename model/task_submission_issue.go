@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -249,7 +250,12 @@ func RecoverableTaskIssueStatuses() []string {
 
 func dueTaskIssues(db *gorm.DB, statuses []string) *gorm.DB {
 	now := common.GetTimestamp()
-	return submissionRows(db).Where("status IN ? AND updated_at <= ? AND (status NOT IN ? OR created_at <= ?)", statuses, now, []string{ResourceInFlight, WalletUsageInFlight, SubscriptionInFlight}, now-int64(taskReservationTTL/time.Second))
+	rows := submissionRows(db).Where("status IN ? AND updated_at <= ? AND (status NOT IN ? OR created_at <= ?)", statuses, now, []string{ResourceInFlight, WalletUsageInFlight, SubscriptionInFlight}, now-int64(taskReservationTTL/time.Second))
+	// Filter before both the scheduler's LIMIT 1 and the recovery page's LIMIT.
+	if slices.Contains(statuses, WalletUsageInFlight) {
+		rows = rows.Where("NOT ("+legacySyncWallet+")", WalletUsageInFlight)
+	}
+	return rows
 }
 
 func RetryPendingTaskRefunds(ctx context.Context, limit int) error {

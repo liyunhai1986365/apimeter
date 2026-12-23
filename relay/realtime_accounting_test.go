@@ -154,7 +154,8 @@ func TestSyncLateOutcomeAndExpiry(t *testing.T) {
 				require.NoError(t, db.AutoMigrate(&model.BillingStatementEvent{}, &model.AccountLedgerEntry{}))
 				require.Nil(t, service.PreConsumeBilling(c, 40, info))
 				require.NoError(t, service.BeginSyncDispatch(info, 723))
-				require.NoError(t, db.Model(&model.SystemTask{}).Where("locked_by = ?", info.RequestId).UpdateColumns(map[string]any{"updated_at": 0, "created_at": 1}).Error)
+				// Expire a modern deadline. Zero denotes a legacy wallet hold.
+				require.NoError(t, db.Model(&model.SystemTask{}).Where("locked_by = ?", info.RequestId).UpdateColumns(map[string]any{"updated_at": 1, "created_at": 1}).Error)
 				require.NoError(t, service.RetryTaskSubmissionAccounting(t.Context(), 10))
 				receipt, err := model.GetTaskSubmission(db, info.RequestId)
 				require.NoError(t, err)
