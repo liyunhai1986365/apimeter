@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -1187,4 +1188,39 @@ func TestOpenaiHandlerWithUsageMapsOutputTokenDetails(t *testing.T) {
 	require.Equal(t, 10, usage.PromptTokensDetails.TextTokens)
 	require.Equal(t, 1764, usage.CompletionTokenDetails.ImageTokens)
 	require.Equal(t, 0, usage.CompletionTokenDetails.TextTokens)
+}
+
+func TestChatStreamClientCancelPreservesCompletionEstimate(t *testing.T) {
+	for _, tc := range []struct {
+		name, usage string
+		completion  int
+	}{
+		{"unreported", "", 2},
+		{"reported", `,"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19}`, 7},
+		{"explicit zero", `,"usage":{"prompt_tokens":12,"completion_tokens":0,"total_tokens":12}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w, resp, info := newResponsesChatTestContext(t, "", true)
+			info.UpstreamModelName = "gpt-4o-mini"
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+			info.SetEstimatePromptTokens(12)
+			ctx, cancel := context.WithCancel(c.Request.Context())
+			defer cancel()
+			c.Request = c.Request.WithContext(ctx)
+			c.Writer = &imageCancelWriter{ResponseWriter: c.Writer, cancel: cancel, needle: `"content":"ok"`}
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			resp.Body = reader
+			go func() {
+				_, _ = io.WriteString(writer, `data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"}}]`+tc.usage+"}\n\n")
+			}()
+			u, failure := OaiStreamHandler(c, info, resp)
+			require.Nil(t, failure)
+			require.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+			require.Contains(t, w.Body.String(), `"content":"ok"`)
+			require.Equal(t, 12, u.PromptTokens)
+			require.Equal(t, tc.completion, u.CompletionTokens)
+			require.Equal(t, 12+tc.completion, u.TotalTokens)
+		})
+	}
 }

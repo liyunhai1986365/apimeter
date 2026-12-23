@@ -613,6 +613,11 @@ func completeChatCounters(c *gin.Context, info *relaycommon.RelayInfo, body []by
 			return 0
 		}
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+		// Preserve the production estimate for a client-disconnected Chat
+		// stream. Only a missing completion count reaches this fallback.
+		if info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone {
+			return service.EstimateTokenByModel(info.UpstreamModelName, text) + tools*7
+		}
 		return service.CountTextToken(text, info.UpstreamModelName) + tools*7
 	}
 	return fillMissingChatUsage(body, usage, prompt, completion)
