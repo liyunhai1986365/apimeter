@@ -107,9 +107,9 @@ func TestFailedResponseSettlement(t *testing.T) {
 	}{
 		{"nested zero", `{"type":"response.failed","response":{"error":{"code":429,"message":"busy"},"usage":{"input_tokens":0,"output_tokens":0}},"usage":{"input_tokens":999,"output_tokens":1}}`, 429, 0, 0, false},
 		{"nested cancellation", `{"type":"response.cancelled","response":{"usage":{"input_tokens":12,"output_tokens":3}}}`, 502, 0, 0, false},
-		{"only total", `{"status":"failed","usage":{"total_tokens":1000}}`, 502, 1000, 0, true},
-		{"only cache", `{"status":"failed","usage":{"input_tokens_details":{"cached_tokens":1000}}}`, 502, 1000, 0, false},
-		{"only reasoning", `{"status":"failed","usage":{"output_tokens_details":{"reasoning_tokens":60}}}`, 502, 0, 60, false},
+		{"only total", `{"status":"failed","usage":{"total_tokens":1000}}`, 200, 1000, 0, true},
+		{"only cache", `{"status":"failed","usage":{"input_tokens_details":{"cached_tokens":1000}}}`, 200, 1000, 0, false},
+		{"only reasoning", `{"status":"failed","usage":{"output_tokens_details":{"reasoning_tokens":60}}}`, 200, 0, 60, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := rejectionTestRouter(t, "application/json", tc.body)
@@ -123,6 +123,7 @@ func TestFailedResponseSettlement(t *testing.T) {
 			require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
 			charge := 0
 			if tc.input+tc.output > 0 {
+				require.JSONEq(t, tc.body, resp.Body.String())
 				charge = int(0.001 * common.QuotaPerUnit)
 				require.Len(t, logs, 1)
 				require.Equal(t, charge, logs[0].Quota)

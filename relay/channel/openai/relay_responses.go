@@ -40,7 +40,12 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			}
 			return nil, failure
 		}
-		return failedResponsesUsage(info, responsesResponse.Usage, failure)
+		usage, failure := failedResponsesUsage(info, responsesResponse.Usage, failure)
+		if nativeBilledFailure(info, resp, usage, types.RelayFormatOpenAIResponses) && streamEnvelopeError(data, nil) != nil {
+			markBilledFailure(c)
+			service.IOCopyBytesGracefully(c, resp, responseBody)
+		}
+		return usage, failure
 	}
 
 	// 写入新的 response body
@@ -113,7 +118,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			}
 			// Once output has started, preserve the original protocol failure
 			// and suppress the controller's second error event.
-			if helper.ResponseStarted(c) && streamResponse.StreamError() != nil {
+			billed := outcome.rejected && nativeBilledFailure(info, resp, outcome.reported, types.RelayFormatOpenAIResponses)
+			if (helper.ResponseStarted(c) || billed) && streamResponse.StreamError() != nil {
+				if billed {
+					markBilledFailure(c)
+				}
 				sendResponsesStreamData(c, streamResponse, data)
 				outcome.observeImages(streamResponse.Response)
 				common.SetContextKey(c, constant.ContextKeyRelayStreamErrorSent, true)

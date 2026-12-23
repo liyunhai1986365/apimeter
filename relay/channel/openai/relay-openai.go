@@ -195,7 +195,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	})
 
 	if streamErr != nil {
-		return reports.failure(info, streamErr)
+		usage, failure := reports.failure(info, streamErr)
+		if !reports.hasOutput && nativeBilledFailure(info, resp, usage, types.RelayFormatOpenAI) {
+			writeChatFailure(c, info, lastFrame, usage)
+		}
+		return usage, failure
 	}
 	if failure := reports.emptyChatStreamFailure(info); failure != nil {
 		return nil, failure
@@ -216,19 +220,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if info.RelayFormat == types.RelayFormatOpenAI {
-		if info.ShouldIncludeUsage {
-			meta := gjson.Parse(lastFrame)
-			model := meta.Get("model").String()
-			if model == "" {
-				model = info.UpstreamModelName
-			}
-			frame := helper.GenerateFinalUsageResponse(meta.Get("id").String(), meta.Get("created").Int(), info.ResponseModel(model), *usage)
-			frame.SetSystemFingerprint(meta.Get("system_fingerprint").String())
-			envelope, _ := common.Marshal(frame)
-			envelope, _ = sjson.SetRawBytes(envelope, "usage", public)
-			_ = helper.StringData(c, string(envelope))
-		}
-		helper.Done(c)
+		writeChatTrailer(c, info, lastFrame, usage, public)
 	} else if pendingChoice != "" || lastFrame != "" {
 		if pendingChoice == "" {
 			pendingChoice = lastFrame
@@ -245,6 +237,22 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 	return usage, nil
+}
+
+func writeChatTrailer(c *gin.Context, info *relaycommon.RelayInfo, lastFrame string, usage *dto.Usage, public []byte) {
+	if info.ShouldIncludeUsage {
+		meta := gjson.Parse(lastFrame)
+		model := meta.Get("model").String()
+		if model == "" {
+			model = info.UpstreamModelName
+		}
+		frame := helper.GenerateFinalUsageResponse(meta.Get("id").String(), meta.Get("created").Int(), info.ResponseModel(model), *usage)
+		frame.SetSystemFingerprint(meta.Get("system_fingerprint").String())
+		envelope, _ := common.Marshal(frame)
+		envelope, _ = sjson.SetRawBytes(envelope, "usage", public)
+		_ = helper.StringData(c, string(envelope))
+	}
+	helper.Done(c)
 }
 
 func collectStreamFunctionCallNames(data string, seen map[string]struct{}, names *[]string) {
@@ -300,6 +308,16 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	upstreamBody := responseBody
 	responseBody, usage, failure := decodeChatResponse(info, responseBody, &simpleResponse)
 	if failure != nil {
+		if responseBody != nil && nativeBilledFailure(info, resp, usage, types.RelayFormatOpenAI) && gjson.ValidBytes(responseBody) {
+			body := publicChatFailure(responseBody, usage)
+			if model := info.ResponseModel(gjson.GetBytes(body, "model").String()); model != "" {
+				if withModel, err := sjson.SetBytes(body, "model", model); err == nil {
+					body = withModel
+				}
+			}
+			markBilledFailure(c)
+			service.IOCopyBytesGracefully(c, resp, body)
+		}
 		return usage, failure
 	}
 	responseBody, failure = finishChatJSON(c, info, responseBody, usage, nil)
@@ -407,7 +425,7 @@ func decodeChatResponse(info *relaycommon.RelayInfo, body []byte, response *dto.
 		}
 		reports.observeCache(info.ChannelType, data)
 		usage, failure := reports.failure(info, failure)
-		return nil, usage, failure
+		return body, usage, failure
 	}
 	body, err := normalizeChatUsageBody(body)
 	if err != nil {

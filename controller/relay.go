@@ -324,8 +324,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			if response != nil {
 				c.Writer = response.ResponseWriter
 				relayInfo.DeliverWalletResponse = nil
+			}
+			if newAPIError != nil {
+				// The upstream can fail after incurring usage. Record it before
+				// releasing a billed protocol error or discarding other buffers.
+				service.SettleInterruptedStream(c, relayInfo, newAPIError)
+			}
+			if response != nil {
 				_, recorded := service.WalletResponseState(relayInfo)
-				err := response.Finish(newAPIError == nil && recorded)
+				err := response.Finish((newAPIError == nil || response.BilledFailure) && recorded)
 				if newAPIError == nil && (!recorded || err != nil) {
 					deliveryFailed = true
 					if err == nil {
@@ -345,8 +352,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				return
 			}
 
-			// A client can disconnect after a billable result was received.
-			service.SettleInterruptedStream(c, relayInfo, newAPIError)
 			// Keep client cancellations out of upstream health and retry decisions.
 			if canceled := relayInfo.SyncImageCancellation(c); canceled != nil {
 				newAPIError = canceled

@@ -23,6 +23,10 @@ type WalletResponse struct {
 	terminal    bool
 	writeErr    error
 	released    bool
+
+	// The adapter supplied a native failure body that is part of a billed
+	// HTTP 200 response. Release it only after the usage has been recorded.
+	BilledFailure bool
 }
 
 func (w *WalletResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
