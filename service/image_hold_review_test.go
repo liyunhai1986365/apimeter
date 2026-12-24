@@ -302,3 +302,67 @@ func TestImageHoldSubscriptionReceipt(t *testing.T) {
 	_, err = model.LoadImageHold(t.Context(), task.ID, task.TaskID)
 	require.Error(t, err)
 }
+
+func TestImageHoldTerminalTaskIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, body     string
+		admin, success bool
+	}{
+		{"completed", strings.Replace(holdSuccess, "succeeded", "completed", 1), false, true},
+		{"task_id", strings.Replace(holdFailure, `"id"`, `"task_id"`, 1), false, false},
+		{"taskId", strings.Replace(holdSuccess, `"id"`, `"taskId"`, 1), true, true},
+		{"data.task_id", `{"state":"failed","data":{"task_id":"remote-review"}}`, true, false},
+		{"data.taskId", strings.Replace(strings.Replace(holdSuccess, `"id":"remote-review",`, "", 1), `"images":`, `"taskId":"remote-review","images":`, 1), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := reviewFixture(t)
+			if tc.admin {
+				ConfigurableImageTaskFetcher = func(context.Context, *model.Channel, *model.Task, string, string, string) ([]byte, int, bool, error) {
+					return []byte(tc.body), http.StatusOK, true, nil
+				}
+				_, err := RecheckImageHold(t.Context(), 701, task.ID, task.TaskID, "核实原渠道任务号")
+				require.NoError(t, err)
+			} else {
+				require.Zero(t, pollHoldAlertResponse(t, 200, tc.body).Total)
+			}
+			// A late client GET on the pre-settlement revision must not settle twice.
+			stale := *task
+			require.NoError(t, ApplyFetchedImageTask(t.Context(), &stale, []byte(tc.body)))
+			assertReviewedImage(t, task, tc.success)
+		})
+	}
+}
+
+func TestImageHoldAmbiguousTerminalStaysPending(t *testing.T) {
+	task := reviewFixture(t)
+	for _, body := range []string{
+		`{"state":"failed","error":{"message":"explicit reject"}}`,
+		strings.Replace(holdSuccess, `"id":"remote-review",`, "", 1),
+		`{"state":"failed","task_id":"other"}`,
+		`{"state":"failed","id":"other","taskId":"remote-review"}`,
+		`{"state":"failed","id":"remote-review","data":{"task_id":"other"}}`,
+		`{"state":"failed","taskId":"other","taskId":"remote-review"}`,
+		`{"state":"failed","data":{"task_id":"remote-review","task_id":"remote-review"}}`,
+		`{"state":"failed","task_id":null,"taskId":"remote-review"}`,
+		`{"state":"failed","id":"","task_id":"remote-review"}`,
+		`{"state":"failed","task_id":1,"id":"remote-review"}`,
+		`{"state":"failed","TaskId":"remote-review"}`,
+		`{"state":"failed","task_id":"remote-review","data":{"taskId":"other"}}`,
+		`{"state":"failed","task_id":"remote-review","status":"failed","status":"failed"}`,
+		`{"state":"failed","task_id":" remote-review "}`,
+		`{"state":"completed","taskId":"remote-review","data":{"images":[{"b64_json":"!"}]}}`,
+		`{"state":"failed","task_id":"remote-review","status":"running"}`,
+		`{"state":"failed","data":{"id":"remote-review"}}`,
+		`{"state":"completed","id":"remote-review"}`,
+		strings.Replace(holdSuccess, `"succeeded"`, `"completed","error":{"message":"conflict"}`, 1),
+		strings.Replace(holdSuccess, `"succeeded"`, `"completed","status":"failed"`, 1),
+	} {
+		require.EqualValues(t, 1, pollHoldAlertResponse(t, 200, body).Total, body)
+	}
+	require.EqualValues(t, 1, pollHoldAlertResponse(t, 503, holdFailure).Total)
+	require.Equal(t, 9800, getUserQuota(t, 12))
+	require.Equal(t, 9800, getTokenRemainQuota(t, 42))
+	require.Zero(t, countLogs(t))
+	require.Zero(t, pollHoldAlertResponse(t, 200, holdFailure).Total)
+	assertReviewedImage(t, task, false)
+}

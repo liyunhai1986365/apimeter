@@ -13,6 +13,16 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func imageHoldTerminalState(state string) model.TaskStatus {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "succeeded", "success", "done", "completed":
+		return model.TaskStatusSuccess
+	case "failed", "failure", "error", "cancelled", "canceled":
+		return model.TaskStatusFailure
+	}
+	return ""
+}
+
 // One parser for automatic, customer and administrator GETs. A provider ID
 // must come from the response, not from the route used to request the job.
 func inspectImageHold(ctx context.Context, t *model.Task, at int64, body []byte, code int, fetchErr error) (dto.ImageTaskResponse, []byte, string) {
@@ -31,17 +41,49 @@ func inspectImageHold(ctx context.Context, t *model.Task, at int64, body []byte,
 	// failure. That is not evidence of a provider-declared failure.
 	seen := make(map[string]bool, 5)
 	ambiguous := false
+	// Some native endpoints return a task-specific ID instead of id. Read
+	// each occurrence so a matching alias cannot hide another task's ID.
+	terminal := imageHoldTerminalState(result.State)
+	var alias, status string
+	checkAlias := func(prefix string, k, v gjson.Result) {
+		name := k.String()
+		switch strings.ToLower(name) {
+		case "task_id", "taskid":
+			if (name != "task_id" && name != "taskId") || seen[prefix+name] ||
+				v.Type != gjson.String || v.Str == "" || v.Str != t.PrivateData.UpstreamTaskID {
+				ambiguous = true
+				return
+			}
+			seen[prefix+name], alias = true, v.Str
+		}
+	}
 	gjson.ParseBytes(body).ForEach(func(k, v gjson.Result) bool {
 		key := strings.ToLower(k.String())
 		switch key {
-		case "id", "state", "error", "data", "usage":
+		case "id", "state", "error", "data", "usage", "status":
+			if key == "status" && terminal == "" {
+				return true
+			}
 			if seen[key] || key != k.String() || (key == "state" && v.String() != result.State) {
 				ambiguous = true
 				return false
 			}
 			seen[key] = true
+			if terminal != "" && key == "data" && v.IsObject() {
+				v.ForEach(func(n, value gjson.Result) bool {
+					checkAlias("data.", n, value)
+					return !ambiguous
+				})
+			}
+			if key == "status" && v.Type == gjson.String {
+				status = v.Str
+			}
+		default:
+			if terminal != "" {
+				checkAlias("", k, v)
+			}
 		}
-		return true
+		return !ambiguous
 	})
 	if ambiguous || !seen["state"] {
 		return result, nil, "上游结果冲突或图片无效"
@@ -67,18 +109,26 @@ func inspectImageHold(ctx context.Context, t *model.Task, at int64, body []byte,
 			return result, nil, "上游进度与错误信息冲突"
 		}
 		return result, data, ""
-	case "succeeded", "success", "done":
+	}
+	switch terminal {
+	case model.TaskStatusSuccess:
 		if len(result.Error) > 0 || len(result.Data.Images) == 0 {
 			return result, nil, "上游成功结果不完整"
 		}
-	case "failed", "failure", "error", "cancelled", "canceled":
+	case model.TaskStatusFailure:
 		if len(result.Data.Images) > 0 {
 			return result, nil, "上游失败状态与图片结果冲突"
 		}
 	default:
 		return result, nil, "上游尚未提供可识别的任务状态"
 	}
-	if !seen["id"] || result.ID == "" {
+	if status != "" && imageHoldTerminalState(status) != terminal {
+		return result, nil, "上游任务状态冲突"
+	}
+	if !seen["id"] {
+		result.ID = alias
+	}
+	if result.ID == "" {
 		return result, nil, "上游未返回任务 ID"
 	}
 	return result, data, ""
