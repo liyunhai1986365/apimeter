@@ -275,13 +275,18 @@ const expiredImageQuotaHoldsScript = `
 if redis.call('HEXISTS', KEYS[1], 'ImageQuotaPending') == 0 then return {} end
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-local result = {}
+local result = {redis.call('HGET', KEYS[1], 'Id') or ''}
+local live = 0
 for _, field in ipairs(redis.call('HKEYS', KEYS[1])) do
   if string.sub(field, 1, 13) == '__image_task:' then
     local owner = string.sub(field, 14)
-    if tonumber(redis.call('ZSCORE', KEYS[2], owner) or '0') <= now then
+    local expired = tonumber(redis.call('ZSCORE', KEYS[2], owner) or '0') <= now
+    if expired or (live < 32 and string.sub(owner, 1, 8) == 'settled:' and
+        tonumber(redis.call('HGET', KEYS[1], '__image_reservation:' .. owner) or '0') < 0) then
       table.insert(result, owner)
       table.insert(result, redis.call('HGET', KEYS[1], field))
+      table.insert(result, expired and 'expired' or 'live')
+      if not expired then live = live + 1 end
     end
   end
 end
@@ -294,15 +299,25 @@ func recoverImageQuota(key, kind string) {
 	ctx, cancel := context.WithTimeout(DB.Statement.Context, imageQuotaTransactionTimeout)
 	defer cancel()
 	entries, err := common.RDB.Eval(ctx, expiredImageQuotaHoldsScript, []string{key, quotaCachePendingKey(key)}).StringSlice()
-	if err != nil {
+	if err != nil || len(entries) == 0 {
 		return
 	}
-	for i := 0; i+1 < len(entries); i += 2 {
+	account, _ := strconv.Atoi(entries[0])
+	var live []int64
+	owners := make(map[string]int64)
+	for i := 1; i+2 < len(entries); i += 3 {
 		owner := entries[i]
 		taskID, version, ok := strings.Cut(entries[i+1], ":")
 		id, idErr := strconv.ParseInt(taskID, 10, 64)
 		base, verErr := strconv.ParseInt(version, 10, 64)
 		if !ok || verErr != nil {
+			continue
+		}
+		if entries[i+2] != "expired" {
+			if account > 0 && idErr == nil && id > 0 {
+				live = append(live, id)
+				owners[owner] = id
+			}
 			continue
 		}
 		r := imageQuotaReceipt{owner: owner}
@@ -321,6 +336,40 @@ func recoverImageQuota(key, kind string) {
 		}
 		m := imageQuotaCacheMutation{cacheKey: key, owner: owner, kind: kind}
 		m.finish(committed)
+	}
+	if len(live) > 0 {
+		recoverLocalImageRefunds(ctx, key, kind, account, live, owners)
+	}
+}
+
+// A local async failure may already have refunded both accounts while Redis
+// cleanup was unavailable. Read at most 32 candidates in one non-locking query.
+// A missing row or receipt cannot establish rollback during an active lease.
+func recoverLocalImageRefunds(ctx context.Context, key, kind string, account int, live []int64, owners map[string]int64) {
+	var tasks []Task
+	if err := DB.WithContext(ctx).Select("id", "user_id", "token_id", "private_data").
+		Where("id IN ? AND status = ? AND quota = 0", live, TaskStatusFailure).Find(&tasks).Error; err != nil {
+		return
+	}
+	for _, task := range tasks {
+		p := &task.PrivateData
+		if !p.AsyncImage || p.UpstreamTaskID != "" || p.BillingSource != BillingSourceWallet ||
+			p.PendingImageSettlement != nil || p.ImageQuotaReceipts == nil {
+			continue
+		}
+		wallet := kind == "wallet" && task.UserId == account
+		token := kind == "token" && task.TokenId == account && p.TokenId == account
+		if !wallet && !token {
+			continue
+		}
+		for _, owner := range *p.ImageQuotaReceipts {
+			if owners[owner] == task.ID {
+				m := imageQuotaCacheMutation{cacheKey: key, owner: owner, kind: kind}
+				if !m.finish(true) {
+					return
+				}
+			}
+		}
 	}
 }
 
