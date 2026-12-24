@@ -1,5 +1,17 @@
 {
   "translation": {
+    "A verified result can trigger settlement or refund. Unknown results keep the hold.": "Un résultat confirmé peut déclencher la facturation ou le remboursement. Sinon, le quota reste réservé.",
+    "Audit ID": "ID d’audit",
+    "Confirm upstream recheck": "Confirmer la nouvelle vérification",
+    "Could not load image holds": "Chargement des réservations d’image impossible",
+    "Held quota": "Quota réservé",
+    "Last checked": "Dernière vérification",
+    "Longest wait (minutes)": "Attente maximale (min)",
+    "Overdue image holds": "Réservations d’image en attente prolongée",
+    "Reason for recheck": "Motif de la nouvelle vérification",
+    "Recheck upstream": "Revérifier auprès du fournisseur",
+    "Result still unknown. The hold remains in place.": "Résultat toujours inconnu. Le quota reste réservé.",
+    "Upstream Task ID": "ID de tâche du fournisseur",
     "Actual video seconds": "Durée vidéo réelle",
     "Same price for input and output": "Même tarif en entrée et en sortie",
     "Video resolution": "Résolution vidéo",

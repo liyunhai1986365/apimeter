@@ -128,7 +128,7 @@ func StartSystemTaskRunner() {
 
 		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
 
-		// Keep read-only monitoring independent of task claims and upstream calls.
+		// Keep monitoring independent of task claims and upstream calls.
 		gopool.Go(func() {
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
@@ -141,6 +141,7 @@ func StartSystemTaskRunner() {
 				}
 				if time.Since(lastCheck) >= time.Minute {
 					lastCheck = time.Now()
+					scheduleImageHoldAlert()
 					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					beforeID, err = model.CheckLegacySyncUsage(ctx, beforeID)
 					cancel()

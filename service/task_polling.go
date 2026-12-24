@@ -633,31 +633,34 @@ func updateImageTasks(ctx context.Context, channelId int, tasks []*model.Task) e
 		return nil
 	}
 	cacheGetChannel, err := model.RequirePlatformChannel(model.CacheGetChannel(channelId))
-	if errors.Is(err, model.ErrPlatformChannelRequired) {
-		return err
-	}
 	if err != nil {
 		lookupErr := err
-		if common.MemoryCacheEnabled {
+		if common.MemoryCacheEnabled && !errors.Is(err, model.ErrPlatformChannelRequired) {
 			// A newly created channel may not be in this node's cache yet.
 			_, lookupErr = model.GetChannelByIdContext(ctx, channelId, false)
 		}
-		if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
-			for _, task := range tasks {
-				if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure || task.PrivateData.PendingImageSettlement != nil {
-					continue
-				}
-				failed := *task
-				failed.Status, failed.Progress = model.TaskStatusFailure, "100%"
-				failed.FailReason = fmt.Sprintf("Image task channel %d no longer exists", channelId)
-				failed.FinishTime = common.GetTimestamp()
-				won, refundErr := refundTaskQuota(ctx, &failed, task.Status, failed.FailReason, false)
-				if refundErr != nil {
-					logger.LogError(ctx, fmt.Sprintf("fail image task %s: %v", task.TaskID, refundErr))
-				} else if won {
-					*task = failed
-				}
+		for _, task := range tasks {
+			// Loss of the channel cannot establish that a previously accepted
+			// upstream job failed. No GET took place, so keep its last query time.
+			if model.IsImageHoldCandidate(task, common.GetTimestamp()) && retainUnknownImageHold(ctx, task, 0, "原渠道不可用，无法查询上游") {
+				continue
 			}
+			if !errors.Is(lookupErr, gorm.ErrRecordNotFound) || task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure || task.PrivateData.PendingImageSettlement != nil {
+				continue
+			}
+			failed := *task
+			failed.Status, failed.Progress = model.TaskStatusFailure, "100%"
+			failed.FailReason = fmt.Sprintf("Image task channel %d no longer exists", channelId)
+			failed.FinishTime = common.GetTimestamp()
+			won, refundErr := refundTaskQuota(ctx, &failed, task.Status, failed.FailReason, false)
+			if refundErr != nil {
+				logger.LogError(ctx, fmt.Sprintf("fail image task %s: %v", task.TaskID, refundErr))
+			} else if won {
+				*task = failed
+			}
+		}
+		if errors.Is(err, model.ErrPlatformChannelRequired) {
+			return err
 		}
 		return fmt.Errorf("CacheGetChannel failed: %w", err)
 	}
@@ -691,10 +694,17 @@ func updateImageSingleTask(ctx context.Context, ch *model.Channel, task *model.T
 
 	key, err := task.SubmissionKey(ch)
 	if err != nil {
+		if model.IsImageHoldCandidate(task, common.GetTimestamp()) {
+			_ = recordImagePollCheck(ctx, task, 0, "原渠道凭据不可用，无法查询上游")
+		}
 		return err
 	}
 
 	body, statusCode, err := fetchImageTaskResultForChannel(ctx, ch, task, task.GetUpstreamTaskID(), key, proxy, task.VideoBaseURL(baseURL))
+	checkedAt := common.GetTimestamp()
+	if model.IsImageHoldCandidate(task, checkedAt) {
+		return applyOverdueImagePoll(ctx, task, checkedAt, body, statusCode, err)
+	}
 	if err != nil {
 		return fmt.Errorf("fetch image task failed for task %s: %w", task.TaskID, err)
 	}
@@ -714,10 +724,18 @@ func ApplyFetchedImageTask(ctx context.Context, task *model.Task, body []byte) e
 		_, err := RetryImageSettlement(ctx, task)
 		return err
 	}
+	if at := common.GetTimestamp(); model.IsImageHoldCandidate(task, at) {
+		return applyOverdueImagePoll(ctx, task, at, body, http.StatusOK, nil)
+	}
 	upstream, normalizedBody, err := normalizeImageTaskResponseBody(ctx, task, body)
 	if err != nil {
 		return fmt.Errorf("unmarshal image task response failed: %w", err)
 	}
+	return applyNormalizedImageTask(ctx, task, upstream, normalizedBody)
+}
+
+func applyNormalizedImageTask(ctx context.Context, task *model.Task, upstream taskdto.ImageTaskResponse, normalizedBody []byte) error {
+	var err error
 	if err := ctx.Err(); err != nil {
 		return err
 	}

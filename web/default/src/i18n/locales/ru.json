@@ -1,5 +1,17 @@
 {
   "translation": {
+    "A verified result can trigger settlement or refund. Unknown results keep the hold.": "Подтверждённый результат может привести к расчёту или возврату. Пока результат неизвестен, резерв сохраняется.",
+    "Audit ID": "ID аудита",
+    "Confirm upstream recheck": "Подтвердить повторную проверку",
+    "Could not load image holds": "Не удалось загрузить резервы для изображений",
+    "Held quota": "Зарезервированная квота",
+    "Last checked": "Последняя проверка",
+    "Longest wait (minutes)": "Наибольшее ожидание (мин)",
+    "Overdue image holds": "Просроченные резервы для изображений",
+    "Reason for recheck": "Причина повторной проверки",
+    "Recheck upstream": "Повторно запросить у провайдера",
+    "Result still unknown. The hold remains in place.": "Результат пока неизвестен. Резерв сохранён.",
+    "Upstream Task ID": "ID задачи у провайдера",
     "Actual video seconds": "По фактической длительности видео",
     "Same price for input and output": "Одинаковая цена для входного и выходного видео",
     "Video resolution": "Разрешение видео",

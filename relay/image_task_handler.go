@@ -1426,7 +1426,7 @@ func ImageTaskFetch(c *gin.Context) *dto.TaskError {
 	}
 	if billed {
 		if profile := configurableImageProfileForTask(task); profile != nil {
-			if normalized, ok, err := configurable.ImageTaskResponseBytesFromProfile(task.GetUpstreamTaskID(), profile, body); err != nil {
+			if normalized, ok, err := configurable.ImageTaskResponseBytesFromProfile(imagePollFallbackID(task, task.GetUpstreamTaskID()), profile, body); err != nil {
 				return service.TaskErrorWrapper(err, "convert_task_failed", http.StatusInternalServerError)
 			} else if ok {
 				body = normalized
@@ -1585,6 +1585,14 @@ func fetchImageTaskFromUpstream(ctx context.Context, task *model.Task) ([]byte, 
 	return body, resp.StatusCode, nil
 }
 
+// Do not synthesize evidence of remote identity for an overdue hold.
+func imagePollFallbackID(task *model.Task, id string) string {
+	if model.IsImageHoldCandidate(task, common.GetTimestamp()) {
+		return ""
+	}
+	return id
+}
+
 func FetchConfigurableImageTaskForPolling(ctx context.Context, ch *model.Channel, task *model.Task, upstreamTaskID, key, proxy string) ([]byte, int, bool, error) {
 	if ch == nil || ch.Type != constant.ChannelTypeConfigurable {
 		return nil, 0, false, nil
@@ -1628,7 +1636,7 @@ func FetchConfigurableImageTaskForPolling(ctx context.Context, ch *model.Channel
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return body, resp.StatusCode, true, nil
 	}
-	normalized, ok, err := configurable.ImageTaskResponseBytesFromProfile(upstreamTaskID, profile, body)
+	normalized, ok, err := configurable.ImageTaskResponseBytesFromProfile(imagePollFallbackID(task, upstreamTaskID), profile, body)
 	if err != nil {
 		return nil, resp.StatusCode, true, err
 	}

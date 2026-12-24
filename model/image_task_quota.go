@@ -321,6 +321,13 @@ func (t *Task) InsertWithWalletReservation(requestID string, skipToken bool) err
 			held.UserID != t.UserId || held.TokenID != t.TokenId || held.ReservedQuota != t.Quota || held.TokenQuota != tokenHold {
 			return errors.New("image task does not own an open wallet reservation")
 		}
+		// Keep an indexed reverse link in the existing private receipt list.
+		// No second write or change to the debit/ownership transaction.
+		ids := []string{imageHoldReceiptPrefix + submissionTaskID(requestID)}
+		if staged.PrivateData.ImageQuotaReceipts != nil {
+			ids = append(ids, (*staged.PrivateData.ImageQuotaReceipts)...)
+		}
+		staged.PrivateData.ImageQuotaReceipts = &ids
 		if err := tx.Create(&staged).Error; err != nil {
 			return err
 		}

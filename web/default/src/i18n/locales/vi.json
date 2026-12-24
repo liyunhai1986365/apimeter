@@ -1,5 +1,17 @@
 {
   "translation": {
+    "A verified result can trigger settlement or refund. Unknown results keep the hold.": "Kết quả đã xác minh có thể dẫn đến quyết toán hoặc hoàn tiền. Khi chưa rõ kết quả, khoản giữ vẫn được duy trì.",
+    "Audit ID": "ID kiểm toán",
+    "Confirm upstream recheck": "Xác nhận kiểm tra lại",
+    "Could not load image holds": "Không tải được các khoản giữ cho ảnh",
+    "Held quota": "Hạn mức đang giữ",
+    "Last checked": "Lần kiểm tra gần nhất",
+    "Longest wait (minutes)": "Thời gian chờ lâu nhất (phút)",
+    "Overdue image holds": "Khoản giữ quá hạn cho ảnh",
+    "Reason for recheck": "Lý do kiểm tra lại",
+    "Recheck upstream": "Kiểm tra lại với nhà cung cấp",
+    "Result still unknown. The hold remains in place.": "Vẫn chưa rõ kết quả. Khoản giữ được duy trì.",
+    "Upstream Task ID": "ID tác vụ phía nhà cung cấp",
     "Actual video seconds": "Theo số giây video thực tế",
     "Same price for input and output": "Cùng đơn giá cho đầu vào và đầu ra",
     "Video resolution": "Độ phân giải video",

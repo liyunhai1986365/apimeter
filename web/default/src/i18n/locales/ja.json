@@ -1,5 +1,17 @@
 {
   "translation": {
+    "A verified result can trigger settlement or refund. Unknown results keep the hold.": "確定した結果に基づき精算または返金します。結果が不明な場合は保留を継続します。",
+    "Audit ID": "監査 ID",
+    "Confirm upstream recheck": "再照会を確認",
+    "Could not load image holds": "画像の保留記録を読み込めませんでした",
+    "Held quota": "仮押さえ額",
+    "Last checked": "最終照会日時",
+    "Longest wait (minutes)": "最長待ち時間（分）",
+    "Overdue image holds": "画像の長期保留",
+    "Reason for recheck": "再照会の理由",
+    "Recheck upstream": "提供元に再照会",
+    "Result still unknown. The hold remains in place.": "結果はまだ不明です。保留を継続します。",
+    "Upstream Task ID": "提供元のタスク ID",
     "Actual video seconds": "動画の実利用秒数",
     "Same price for input and output": "入力と出力に同じ単価を使用",
     "Video resolution": "動画の解像度",

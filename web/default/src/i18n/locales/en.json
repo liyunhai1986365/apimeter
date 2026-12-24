@@ -1,5 +1,17 @@
 {
   "translation": {
+    "A verified result can trigger settlement or refund. Unknown results keep the hold.": "A verified result can trigger settlement or refund. Unknown results keep the hold.",
+    "Audit ID": "Audit ID",
+    "Confirm upstream recheck": "Confirm upstream recheck",
+    "Could not load image holds": "Could not load image holds",
+    "Held quota": "Held quota",
+    "Last checked": "Last checked",
+    "Longest wait (minutes)": "Longest wait (minutes)",
+    "Overdue image holds": "Overdue image holds",
+    "Reason for recheck": "Reason for recheck",
+    "Recheck upstream": "Recheck upstream",
+    "Result still unknown. The hold remains in place.": "Result still unknown. The hold remains in place.",
+    "Upstream Task ID": "Upstream Task ID",
     "Actual video seconds": "Actual video seconds",
     "Same price for input and output": "Same price for input and output",
     "Video resolution": "Video resolution",

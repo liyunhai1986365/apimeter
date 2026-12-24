@@ -1,0 +1,97 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/tidwall/gjson"
+)
+
+// One parser for automatic, customer and administrator GETs. A provider ID
+// must come from the response, not from the route used to request the job.
+func inspectImageHold(ctx context.Context, t *model.Task, body []byte, code int, fetchErr error) (dto.ImageTaskResponse, []byte, string) {
+	if fetchErr != nil || code < http.StatusOK || code >= http.StatusMultipleChoices {
+		reason := "上游查询失败"
+		if fetchErr == nil {
+			reason = fmt.Sprintf("上游查询异常 HTTP %d", code)
+		}
+		return dto.ImageTaskResponse{}, nil, reason
+	}
+	result, data, err := normalizeImageTaskResponseBody(ctx, t, body)
+	if err != nil {
+		return result, nil, "上游结果或用量无法解析"
+	}
+	// The normalizer can turn invalid images into a synthetic delivery
+	// failure. That is not evidence of a provider-declared failure.
+	seen := make(map[string]bool, 5)
+	ambiguous := false
+	gjson.ParseBytes(body).ForEach(func(k, v gjson.Result) bool {
+		key := strings.ToLower(k.String())
+		switch key {
+		case "id", "state", "error", "data", "usage":
+			if seen[key] || key != k.String() || (key == "state" && v.String() != result.State) {
+				ambiguous = true
+				return false
+			}
+			seen[key] = true
+		}
+		return true
+	})
+	if ambiguous || !seen["state"] {
+		return result, nil, "上游结果冲突或图片无效"
+	}
+	if result.ID != "" && result.ID != t.PrivateData.UpstreamTaskID {
+		return result, nil, "上游任务 ID 不匹配"
+	}
+	switch strings.ToLower(strings.TrimSpace(result.State)) {
+	case "running", "processing", "queued", "submitted", "pending":
+		if len(result.Error) > 0 {
+			return result, nil, "上游进度与错误信息冲突"
+		}
+		return result, data, ""
+	case "succeeded", "success", "done":
+		if len(result.Error) > 0 || len(result.Data.Images) == 0 {
+			return result, nil, "上游成功结果不完整"
+		}
+	case "failed", "failure", "error", "cancelled", "canceled":
+		if len(result.Data.Images) > 0 {
+			return result, nil, "上游失败状态与图片结果冲突"
+		}
+	default:
+		return result, nil, "上游尚未提供可识别的任务状态"
+	}
+	if !seen["id"] || result.ID == "" {
+		return result, nil, "上游未返回任务 ID"
+	}
+	return result, data, ""
+}
+
+func applyOverdueImagePoll(ctx context.Context, t *model.Task, at int64, body []byte, code int, fetchErr error) error {
+	result, data, reason := inspectImageHold(ctx, t, body, code, fetchErr)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if reason != "" {
+		_ = recordImagePollCheck(ctx, t, at, reason)
+		return errors.New(reason)
+	}
+	return applyCheckedImage(ctx, t, at, result, data)
+}
+
+func applyCheckedImage(ctx context.Context, t *model.Task, at int64, result dto.ImageTaskResponse, data []byte) error {
+	before := *t
+	if err := applyNormalizedImageTask(ctx, t, result, data); err != nil {
+		return err
+	}
+	// Funds and the task CAS have already committed independently of this
+	// housekeeping. A stale marker is also excluded by the versioned join.
+	if held, err := model.HasImageHoldCheck(ctx, t.ID); err == nil && held {
+		_ = recordImagePollCheck(ctx, &before, at, "")
+	}
+	return nil
+}

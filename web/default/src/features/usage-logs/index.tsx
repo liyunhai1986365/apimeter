@@ -16,15 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
+import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
 import { UserInfoDialog } from './components/dialogs/user-info-dialog'
+import { ImageHolds } from './components/image-holds'
 import {
   UsageLogsProvider,
   useUsageLogsContext,
@@ -68,6 +71,8 @@ const SECTION_META: Record<
 function UsageLogsContent() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const isAdmin = useIsAdmin()
+  const [holdsOnly, setHoldsOnly] = useState(false)
   const params = route.useParams()
   const activeCategory: UsageLogsSectionId =
     params.section && isUsageLogsSectionId(params.section)
@@ -117,6 +122,7 @@ function UsageLogsContent() {
     [navigate]
   )
 
+  const showHolds = isAdmin && activeCategory === 'task'
   const pageMeta = SECTION_META[activeCategory]
   const showTaskSwitcher =
     activeCategory !== 'common' && visibleSections.length > 1
@@ -131,19 +137,39 @@ function UsageLogsContent() {
           {t(pageMeta.descriptionKey)}
         </SectionPageLayout.Description>
         <SectionPageLayout.Content>
-          <div className='space-y-4'>
-            {showTaskSwitcher && (
-              <Tabs value={activeCategory} onValueChange={handleSectionChange}>
-                <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
-                  {visibleSections.map((section) => (
-                    <TabsTrigger key={section} value={section}>
-                      {t(SECTION_META[section].titleKey)}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
+          <div className='flex flex-col gap-4'>
+            {(showTaskSwitcher || showHolds) && (
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                {showTaskSwitcher && (
+                  <Tabs
+                    value={activeCategory}
+                    onValueChange={handleSectionChange}
+                  >
+                    <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
+                      {visibleSections.map((section) => (
+                        <TabsTrigger key={section} value={section}>
+                          {t(SECTION_META[section].titleKey)}
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                  </Tabs>
+                )}
+                {showHolds && (
+                  <Button
+                    variant={holdsOnly ? 'default' : 'outline'}
+                    aria-pressed={holdsOnly}
+                    onClick={() => setHoldsOnly(!holdsOnly)}
+                  >
+                    {t('Overdue image holds')}
+                  </Button>
+                )}
+              </div>
             )}
-            <UsageLogsTable logCategory={activeCategory} />
+            {showHolds && holdsOnly ? (
+              <ImageHolds />
+            ) : (
+              <UsageLogsTable logCategory={activeCategory} />
+            )}
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>

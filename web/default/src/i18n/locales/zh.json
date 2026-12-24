@@ -1,5 +1,17 @@
 {
   "translation": {
+    "A verified result can trigger settlement or refund. Unknown results keep the hold.": "可信终态会触发正常结算或退款。结果未知时继续保留预扣。",
+    "Audit ID": "审计 ID",
+    "Confirm upstream recheck": "确认重新核查",
+    "Could not load image holds": "无法加载图片预扣记录",
+    "Held quota": "预扣额度",
+    "Last checked": "最近核查时间",
+    "Longest wait (minutes)": "最长等待（分钟）",
+    "Overdue image holds": "图片超龄预扣",
+    "Reason for recheck": "核查原因",
+    "Recheck upstream": "重新查询上游",
+    "Result still unknown. The hold remains in place.": "结果仍未知，预扣继续保留。",
+    "Upstream Task ID": "上游任务 ID",
     "Actual video seconds": "按实际视频秒数",
     "Same price for input and output": "输入和输出同价",
     "Video resolution": "视频分辨率",

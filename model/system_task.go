@@ -122,7 +122,7 @@ func CreateSystemTask(taskType string, payload any, state any) (*SystemTask, err
 }
 
 func scheduledSystemTasks(db *gorm.DB) *gorm.DB {
-	return db.Model(&SystemTask{}).Where("type NOT IN ?", []string{SystemTaskTypeSubmissionRecovery, systemTaskTypeSubmissionPayload, systemTaskTypeQuotaReceipt})
+	return db.Model(&SystemTask{}).Where("type NOT IN ?", []string{SystemTaskTypeSubmissionRecovery, systemTaskTypeSubmissionPayload, systemTaskTypeQuotaReceipt, imageHoldCheckType, ImageHoldAuditType})
 }
 
 func GetSystemTaskByTaskID(taskID string) (*SystemTask, error) {

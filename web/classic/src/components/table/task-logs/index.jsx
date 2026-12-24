@@ -17,9 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React from 'react';
+import React, { useState } from 'react';
 import { Layout } from '@douyinfe/semi-ui';
 import CardPro from '../../common/ui/CardPro';
+import ImageHolds from './ImageHolds';
 import TaskLogsTable from './TaskLogsTable';
 import TaskLogsActions from './TaskLogsActions';
 import TaskLogsFilters from './TaskLogsFilters';
@@ -33,6 +34,8 @@ import { createCardProPagination } from '../../../helpers/utils';
 const TaskLogsPage = () => {
   const taskLogsData = useTaskLogsData();
   const isMobile = useIsMobile();
+  const [holdsOnly, setHoldsOnly] = useState(false);
+  const showHolds = taskLogsData.isAdminUser && holdsOnly;
 
   return (
     <>
@@ -55,20 +58,33 @@ const TaskLogsPage = () => {
       <Layout>
         <CardPro
           type='type2'
-          statsArea={<TaskLogsActions {...taskLogsData} />}
-          searchArea={<TaskLogsFilters {...taskLogsData} />}
-          paginationArea={createCardProPagination({
-            currentPage: taskLogsData.activePage,
-            pageSize: taskLogsData.pageSize,
-            total: taskLogsData.logCount,
-            onPageChange: taskLogsData.handlePageChange,
-            onPageSizeChange: taskLogsData.handlePageSizeChange,
-            isMobile: isMobile,
-            t: taskLogsData.t,
-          })}
+          statsArea={
+            <TaskLogsActions
+              {...taskLogsData}
+              holdsOnly={showHolds}
+              setHoldsOnly={setHoldsOnly}
+            />
+          }
+          searchArea={!showHolds && <TaskLogsFilters {...taskLogsData} />}
+          paginationArea={
+            !showHolds &&
+            createCardProPagination({
+              currentPage: taskLogsData.activePage,
+              pageSize: taskLogsData.pageSize,
+              total: taskLogsData.logCount,
+              onPageChange: taskLogsData.handlePageChange,
+              onPageSizeChange: taskLogsData.handlePageSizeChange,
+              isMobile: isMobile,
+              t: taskLogsData.t,
+            })
+          }
           t={taskLogsData.t}
         >
-          <TaskLogsTable {...taskLogsData} />
+          {showHolds ? (
+            <ImageHolds refreshLogs={taskLogsData.refresh} />
+          ) : (
+            <TaskLogsTable {...taskLogsData} />
+          )}
         </CardPro>
       </Layout>
     </>

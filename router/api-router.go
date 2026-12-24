@@ -511,6 +511,8 @@ func SetApiRouter(router *gin.Engine) {
 			taskRoute.GET("/self", middleware.UserAuth(), middleware.WorkspaceAccountScope(), controller.GetUserTask)
 			taskRoute.GET("/self/:task_id", middleware.UserAuth(), middleware.WorkspaceAccountScope(), controller.GetUserTaskDetail)
 			taskRoute.GET("/", middleware.AdminAuth(), controller.GetAllTask)
+			taskRoute.GET("/image-holds", middleware.AdminAuth(), controller.GetImageHolds)
+			taskRoute.POST("/image-holds/:id/recheck", middleware.RootAuth(), middleware.CriticalRateLimit(), controller.RecheckImageHold)
 			taskRoute.GET("/:task_id", middleware.AdminAuth(), controller.GetTaskDetail)
 		}
 
