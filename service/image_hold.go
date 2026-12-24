@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/tidwall/gjson"
@@ -14,7 +15,7 @@ import (
 
 // One parser for automatic, customer and administrator GETs. A provider ID
 // must come from the response, not from the route used to request the job.
-func inspectImageHold(ctx context.Context, t *model.Task, body []byte, code int, fetchErr error) (dto.ImageTaskResponse, []byte, string) {
+func inspectImageHold(ctx context.Context, t *model.Task, at int64, body []byte, code int, fetchErr error) (dto.ImageTaskResponse, []byte, string) {
 	if fetchErr != nil || code < http.StatusOK || code >= http.StatusMultipleChoices {
 		reason := "上游查询失败"
 		if fetchErr == nil {
@@ -49,6 +50,18 @@ func inspectImageHold(ctx context.Context, t *model.Task, body []byte, code int,
 		return result, nil, "上游任务 ID 不匹配"
 	}
 	switch strings.ToLower(strings.TrimSpace(result.State)) {
+	case "in_progress":
+		// Configurable image profiles normalize processing to in_progress.
+		// Never promote a preview via the legacy "unknown with images" fallback,
+		// or rewrite this as running (that would authorize a timeout refund).
+		if result.ID == "" || len(result.Error) > 0 || len(result.Data.Images) > 0 {
+			return result, nil, "上游进度缺少任务 ID 或结果冲突"
+		}
+		if limit := constant.TaskTimeoutMinutes; limit > 0 && at-t.SubmitTime > int64(limit)*60 &&
+			t.Status == model.TaskStatusInProgress && t.Progress == imageProgress(result.Progress, "0%") {
+			return result, nil, "超过任务时限，上游进度未变化"
+		}
+		return result, data, ""
 	case "running", "processing", "queued", "submitted", "pending":
 		if len(result.Error) > 0 {
 			return result, nil, "上游进度与错误信息冲突"
@@ -72,7 +85,7 @@ func inspectImageHold(ctx context.Context, t *model.Task, body []byte, code int,
 }
 
 func applyOverdueImagePoll(ctx context.Context, t *model.Task, at int64, body []byte, code int, fetchErr error) error {
-	result, data, reason := inspectImageHold(ctx, t, body, code, fetchErr)
+	result, data, reason := inspectImageHold(ctx, t, at, body, code, fetchErr)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

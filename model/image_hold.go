@@ -13,11 +13,16 @@ import (
 )
 
 const (
-	ImageHoldAgeSeconds    int64 = 2 * 60 * 60
-	imageHoldCheckType           = "image_hold_check"
-	ImageHoldAuditType           = "image_hold_audit"
-	imageHoldReceiptPrefix       = "hold:"
+	ImageHoldAgeSeconds     int64 = 2 * 60 * 60
+	imageHoldCheckType            = "image_hold_check"
+	imageHoldUnverified           = "unverified"
+	imageHoldUnverifiedIdle       = "unverified_idle"
+	ImageHoldAuditType            = "image_hold_audit"
+	imageHoldReceiptPrefix        = "hold:"
 )
+
+// Only these states have passed the initial debit proof check.
+var verifiedHoldStates = []SystemTaskStatus{"unresolved", "unqueried"}
 
 type ImageHoldFilter struct {
 	Page, PageSize, UserID, ChannelID int
@@ -39,6 +44,9 @@ type ImageHold struct {
 }
 
 type ImageHoldPage struct {
+	// Diagnostics are never actionable holds or part of the reported amount.
+	UnverifiedTotal  int64       `json:"-"`
+	UnverifiedItems  []ImageHold `json:"-" gorm:"-"`
 	Total            int64       `json:"total"`
 	TotalQuota       int64       `json:"total_quota"`
 	OldestSubmitTime int64       `json:"oldest_submit_time"`
@@ -150,23 +158,53 @@ func RecordImageHoldCheck(ctx context.Context, t *Task, at int64, reason string)
 		status = "unresolved"
 		changes["updated_at"], changes["status"] = at, status
 	}
-	update := db.Model(&SystemTask{}).Where("type = ? AND task_id = ? AND state = ? AND updated_at <= ?", imageHoldCheckType, key, version, at).
-		UpdateColumns(changes)
+	sameVersion := func() *gorm.DB {
+		return db.Model(&SystemTask{}).Where("type = ? AND task_id = ? AND state = ? AND updated_at <= ?", imageHoldCheckType, key, version, at)
+	}
+	update := sameVersion().Where("status IN ?", verifiedHoldStates).UpdateColumns(changes)
 	if update.Error != nil || update.RowsAffected > 0 {
 		return update.Error
 	}
-	proof, err := imageHoldProof(db, t)
-	if err != nil || proof == "" {
-		return err
+	proof, proofErr := imageHoldProof(db, t)
+	if proof == "" || proofErr != nil {
+		// Keep the same bounded observation key, but never assert a debit.
+		// The next poll must retry proof lookup even at the same revision.
+		status, proof = imageHoldUnverifiedIdle, ""
+		if queried {
+			status = imageHoldUnverified
+			changes["status"] = status
+		}
+		update = sameVersion().Where("status NOT IN ?", verifiedHoldStates).UpdateColumns(changes)
+		if update.Error != nil || update.RowsAffected > 0 {
+			return errors.Join(proofErr, update.Error)
+		}
 	}
 	row := SystemTask{Type: imageHoldCheckType, TaskID: key, Status: status, LockedBy: strconv.FormatInt(t.ID, 10),
 		State: version, Payload: proof, Result: t.PrivateData.UpstreamTaskID, Error: reason, UpdatedAt: at, CreatedAt: at}
 	if err := db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "task_id"}}, DoNothing: true}).Create(&row).Error; err != nil {
-		return err
+		return errors.Join(proofErr, err)
 	}
-	// An earlier poll finishing late must not replace a newer task revision.
-	return db.Model(&SystemTask{}).Where("type = ? AND task_id = ? AND updated_at <= ? AND (LENGTH(state) < ? OR (LENGTH(state) = ? AND state < ?))", imageHoldCheckType, key, at, len(version), len(version), version).
-		UpdateColumns(map[string]any{"state": version, "status": status, "payload": proof, "result": row.Result, "updated_at": at, "error": reason}).Error
+	// Late observations must not demote verified evidence. When the receipt
+	// reappears without another GET, keep the last real query time.
+	q := db.Model(&SystemTask{}).Where("type = ? AND task_id = ? AND updated_at <= ?", imageHoldCheckType, key, at)
+	newer := db.Where("LENGTH(state) < ? OR (LENGTH(state) = ? AND state < ?)", len(version), len(version), version)
+	fields := map[string]any{"state": version, "status": status, "payload": proof, "result": row.Result, "updated_at": at, "error": reason}
+	if proof != "" {
+		if !queried {
+			recovered := sameVersion().Where("status = ?", imageHoldUnverified).UpdateColumns(map[string]any{
+				"status": "unresolved", "payload": proof, "error": reason,
+			})
+			if recovered.Error != nil || recovered.RowsAffected > 0 {
+				return recovered.Error
+			}
+		}
+		newer = newer.Or("state = ? AND status = ?", version, imageHoldUnverifiedIdle)
+		if queried {
+			newer = newer.Or("state = ? AND status = ?", version, imageHoldUnverified)
+		}
+	}
+	err := q.Where(newer).UpdateColumns(fields).Error
+	return errors.Join(proofErr, err)
 }
 
 // Load only live observations. A concurrent terminal CAS, pending settlement
@@ -200,13 +238,17 @@ func ListImageHolds(ctx context.Context, f ImageHoldFilter) (ImageHoldPage, erro
 	f.Page = max(1, f.Page)
 	page := ImageHoldPage{Items: []ImageHold{}}
 	db := DB.WithContext(ctx)
-	if err := imageHoldQuery(db, f).Select("COUNT(*) AS total, COALESCE(SUM(t.quota),0) AS total_quota, COALESCE(MIN(t.submit_time),0) AS oldest_submit_time").Scan(&page).Error; err != nil {
+	if err := imageHoldQuery(db, f).Select(`COUNT(CASE WHEN h.status IN ? THEN 1 END) AS total,
+        COUNT(CASE WHEN h.status NOT IN ? THEN 1 END) AS unverified_total,
+        COALESCE(SUM(CASE WHEN h.status IN ? THEN t.quota END),0) AS total_quota,
+        COALESCE(MIN(CASE WHEN h.status IN ? THEN t.submit_time END),0) AS oldest_submit_time`,
+		verifiedHoldStates, verifiedHoldStates, verifiedHoldStates, verifiedHoldStates).Scan(&page).Error; err != nil {
 		return page, err
 	}
 	if int64(f.Page-1) > page.Total/int64(f.PageSize) || page.Total == 0 {
 		return page, nil
 	}
-	err := imageHoldQuery(db, f).Select(`t.id,t.task_id,t.user_id,t.channel_id,t.quota,t.status,t.submit_time,
+	err := imageHoldQuery(db, f).Where("h.status IN ?", verifiedHoldStates).Select(`t.id,t.task_id,t.user_id,t.channel_id,t.quota,t.status,t.submit_time,
         h.result AS upstream_task_id,CASE WHEN h.status = 'unqueried' THEN 0 ELSE h.updated_at END AS last_checked_at,h.error AS reason,
         CASE WHEN h.payload LIKE 'subscription-%' THEN 'subscription' ELSE 'wallet' END AS funding_source`).
 		Order("h.id").Limit(f.PageSize).Offset((f.Page - 1) * f.PageSize).Scan(&page.Items).Error
@@ -229,7 +271,7 @@ func LoadImageHold(ctx context.Context, id int64, taskID string) (*Task, error) 
 		return nil, ErrImageHoldChanged
 	}
 	var marker SystemTask
-	if err := db.Where("type = ? AND task_id = ? AND state = ?", imageHoldCheckType, imageHoldKey(id), strconv.FormatInt(t.ImageBase64Version, 10)).Take(&marker).Error; err != nil {
+	if err := db.Where("type = ? AND task_id = ? AND state = ? AND status IN ?", imageHoldCheckType, imageHoldKey(id), strconv.FormatInt(t.ImageBase64Version, 10), verifiedHoldStates).Take(&marker).Error; err != nil {
 		return nil, err
 	}
 	proof, err := imageHoldProof(db, &t)

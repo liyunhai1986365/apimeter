@@ -642,7 +642,8 @@ func updateImageTasks(ctx context.Context, channelId int, tasks []*model.Task) e
 		for _, task := range tasks {
 			// Loss of the channel cannot establish that a previously accepted
 			// upstream job failed. No GET took place, so keep its last query time.
-			if model.IsImageHoldCandidate(task, common.GetTimestamp()) && retainUnknownImageHold(ctx, task, 0, "原渠道不可用，无法查询上游") {
+			if model.IsImageHoldCandidate(task, common.GetTimestamp()) {
+				_ = recordImagePollCheck(ctx, task, 0, "原渠道不可用，无法查询上游")
 				continue
 			}
 			if !errors.Is(lookupErr, gorm.ErrRecordNotFound) || task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure || task.PrivateData.PendingImageSettlement != nil {
@@ -701,17 +702,16 @@ func updateImageSingleTask(ctx context.Context, ch *model.Channel, task *model.T
 	}
 
 	body, statusCode, err := fetchImageTaskResultForChannel(ctx, ch, task, task.GetUpstreamTaskID(), key, proxy, task.VideoBaseURL(baseURL))
-	checkedAt := common.GetTimestamp()
-	if model.IsImageHoldCandidate(task, checkedAt) {
-		return applyOverdueImagePoll(ctx, task, checkedAt, body, statusCode, err)
+	if err == nil && statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
+		return ApplyFetchedImageTask(ctx, task, body)
+	}
+	if at := common.GetTimestamp(); model.IsImageHoldCandidate(task, at) {
+		return applyOverdueImagePoll(ctx, task, at, body, statusCode, err)
 	}
 	if err != nil {
 		return fmt.Errorf("fetch image task failed for task %s: %w", task.TaskID, err)
 	}
-	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("fetch image task status code: %d, body: %s", statusCode, body[:min(len(body), 2048)])
-	}
-	return ApplyFetchedImageTask(ctx, task, body)
+	return fmt.Errorf("fetch image task status code: %d, body: %s", statusCode, body[:min(len(body), 2048)])
 }
 
 // ApplyFetchedImageTask applies the same versioned transition for client and

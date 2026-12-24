@@ -69,7 +69,7 @@ func TestImageHoldAlertPollRecovery(t *testing.T) {
 			}{
 				{503, "provider-private-response"},
 				{200, `{"state":"succeeded","id":"remote-paid","usage":{"input_tokens":"bad"}}`},
-				{200, `{"id":"remote-paid","state":"in_progress","progress":29}`},
+				{200, `{"id":"remote-paid","state":"unknown","progress":29}`},
 				{200, `{"id":"different","state":"failed"}`},
 			} {
 				page := pollHoldAlertResponse(t, step.code, step.body)
@@ -175,6 +175,174 @@ func TestImageHoldAlertAggregateDeliveryAndRestartSuppression(t *testing.T) {
 	require.NoError(t, model.ExpireStaleSystemTaskLocks(now+3600))
 	require.NoError(t, sendImageHoldAlert(t.Context(), now+3600))
 	require.Len(t, alerts, 2)
+	require.Equal(t, 9400, getUserQuota(t, 12))
+	require.Equal(t, 9400, getTokenRemainQuota(t, 42))
+	require.Zero(t, countLogs(t))
+}
+
+func TestImageHoldProgressOnly(t *testing.T) {
+	for _, success := range []bool{true, false} {
+		t.Run(fmt.Sprintf("success=%t", success), func(t *testing.T) {
+			task := reviewFixture(t)
+			const progress = `{"id":"remote-review","state":"in_progress","progress":33}`
+			for _, body := range []string{
+				`{"state":"in_progress"}`,
+				`{"id":"other","state":"in_progress"}`,
+				`{"id":"remote-review","state":"in_progress","error":{"message":"conflict"}}`,
+				`{"id":"remote-review","state":"in_progress","data":{"images":[{"url":"https://example.invalid/preview.png"}]}}`,
+			} {
+				require.EqualValues(t, 1, pollHoldAlertResponse(t, 200, body).Total)
+			}
+			require.Zero(t, pollHoldAlertResponse(t, 200, progress).Total)
+			var saved model.Task
+			require.NoError(t, model.DB.First(&saved, task.ID).Error)
+			require.EqualValues(t, model.TaskStatusInProgress, saved.Status)
+			require.Equal(t, "33%", saved.Progress)
+			require.False(t, saved.ImageQuotaSettled())
+
+			// An unchanged progress report past the normal timeout is a reason
+			// to investigate, never permission for the timeout sweep to refund.
+			constant.TaskTimeoutMinutes = 120
+			for range 2 {
+				page := pollHoldAlertResponse(t, 200, progress)
+				require.EqualValues(t, 1, page.Total)
+				require.Contains(t, page.Items[0].Reason, "进度")
+			}
+			require.Equal(t, 9800, getUserQuota(t, 12))
+			require.Equal(t, 9800, getTokenRemainQuota(t, 42))
+			require.Zero(t, countLogs(t))
+
+			terminal := holdFailure
+			if success {
+				terminal = holdSuccess
+			}
+			require.Zero(t, pollHoldAlertResponse(t, 200, terminal).Total)
+			assertReviewedImage(t, task, success)
+		})
+	}
+}
+
+func TestImageHoldMissingChannelWithoutProof(t *testing.T) {
+	pollRecoveryFixture(t)
+	task := reserveHoldAlertTask(t, "orphan", common.GetTimestamp()-8000)
+	// Remove the receipt from view without changing either balance.
+	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("status = ?", model.TaskChargeSettled).UpdateColumn("status", "hidden").Error)
+	require.NoError(t, model.DB.Delete(&model.Channel{}, 35).Error)
+	for range 2 {
+		_, err := runTaskPollPage(t.Context(), new(model.TaskPollCursor), nil)
+		require.NoError(t, err)
+	}
+	var saved model.Task
+	require.NoError(t, model.DB.First(&saved, task.ID).Error)
+	require.EqualValues(t, model.TaskStatusSubmitted, saved.Status)
+	require.False(t, saved.ImageQuotaSettled())
+	require.Equal(t, 9800, getUserQuota(t, 12))
+	require.Equal(t, 9800, getTokenRemainQuota(t, 42))
+	require.Zero(t, countLogs(t))
+	_, err := model.LoadImageHold(t.Context(), task.ID, task.TaskID)
+	require.Error(t, err)
+	page, err := model.ClaimImageHoldAlert(t.Context(), common.GetTimestamp())
+	require.NoError(t, err)
+	require.Zero(t, page.TotalQuota)
+	require.Zero(t, page.Total)
+	require.Contains(t, imageHoldAlertMessage(page, common.GetTimestamp()).Content, "预扣凭据")
+	require.Contains(t, imageHoldAlertMessage(page, common.GetTimestamp()).Content, "remote-orphan")
+
+	// Restore the same evidence. The observation must become actionable
+	// without a new task revision, duplicate row or a second precharge.
+	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("status = ?", "hidden").UpdateColumn("status", model.TaskChargeSettled).Error)
+	page = pollHoldAlertResponse(t, 503, "")
+	require.EqualValues(t, 1, page.Total)
+	require.EqualValues(t, 100, page.TotalQuota)
+	require.Zero(t, page.Items[0].LastCheckedAt)
+	var n int64
+	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("type = ?", "image_hold_check").Count(&n).Error)
+	require.EqualValues(t, 1, n)
+}
+
+func TestImageHoldBoundaryAndAdminProgress(t *testing.T) {
+	task := reviewFixture(t)
+	for _, age := range []int64{7199, 7200, 7201} {
+		require.Equal(t, age > 7200, model.IsImageHoldCandidate(task, task.SubmitTime+age))
+	}
+	ConfigurableImageTaskFetcher = func(context.Context, *model.Channel, *model.Task, string, string, string) ([]byte, int, bool, error) {
+		return []byte(`{"id":"remote-review","state":"in_progress","progress":34}`), 200, true, nil
+	}
+	review, err := RecheckImageHold(t.Context(), 701, task.ID, task.TaskID, "向原渠道核实进度")
+	require.NoError(t, err)
+	require.EqualValues(t, model.TaskStatusInProgress, review.Status)
+	var audit model.SystemTask
+	require.NoError(t, model.DB.Where("task_id = ?", review.AuditID).Take(&audit).Error)
+	require.Contains(t, audit.Error, `"state":"in_progress"`)
+	require.Contains(t, audit.Payload, "向原渠道核实进度")
+	held, err := model.HasImageHoldCheck(t.Context(), task.ID)
+	require.NoError(t, err)
+	require.False(t, held)
+	require.Equal(t, 9800, getUserQuota(t, 12))
+	require.Equal(t, 9800, getTokenRemainQuota(t, 42))
+	require.Zero(t, countLogs(t))
+	constant.TaskTimeoutMinutes = 120
+	require.Zero(t, pollHoldAlertResponse(t, 200, `{"id":"remote-review","state":"in_progress","progress":35}`).Total)
+	require.EqualValues(t, 1, pollHoldAlertResponse(t, 200, `{"state":"failed"}`).Total)
+	require.Zero(t, pollHoldAlertResponse(t, 200, holdSuccess).Total)
+	assertReviewedImage(t, task, true)
+}
+
+func TestImageHoldMixedEvidenceAndClock(t *testing.T) {
+	pollRecoveryFixture(t)
+	now := common.GetTimestamp()
+	for i := range 4 {
+		reserveHoldAlertTask(t, fmt.Sprintf("missing-%d", i), now-9000)
+	}
+	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("status = ?", model.TaskChargeSettled).UpdateColumn("status", "hidden").Error)
+	verified := reserveHoldAlertTask(t, "verified", now-8000)
+	var tasks []model.Task
+	require.NoError(t, model.DB.Order("id").Find(&tasks).Error)
+	require.Len(t, tasks, 5)
+	for i := range tasks {
+		require.NoError(t, model.RecordImageHoldCheck(t.Context(), &tasks[i], now-10, "HTTP 503"))
+	}
+	page, err := model.ClaimImageHoldAlert(t.Context(), now)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, page.UnverifiedTotal)
+	require.Len(t, page.UnverifiedItems, 3)
+	require.EqualValues(t, 1, page.Total)
+	require.EqualValues(t, 100, page.TotalQuota)
+	require.Equal(t, verified.SubmitTime, page.OldestSubmitTime)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, verified.ID, page.Items[0].ID)
+	body, err := common.Marshal(page)
+	require.NoError(t, err)
+	require.NotContains(t, string(body), "missing-")
+	suppressed, err := model.ClaimImageHoldAlert(t.Context(), now+3599)
+	require.NoError(t, err)
+	require.Zero(t, suppressed.UnverifiedTotal)
+	require.Zero(t, suppressed.Total)
+
+	// Repair one receipt on a new GET. No GET for the others, so preserve
+	// their last real query times. Late observations must not overwrite either.
+	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("status = ?", "hidden").UpdateColumn("status", model.TaskChargeSettled).Error)
+	for i := range tasks {
+		if i == 0 {
+			require.NoError(t, model.RecordImageHoldCheck(t.Context(), &tasks[i], now, "HTTP 504"))
+		} else {
+			require.NoError(t, model.RecordImageHoldCheck(t.Context(), &tasks[i], 0, "原渠道不可用"))
+		}
+		require.NoError(t, model.RecordImageHoldCheck(t.Context(), &tasks[i], now-20, "过期响应"))
+	}
+	page, err = model.ListImageHolds(t.Context(), model.ImageHoldFilter{PageSize: 5})
+	require.NoError(t, err)
+	require.Zero(t, page.UnverifiedTotal)
+	require.Len(t, page.Items, 5)
+	for _, item := range page.Items {
+		if item.ID == tasks[0].ID {
+			require.Equal(t, now, item.LastCheckedAt)
+			require.Equal(t, "HTTP 504", item.Reason)
+			continue
+		}
+		require.Equal(t, now-10, item.LastCheckedAt)
+		require.Equal(t, "原渠道不可用", item.Reason)
+	}
 	require.Equal(t, 9400, getUserQuota(t, 12))
 	require.Equal(t, 9400, getTokenRemainQuota(t, 42))
 	require.Zero(t, countLogs(t))

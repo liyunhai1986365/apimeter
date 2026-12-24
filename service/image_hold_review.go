@@ -97,7 +97,7 @@ func RecheckImageHold(ctx context.Context, actor int, id int64, taskID, reason s
 	body, code, fetchErr := fetchImageTaskResultForChannel(fetchCtx, ch, task, p.UpstreamTaskID, key, ch.GetSetting().Proxy, p.SubmissionBaseURL)
 	cancel()
 	at := common.GetTimestamp()
-	res, data, problem := inspectImageHold(ctx, task, body, code, fetchErr)
+	res, data, problem := inspectImageHold(ctx, task, at, body, code, fetchErr)
 	if problem == "" && res.ID != p.UpstreamTaskID {
 		problem = "上游未返回任务 ID"
 	}

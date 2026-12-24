@@ -1585,9 +1585,11 @@ func fetchImageTaskFromUpstream(ctx context.Context, task *model.Task) ([]byte, 
 	return body, resp.StatusCode, nil
 }
 
-// Do not synthesize evidence of remote identity for an overdue hold.
+// The response can cross the age boundary between conversion and application.
+// Only the service decides whether it is overdue. Keep the provider ID intact
+// on billable polls. convertLocalImageTaskResponse supplies the public ID.
 func imagePollFallbackID(task *model.Task, id string) string {
-	if model.IsImageHoldCandidate(task, common.GetTimestamp()) {
+	if task != nil && task.PrivateData.AsyncImage && task.PrivateData.BillingContext != nil {
 		return ""
 	}
 	return id

@@ -2452,3 +2452,39 @@ func TestConvertImageTaskResponseUsesDuomiConfigurableImageProfile(t *testing.T)
 		"data":{"images":[{"url":"https://cdn3.dmiapi.com/output.jpeg"}]}
 	}`, string(output))
 }
+
+func TestImageHoldConfiguredResponseIdentity(t *testing.T) {
+	service.InitHttpClient()
+	client := service.GetHttpClient()
+	previous := client.Transport
+	t.Cleanup(func() { client.Transport = previous })
+	for _, tc := range []struct{ profile, source, missing string }{
+		{"apixo-gpt-image-2", `{"data":{"taskId":"up-1","state":"processing"}}`, `{"data":{"state":"failed"}}`},
+		{"duomi-gemini-image", `{"data":{"task_id":"up-1","status":"processing"}}`, `{"data":{"status":"2"}}`},
+		{"wavespeed-nano-banana-pro", `{"data":{"id":"up-1","status":"processing"}}`, `{"data":{"status":"failed"}}`},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			ch := &model.Channel{Id: 1, Type: constant.ChannelTypeConfigurable, BaseURL: common.GetPointer("https://vendor.invalid")}
+			ch.SetSetting(dto.ChannelSettings{Protocol: &dto.ChannelProtocolSettings{ProfileID: tc.profile}})
+			task := &model.Task{ID: 1, TaskID: "local", ChannelId: 1, UserId: 1, Quota: 100, SubmitTime: common.GetTimestamp() - 100,
+				PrivateData: model.TaskPrivateData{AsyncImage: true, BillingSource: model.BillingSourceWallet, UpstreamTaskID: "up-1", BillingContext: &model.TaskBillingContext{}}}
+			for _, wire := range []string{tc.source, tc.missing} {
+				client.Transport = imageReservationTransport(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{Request: r, StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(wire))}, nil
+				})
+				body, code, handled, err := FetchConfigurableImageTaskForPolling(t.Context(), ch, task, "up-1", "mock", "")
+				require.NoError(t, err)
+				require.True(t, handled)
+				require.Equal(t, 200, code)
+				if wire == tc.source {
+					require.Equal(t, "up-1", gjson.GetBytes(body, "id").String())
+					require.Equal(t, "in_progress", gjson.GetBytes(body, "state").String())
+				} else {
+					// Even a response decoded shortly before the age boundary
+					// must never supply the request ID as provider evidence.
+					require.Empty(t, gjson.GetBytes(body, "id").String())
+				}
+			}
+		})
+	}
+}

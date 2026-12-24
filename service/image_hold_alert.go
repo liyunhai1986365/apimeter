@@ -23,16 +23,6 @@ func recordImagePollCheck(ctx context.Context, task *model.Task, checkedAt int64
 	return err
 }
 
-// Older rows may lack reservation evidence. Preserve their ordinary polling
-// behavior, but never authorize a financial transition on a failed check.
-func retainUnknownImageHold(ctx context.Context, task *model.Task, checkedAt int64, reason string) bool {
-	if err := recordImagePollCheck(ctx, task, checkedAt, reason); err != nil {
-		return true
-	}
-	held, err := model.HasImageHoldCheck(ctx, task.ID)
-	return err != nil || held
-}
-
 // A slow notification destination must never delay the poller, the monitoring
 // ticker or future settlements. At most one delivery can run on this node.
 var imageHoldAlertRunning atomic.Bool
@@ -53,7 +43,7 @@ func scheduleImageHoldAlert() {
 
 func sendImageHoldAlert(ctx context.Context, now int64) error {
 	page, err := model.ClaimImageHoldAlert(ctx, now)
-	if err != nil || page.Total == 0 {
+	if err != nil || (page.Total == 0 && page.UnverifiedTotal == 0) {
 		return err
 	}
 	message := imageHoldAlertMessage(page, now)
@@ -68,7 +58,9 @@ func sendImageHoldAlert(ctx context.Context, now int64) error {
 
 func imageHoldAlertMessage(page model.ImageHoldPage, now int64) dto.Notify {
 	var body strings.Builder
-	fmt.Fprintf(&body, "异步图片有 %d 笔超龄未决任务，共预扣 %d 额度，最长等待 %d 秒。请在异步任务中查看全部未决预扣。", page.Total, page.TotalQuota, now-page.OldestSubmitTime)
+	if page.Total > 0 {
+		fmt.Fprintf(&body, "异步图片有 %d 笔超龄未决任务，共预扣 %d 额度，最长等待 %d 秒。请在异步任务中查看全部未决预扣。", page.Total, page.TotalQuota, now-page.OldestSubmitTime)
+	}
 	// These identifiers can originate outside the gateway. Keep one line per
 	// alert and prevent provider text from being interpreted as email markup.
 	safe := func(text string) string { return html.EscapeString(truncateSingleLine(text, 191)) }
@@ -79,6 +71,12 @@ func imageHoldAlertMessage(page model.ImageHoldPage, now int64) dto.Notify {
 		}
 		fmt.Fprintf(&body, " ｜ 任务 %s，用户 %d，渠道 %d，上游任务 %s，预扣 %d 额度，最近核查 %s，%s。",
 			safe(item.TaskID), item.UserID, item.ChannelID, safe(item.UpstreamTaskID), item.Quota, last, safe(item.Reason))
+	}
+	if page.UnverifiedTotal > 0 {
+		fmt.Fprintf(&body, "异步图片有 %d 笔超龄任务无法核实预扣凭据，未计入预扣总额，请按任务编号核查。", page.UnverifiedTotal)
+		for _, item := range page.UnverifiedItems {
+			fmt.Fprintf(&body, " ｜ 任务行 %d，任务 %s，用户 %d，渠道 %d，上游任务 %s，%s。", item.ID, safe(item.TaskID), item.UserID, item.ChannelID, safe(item.UpstreamTaskID), safe(item.Reason))
+		}
 	}
 	return dto.NewNotify(model.ImageHoldAlertType, "异步图片超龄未决预扣", body.String(), nil)
 }

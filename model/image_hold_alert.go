@@ -20,8 +20,16 @@ func ClaimImageHoldAlert(ctx context.Context, now int64) (ImageHoldPage, error) 
 		return ImageHoldPage{}, err
 	}
 	page, err := ListImageHolds(ctx, ImageHoldFilter{Page: 1, PageSize: 3})
-	if err != nil || page.Total == 0 {
+	if err != nil || (page.Total == 0 && page.UnverifiedTotal == 0) {
 		return ImageHoldPage{}, err
+	}
+	if page.UnverifiedTotal > 0 {
+		err := imageHoldQuery(DB.WithContext(ctx), ImageHoldFilter{}).Where("h.status NOT IN ?", verifiedHoldStates).
+			Select("t.id,t.task_id,t.user_id,t.channel_id,h.result AS upstream_task_id,h.error AS reason").
+			Order("h.id").Limit(3).Scan(&page.UnverifiedItems).Error
+		if err != nil {
+			return ImageHoldPage{}, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return ImageHoldPage{}, err
